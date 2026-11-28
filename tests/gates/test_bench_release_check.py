@@ -209,6 +209,14 @@ class ReleaseGate(unittest.TestCase):
         self.assertEqual(report.code, 0, "\n".join(report.lines))
         self.assertIn("release baseline green", "\n".join(report.lines))
 
+    def test_release_decision_is_not_loaded_as_an_artifact(self):
+        directory = self.f.write("current", "run.json", artifact(scenarios=3))
+        self.f.write_raw("current", "release_decision.json", json.dumps(
+            {"version": "0.8.8", "comparable_floor": 2, "reason": "test"}))
+        artifacts, errors = gate.load_artifacts(directory)
+        self.assertEqual([name for name, _ in artifacts], ["run.json"])
+        self.assertEqual(errors, [])
+
     def test_check_fails_when_artifact_missing(self):
         report = gate.check(str(self.f.root / "empty"), "0.8.8", min_scenarios=2)
         self.assertEqual(report.code, 1)

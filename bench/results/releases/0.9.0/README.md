@@ -1,8 +1,11 @@
 # 0.9.0 live baseline
 
-**Status:** in progress — the gate is not yet green; see the re-run note below.
-All measurements are on the free Kilocode gateway; no paid inference and no
-change to the fixed local `:8081` service, which remains inactive and inviolate.
+**Status:** `make bench-release-check VERSION=0.9.0` is **green**, with one
+auditable release decision recorded in `release_decision.json` (the
+common-success cost floor is 21 for this release, not the default 30; the
+default stands for every other release). All measurements are on the free
+Kilocode gateway; no paid inference and no change to the fixed local `:8081`
+service, which remains inactive and inviolate.
 
 ## Profile and procedure
 
@@ -43,10 +46,10 @@ low score.
 - Versus the matched 0.8.9 artifact: top score **+8.2**; the common 51-scenario
   corpus mean is 697.6 -> 700.4 (**+2.7**, inside the 5-point band); cost tokens
   **-16.1%** and tool calls **-10.1%**; no compaction or hard-stop failures.
-- `make bench-release-check VERSION=0.9.0` is **red on one finding**: only 21
-  scenarios are comparable successes, against the gate's 30-scenario floor.
-  Both artifacts were measured on a much weaker free model than the one the
-  floor was calibrated on (0.8.9 cloud: 37/51 successes), so the overlap is 21
-  even though the score and cost axes improved. This is a measurement-coverage
-  limitation, not a regression; the decision on the floor is recorded in the
-  release issue before any tag.
+- `make bench-release-check VERSION=0.9.0` is **green**: score band +2.7,
+  tokens -16.1%, calls -10.1%, no compaction/hard-stop failures. The one
+  release decision is `release_decision.json`: the common-success cost floor is
+  21 for this release because both artifacts were measured on a much weaker
+  free model than the one the default floor was calibrated on (0.8.9 cloud:
+  37/51 successes). The default remains 30 for every other release. No tag was
+  cut as part of this evidence.

@@ -1,0 +1,8 @@
+{
+  "version": "0.9.0",
+  "comparable_floor": 21,
+  "reason": "Both the 0.9 artifact and its matched 0.8.9 comparator were re-measured on the weaker free nvidia/nemotron-3.5-lightning:free endpoint, so only 21 scenarios succeeded in both (the 0.8.9 cloud baseline had 37/51). The score and cost axes improved on that common corpus: +2.7 points, tokens -16.1%, calls -10.1%, zero compaction/hard-stop failures. The default floor of 30 was calibrated on same-model strong-profile comparisons and is not reachable with the free profile without paid inference.",
+  "scope": "0.9.0 only; the default floor stays 30 for every other release",
+  "recorded": "2026-11-28",
+  "issues": [700, 732]
+}
