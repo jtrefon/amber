@@ -209,6 +209,24 @@ class ReleaseGate(unittest.TestCase):
         report = self.run_check(data)
         self.assertEqual(report.code, 0, "\n".join(report.lines))
 
+    def test_check_allows_template_and_budget_outcomes(self):
+        # The runner emits these for model-written code and model-driven loops.
+        # They are scenario results, not setup/throw/infrastructure failures:
+        # classifying them as the latter made a legitimate weak model unshippable.
+        outcomes = [
+            "artifact failed to compile",
+            "hidden tests failed",
+            "artifact behavior differs from reference",
+            "wall-clock budget exceeded",
+            "step budget exceeded",
+        ]
+        data = artifact(scenarios=len(outcomes) + 1)
+        for index, reason in enumerate(outcomes, start=1):
+            data["scenarios"][index]["success"] = False
+            data["scenarios"][index]["failures"] = [reason]
+        report = self.run_check(data)
+        self.assertEqual(report.code, 0, "\n".join(report.lines))
+
     def test_check_fails_on_regression_beyond_band(self):
         previous = self.f.write("previous", "old.json", artifact(score=850.0, scenarios=3))
         report = self.run_check(artifact(score=800.0, scenarios=3), previous_dir=previous)
