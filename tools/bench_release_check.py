@@ -55,10 +55,19 @@ HARD_STOP_MARKERS = ("hard stop", "wall budget")
 # Anything else in `failures` (a setup failure, a throw, a task that never
 # finished) is an infrastructure failure and fails the release.
 MODEL_EXCLUDED_SUITES = {"e2e", "repo-long"}
+# Every reason fill_failures() emits from the oracle is a scenario result, not
+# a setup/throw failure: template checks and the step/wall budgets are how a
+# model loses points. Hard stops and compaction failures are checked separately
+# by behaviour_errors(), so admitting those reasons here cannot hide a hang.
 MODEL_QUALITY_FAILURES = (
     "oracle not matched",
     "final answer failed scenario checks",
     "prompt checks",
+    "hidden tests failed",
+    "artifact failed to compile",
+    "artifact behavior differs from reference",
+    "wall-clock budget exceeded",
+    "step budget exceeded",
 )
 
 
