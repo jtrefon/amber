@@ -34,3 +34,21 @@ its release. The current model corpus is 56 model scenarios, so a retroactive
 `make bench-release-check VERSION=0.8.9` expects the corpus floor to fail; the
 0.9 release is checked against the 0.9.0 artifact, where the common-scenario
 score and cost bands compare the two corpora.
+
+## Matched-pair re-baseline (2026-11-28)
+
+`kilo-nemotron-lightning-r3.json` is a **new measurement of the old release**,
+not a rewrite of the original artifact. The local `:8081` service remains
+inactive and inviolate; the DeepSeek account is exhausted. This run uses the
+free Kilocode gateway so the 0.9 artifact has a comparable `(model, profile)`
+pair and the score/cost ratchet measures something.
+
+- Binary: the released `amber-0.8.9-linux-x86_64.tar.gz` (`amber-bench` 0.8.9).
+- Model: `nvidia/nemotron-3.5-lightning:free`, pinned with `--model` (the
+  artifact's `profile` is empty; the model id is the comparator key).
+- Command: `amber-bench run --live --model nvidia/nemotron-3.5-lightning:free
+  --cat model --repeat 3 --out <this file>`, with `AMBER_API_BASE` and
+  `AMBER_API_KEY` exported from the local Kilocode provider config. No key is
+  stored in the tree.
+- Result: 51 scenarios, 31 passed, model score **675.3/1000** (95% CI ±17.6).
+- The gateway is a free tier; there is no paid inference in this measurement.
