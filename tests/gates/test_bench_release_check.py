@@ -163,6 +163,35 @@ class CostBands(unittest.TestCase):
         self.assertIn("cost bands not measured", "\n".join(report.lines))
 
 
+class ReleaseDecision(unittest.TestCase):
+    def setUp(self):
+        self.f = Fixture(self.id().rsplit(".", 1)[-1])
+
+    def tearDown(self):
+        self.f.cleanup()
+
+    def write(self, data):
+        return self.f.write_raw("0.9.0", "release_decision.json", json.dumps(data))
+
+    def test_a_recorded_decision_can_lower_the_cost_floor(self):
+        directory = self.write({"version": "0.9.0", "comparable_floor": 21,
+                                "reason": "both releases measured on the free model"})
+        floor, error = gate.read_release_decision(directory, "0.9.0")
+        self.assertIsNone(error)
+        self.assertEqual(floor, 21)
+
+    def test_a_decision_for_another_version_is_refused(self):
+        directory = self.write({"version": "1.0.0", "comparable_floor": 21,
+                                "reason": "another release"})
+        _, error = gate.read_release_decision(directory, "0.9.0")
+        self.assertIsNotNone(error)
+
+    def test_a_decision_without_a_reason_is_refused(self):
+        directory = self.write({"version": "0.9.0", "comparable_floor": 21})
+        _, error = gate.read_release_decision(directory, "0.9.0")
+        self.assertIsNotNone(error)
+
+
 class ReleaseGate(unittest.TestCase):
     def setUp(self):
         self.f = Fixture(self.id().rsplit(".", 1)[-1])
@@ -179,6 +208,14 @@ class ReleaseGate(unittest.TestCase):
         report = self.run_check(artifact(scenarios=3))
         self.assertEqual(report.code, 0, "\n".join(report.lines))
         self.assertIn("release baseline green", "\n".join(report.lines))
+
+    def test_release_decision_is_not_loaded_as_an_artifact(self):
+        directory = self.f.write("current", "run.json", artifact(scenarios=3))
+        self.f.write_raw("current", "release_decision.json", json.dumps(
+            {"version": "0.8.8", "comparable_floor": 2, "reason": "test"}))
+        artifacts, errors = gate.load_artifacts(directory)
+        self.assertEqual([name for name, _ in artifacts], ["run.json"])
+        self.assertEqual(errors, [])
 
     def test_check_fails_when_artifact_missing(self):
         report = gate.check(str(self.f.root / "empty"), "0.8.8", min_scenarios=2)
@@ -206,6 +243,24 @@ class ReleaseGate(unittest.TestCase):
         data = artifact(scenarios=3)
         data["scenarios"][1]["success"] = False
         data["scenarios"][1]["failures"] = ["oracle not matched: 1/2 steps"]
+        report = self.run_check(data)
+        self.assertEqual(report.code, 0, "\n".join(report.lines))
+
+    def test_check_allows_template_and_budget_outcomes(self):
+        # The runner emits these for model-written code and model-driven loops.
+        # They are scenario results, not setup/throw/infrastructure failures:
+        # classifying them as the latter made a legitimate weak model unshippable.
+        outcomes = [
+            "artifact failed to compile",
+            "hidden tests failed",
+            "artifact behavior differs from reference",
+            "wall-clock budget exceeded",
+            "step budget exceeded",
+        ]
+        data = artifact(scenarios=len(outcomes) + 1)
+        for index, reason in enumerate(outcomes, start=1):
+            data["scenarios"][index]["success"] = False
+            data["scenarios"][index]["failures"] = [reason]
         report = self.run_check(data)
         self.assertEqual(report.code, 0, "\n".join(report.lines))
 

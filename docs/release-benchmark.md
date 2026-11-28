@@ -77,12 +77,15 @@ plan/task default-on each need a live model. Their procedures are:
 1. Brief: a compression run with and without the brief; compare redundant calls
    and post-compression continuation. The switch gates only the injection —
    compression still extracts the brief — so the two runs differ in exactly what
-   reaches the model:
+   reaches the model. `k-01-compression-stress` is `hermetic_only`, so selecting
+   it under `--live` runs **zero** scenarios and reports a meaningless 1000/1000;
+   use the live compression journey instead, with an explicit suite filter so
+   the journey-suite drop does not remove it:
    ```sh
    AMBER_SESSION_BRIEF=0 ./amber-bench run --live --profile <profile> \
-     --scenario k-01-compression-stress --repeat 3 --out brief-off.json
+     --suite e2e --scenario e2e-compression-mid-task --repeat 3 --out brief-off.json
    AMBER_SESSION_BRIEF=1 ./amber-bench run --live --profile <profile> \
-     --scenario k-01-compression-stress --repeat 3 --out brief-on.json
+     --suite e2e --scenario e2e-compression-mid-task --repeat 3 --out brief-on.json
    ```
 2. Budget: a 2,000-line read of ~160 KiB (80-char lines) with
    `AMBER_MAX_TOOL_RESULT_BYTES=0` vs `32768`. The read tool caps at 2,000
@@ -106,7 +109,7 @@ plan/task default-on each need a live model. Their procedures are:
    ./amber-bench run --live --profile <profile> --suite shaping --repeat 3 \
      --out plan-default.json
    ./amber-bench run --live --profile <profile> --suite shaping --repeat 3 \
-     --disable tool_plan,tool_task --out plan-disabled.json
+     --disable tool_plan,tool_tasks --out plan-disabled.json
    ```
 
 They are not claimed as run. The local service is inviolate and was inactive;

@@ -124,9 +124,12 @@ the local command.
 
 The three validations BENCHMARK.md has carried since 0.8 — the session brief,
 the 32 KB tool-result budget on a live long read, and plan/task default-on —
-remain **re-scoped, not executed** for the same reason: each needs a live
-model, and the service is inviolate. Their hermetic evidence is recorded in
-the sections below; they are not claimed as validated live.
+were attempted on the free 0.9 release endpoint and are recorded as
+**not met** (a hermetic-only scenario, a free-tier 429 quota, and a stale
+plugin id in the disable flag). The commands, observed output, reasons and
+consequences are in `bench/results/releases/0.9.0/validations.md`; their
+hermetic evidence is recorded in the sections below and is not claimed as
+validated live.
 
 ## Baseline review (2026-08-11): the first live v2 calibration run
 

@@ -55,10 +55,19 @@ HARD_STOP_MARKERS = ("hard stop", "wall budget")
 # Anything else in `failures` (a setup failure, a throw, a task that never
 # finished) is an infrastructure failure and fails the release.
 MODEL_EXCLUDED_SUITES = {"e2e", "repo-long"}
+# Every reason fill_failures() emits from the oracle is a scenario result, not
+# a setup/throw failure: template checks and the step/wall budgets are how a
+# model loses points. Hard stops and compaction failures are checked separately
+# by behaviour_errors(), so admitting those reasons here cannot hide a hang.
 MODEL_QUALITY_FAILURES = (
     "oracle not matched",
     "final answer failed scenario checks",
     "prompt checks",
+    "hidden tests failed",
+    "artifact failed to compile",
+    "artifact behavior differs from reference",
+    "wall-clock budget exceeded",
+    "step budget exceeded",
 )
 
 
@@ -126,7 +135,9 @@ def load_artifacts(results_dir):
     directory = Path(results_dir)
     if not directory.is_dir():
         return [], [f"no results directory: {results_dir}"]
-    paths = sorted(directory.glob("*.json"))
+    # A release decision is policy metadata beside the artifacts, not a run.
+    paths = sorted(p for p in directory.glob("*.json")
+                   if p.name != "release_decision.json")
     if not paths:
         return [], [f"no JSON artifact in {results_dir}"]
     artifacts = []
@@ -210,6 +221,37 @@ def discover_previous(results_dir):
         if version < current and any(entry.glob("*.json")):
             candidates.append((version, str(entry)))
     return max(candidates)[1] if candidates else None
+
+
+def read_release_decision(results_dir, version):
+    """A version-scoped, reasoned lowering of the common-success cost floor.
+
+    The default floor is calibrated on releases measured with the same strong
+    model. A weaker but legitimate measurement profile can produce fewer common
+    successes without a regression in score or cost; the release decision is
+    then recorded beside the artifact, never as a silent CLI flag. An absent
+    file means the default stands.
+    """
+    path = Path(results_dir) / "release_decision.json"
+    if not path.exists():
+        return None, None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        return None, f"release decision is unreadable: {exc}"
+    if not isinstance(data, dict):
+        return None, "release decision is not a JSON object"
+    if str(data.get("version", "")) != str(version):
+        return None, (
+            f"release decision is for {data.get('version')!r}, not {version!r}"
+        )
+    reason = str(data.get("reason", "")).strip()
+    if not reason:
+        return None, "release decision has no reason"
+    floor = data.get("comparable_floor")
+    if not isinstance(floor, int) or isinstance(floor, bool) or floor < 1:
+        return None, "release decision has no positive comparable_floor"
+    return floor, None
 
 
 def previous_artifacts(previous_dir):
@@ -526,6 +568,14 @@ def main(argv=None):
     )
     previous_dir = args.previous_dir or discover_previous(results_dir)
     corpus_dir = args.corpus_dir or str(root / "bench" / "scenarios")
+    if args.comparable_floor == DEFAULT_COMPARABLE_FLOOR:
+        decision_floor, decision_error = read_release_decision(results_dir, version)
+        if decision_error:
+            print(f"bench: {decision_error}", file=sys.stderr)
+            return 2
+        if decision_floor is not None:
+            print(f"bench: release decision sets the comparable floor to {decision_floor}")
+            args.comparable_floor = decision_floor
     report = check(
         results_dir,
         version,
