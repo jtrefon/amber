@@ -163,6 +163,35 @@ class CostBands(unittest.TestCase):
         self.assertIn("cost bands not measured", "\n".join(report.lines))
 
 
+class ReleaseDecision(unittest.TestCase):
+    def setUp(self):
+        self.f = Fixture(self.id().rsplit(".", 1)[-1])
+
+    def tearDown(self):
+        self.f.cleanup()
+
+    def write(self, data):
+        return self.f.write_raw("0.9.0", "release_decision.json", json.dumps(data))
+
+    def test_a_recorded_decision_can_lower_the_cost_floor(self):
+        directory = self.write({"version": "0.9.0", "comparable_floor": 21,
+                                "reason": "both releases measured on the free model"})
+        floor, error = gate.read_release_decision(directory, "0.9.0")
+        self.assertIsNone(error)
+        self.assertEqual(floor, 21)
+
+    def test_a_decision_for_another_version_is_refused(self):
+        directory = self.write({"version": "1.0.0", "comparable_floor": 21,
+                                "reason": "another release"})
+        _, error = gate.read_release_decision(directory, "0.9.0")
+        self.assertIsNotNone(error)
+
+    def test_a_decision_without_a_reason_is_refused(self):
+        directory = self.write({"version": "0.9.0", "comparable_floor": 21})
+        _, error = gate.read_release_decision(directory, "0.9.0")
+        self.assertIsNotNone(error)
+
+
 class ReleaseGate(unittest.TestCase):
     def setUp(self):
         self.f = Fixture(self.id().rsplit(".", 1)[-1])
