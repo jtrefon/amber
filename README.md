@@ -21,6 +21,23 @@ every integration into the runtime. Use the interactive terminal UI, run the
 headless CLI in automation, or embed the native runtime in another C++
 project.
 
+## Mission and direction
+
+**Mission:** To build an efficient, transparent and extensible native agent runtime that enables humans and AI to collaborate on complex, long-running tasks with persistent context, controlled autonomy and verifiable outcomes.
+
+**Vision:** A model-independent, multipurpose agentic environment in which specialised workflows share a common execution engine, allowing software engineering, systems operations, scientific research and defensive security to operate through one coherent architecture.
+
+Our next planned feature is persistent, human-steerable research: both
+source-based scholarly investigation and controlled experimental engineering,
+including model-architecture evaluation. These are roadmap goals, not shipped
+features. Amber's existing software and systems tooling remains available.
+The production milestone focuses on reliability, security, reproducibility
+and compatibility. Defensive security workflows are a later discovery area.
+
+See the [strategic roadmap](docs/plan/strategic-roadmap.md),
+[research epic](https://github.com/jtrefon/amber/issues/758) and
+[contributor guide](CONTRIBUTING.md). Contributions are welcome.
+
 Install (Linux):
 
   Ubuntu (including WSL2) and Fedora install from the signed package
