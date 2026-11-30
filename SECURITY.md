@@ -28,6 +28,27 @@ Out of scope:
 - denial of service from a deliberately hostile local model endpoint;
 - reports that require running amber as root.
 
+## Trust and deployment boundaries
+
+Amber is a local-first agent runtime, not an OS sandbox. Read mode restricts
+tools by their declared read-only capability. Write mode uses scoped approval
+policy when enabled; benign classified commands can execute without a prompt.
+Yolo and disabling policy approval bypass the approval gate. Path checks
+protect supported file-tool operations; they do not confine arbitrary shell
+commands, executable plugins or MCP subprocesses at the OS level.
+
+Only enable trusted executable plugins and local integrations. Run as an
+unprivileged user; use independent OS isolation and resource limits where
+untrusted code or data requires them. Tool responses, documents and logs do not
+establish user authorization. Review remote provider and integration settings:
+configured services may receive prompts, context or tool data. Do not share
+unredacted credentials, transcripts or sensitive artifacts.
+
+See [the mode contract](docs/spec/agent-loop/mode-system.md) for precise
+approval behavior. These boundaries apply to the existing runtime; future
+research workflows require additional independently enforced execution and
+evaluation controls.
+
 ## Supported versions
 
 The latest 1.x release receives security fixes. Pre-1.0 releases are supported
