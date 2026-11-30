@@ -38,6 +38,8 @@ struct StatsEvent {
     double tps = -1;
     long prompt_tokens = 0;
     long completion_tokens = 0;
+    bool prompt_tokens_reported = false; // endpoint sent a usable prompt count
+    bool completion_tokens_reported = false;
 };
 
 struct EventStream {
@@ -55,6 +57,10 @@ struct EventStream {
     double ttft_ms = -1;    // first request's time-to-first-byte
     long prompt_tokens = 0;
     long completion_tokens = 0;
+    // Independent per-channel observation flags: one request can report prompt
+    // usage and omit completion usage. -1 from the endpoint means unavailable.
+    bool prompt_tokens_observed = false;
+    bool completion_tokens_observed = false;
     bool hard_stop = false;
 };
 

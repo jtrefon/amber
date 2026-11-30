@@ -331,7 +331,7 @@ TEST(report_json_carries_suite_summary_and_schema) {
     bench::RunMeta meta;
     meta.mode = "hermetic";
     const agent::json j = agent::json::parse(bench::render_json({first, second}, meta));
-    ASSERT_EQ(j["schema_version"], 2);
+    ASSERT_EQ(j["schema_version"], 3);
     ASSERT_EQ(j["suite_summary"].size(), 1u);
     ASSERT_EQ(j["suite_summary"][0]["scenarios"], 2);
     ASSERT_EQ(j["suite_summary"][0]["passed"], 1);
@@ -2264,7 +2264,7 @@ TEST(attempt_evidence_usage_zero_and_unknown_roundtrip) {
     agent::json zero = agent::json::object();
     zero["ordinal"] = 1;
     zero["score"] = 80.0;
-    zero["prompt_tokens"] = 0; // observed zero: the request reported no prompt usage
+    zero["prompt_tokens"] = 0;           // observed zero: the request reported no prompt usage
     zero["completion_tokens"] = nullptr; // genuinely unknown
     scenario["attempts"].push_back(std::move(zero));
     agent::json input = agent::json::object();
@@ -2298,6 +2298,7 @@ TEST(attempt_evidence_roundtrip_preserves_all_fields) {
     meta.mode = "hermetic";
     const agent::json first =
         agent::json::parse(bench::render_json({bench::aggregate_repeats(runs)}, meta));
+    ASSERT_EQ(stored_attempts(first).size(), 3u);
     std::vector<bench::ScenarioReport> back;
     ASSERT(bench::parse_report_json(first, meta, back));
     const agent::json second = agent::json::parse(bench::render_json(back, meta));
@@ -2336,6 +2337,46 @@ TEST(attempt_evidence_legacy_and_malformed_records_are_not_reconstructed) {
     ASSERT_EQ(attempts.size(), 1u);
     ASSERT_EQ(attempts[0]["ordinal"], 1);
     ASSERT_EQ(attempts[0]["prompt_tokens"], 100);
+}
+
+// The recorder sees the endpoint's -1 as "not reported", so an observed zero
+// and an unavailable count stay distinct all the way into the attempt record.
+TEST(attempt_evidence_observed_zero_is_not_missing_usage) {
+    Recorder rec;
+    agent::Stats s;
+    s.latency_ms = 10;
+    s.prompt_tokens = 0;      // the endpoint reported zero prompt usage
+    s.completion_tokens = -1; // the endpoint reported no completion usage
+    rec.on_stats(s);
+    ASSERT(rec.stream().prompt_tokens_observed);
+    ASSERT_FALSE(rec.stream().completion_tokens_observed);
+
+    ResourceMeter meter;
+    meter.start();
+    meter.stop();
+    const Kpi k = bench::compute_kpi(rec.stream(), {}, meter, {}, {}, "", 0, 0);
+    ASSERT(k.prompt_tokens_observed);
+    ASSERT_FALSE(k.completion_tokens_observed);
+    ASSERT(k.resources_observed);
+
+    bench::ScenarioReport r = score_report("s1", 80.0);
+    r.kpi = k;
+    const bench::ScenarioReport agg = bench::aggregate_repeats({r});
+    const agent::json j = agent::json::parse(bench::render_json({agg}, bench::RunMeta{}));
+    const agent::json a = stored_attempts(j)[0];
+    ASSERT_EQ(a["prompt_tokens"], 0);
+    ASSERT(a["completion_tokens"].is_null());
+    ASSERT(a["peak_rss_kb"].is_number());
+}
+
+TEST(attempt_evidence_no_stats_leaves_every_usage_unknown) {
+    bench::ScenarioReport r = score_report("s1", 80.0);
+    const bench::ScenarioReport agg = bench::aggregate_repeats({r});
+    const agent::json j = agent::json::parse(bench::render_json({agg}, bench::RunMeta{}));
+    const agent::json a = stored_attempts(j)[0];
+    ASSERT(a["prompt_tokens"].is_null());
+    ASSERT(a["completion_tokens"].is_null());
+    ASSERT(a["peak_rss_kb"].is_null());
 }
 
 // The failures list and per-call telemetry must survive the JSON round trip
