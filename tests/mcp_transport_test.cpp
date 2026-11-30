@@ -1,5 +1,6 @@
 
 #include <cerrno>
+#include <chrono>
 #include <csignal>
 #include <fstream>
 #include <string>
@@ -257,10 +258,45 @@ TEST(mcp_stdio_startup_failure_reports_stderr) {
 // is already visible, so a reader that stops on closed_ loses it.
 TEST(mcp_stdio_failure_drains_stderr_after_stdout_eof) {
     agent::StdioTransport t("tests/fixtures/mcp_echo", {"late-boom"}, ".", {}, 2000);
-    const bool reported = agent::test::wait_until([&] {
-        return t.failure_reason().find("fatal startup error") != std::string::npos;
-    });
+    const bool reported = agent::test::wait_until(
+        [&] { return t.failure_reason().find("fatal startup error") != std::string::npos; });
     ASSERT_TRUE(reported);
+}
+
+// The diagnostic tail is bounded even when a child floods stderr, and the
+// newest bytes are the ones kept.
+TEST(mcp_stdio_stderr_tail_is_capped) {
+    agent::StdioTransport t("tests/fixtures/mcp_echo", {"huge-stderr"}, ".", {}, 2000);
+    const bool reported = agent::test::wait_until(
+        [&] { return t.failure_reason().find("tail-marker") != std::string::npos; });
+    ASSERT_TRUE(reported);
+    const std::string reason = t.failure_reason();
+    ASSERT(reason.find("head-marker") == std::string::npos);
+    ASSERT(reason.size() < 80 * 1024);
+}
+
+// A child that ignores SIGTERM and writes stderr continuously still cannot
+// hold shutdown (or the drain) open, and is reaped by the existing ladder.
+TEST(mcp_stdio_stderr_flood_shutdown_is_bounded) {
+    const std::string pidfile = "/tmp/mcp_stderr_forever_pid.txt";
+    unlink(pidfile.c_str());
+    const auto started = std::chrono::steady_clock::now();
+    {
+        agent::StdioTransport t("tests/fixtures/mcp_echo", {"stderr-forever", pidfile}, ".", {},
+                                2000);
+        ASSERT(wait_for_file(pidfile));
+        int pid = -1;
+        {
+            std::ifstream f(pidfile);
+            f >> pid;
+        }
+        ASSERT(pid > 0);
+        t.shutdown();
+        ASSERT(agent::test::elapsed_ms(started) < 15000);
+        int st = 0;
+        ASSERT_EQ(waitpid(pid, &st, WNOHANG), -1);
+        ASSERT_EQ(errno, ECHILD);
+    }
 }
 
 // A missing server binary fails fast with a spawn error, never hangs.

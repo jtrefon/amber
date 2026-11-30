@@ -13,6 +13,10 @@ namespace agent {
 namespace {
 
 constexpr size_t kStderrTailCap = static_cast<size_t>(64) * 1024;
+// A closed transport still owes the reader a bounded chance to collect stderr
+// the child wrote just before (or just after) stdout EOF. The deadline also
+// bounds a surviving descendant that keeps the pipe open forever.
+constexpr int kStderrDrainMs = 1000;
 constexpr int kEofGraceMs = 3000;
 constexpr int kSigtermGraceMs = 3000;
 constexpr int kSigkillGraceMs = 5000;
@@ -197,29 +201,46 @@ void StdioTransport::stdout_loop() {
 
 void StdioTransport::stderr_loop() {
     char tmp[4096];
-    std::string tail;
-    while (!closed_.load()) {
+    std::chrono::steady_clock::time_point drain_deadline;
+    while (true) {
+        if (closed_.load() && drain_deadline == std::chrono::steady_clock::time_point{}) {
+            // stdout EOF (or shutdown) won the race: keep draining for a bounded
+            // grace instead of abandoning buffered or just-arriving diagnostics.
+            drain_deadline =
+                std::chrono::steady_clock::now() + std::chrono::milliseconds(kStderrDrainMs);
+        }
+        int timeout_ms = 100;
+        if (drain_deadline != std::chrono::steady_clock::time_point{}) {
+            const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                  drain_deadline - std::chrono::steady_clock::now())
+                                  .count();
+            if (left <= 0)
+                break;
+            if (left < timeout_ms)
+                timeout_ms = static_cast<int>(left);
+        }
         // Poll with a short timeout instead of blocking in read(): shutdown
         // must never close this fd while a thread is blocked on it.
         struct pollfd pfd {
             stderr_fd_, POLLIN, 0
         };
-        int pr = poll(&pfd, 1, 100);
+        int pr = poll(&pfd, 1, timeout_ms);
         if (pr < 0)
             break;
         if (pr == 0)
-            continue; // timeout — re-check closed_
-        if (!(pfd.revents & POLLIN))
-            break;
+            continue; // timeout — re-check closed_ and the drain deadline
         ssize_t n = read(stderr_fd_, tmp, sizeof tmp);
         if (n <= 0)
-            break;
-        tail.append(tmp, static_cast<size_t>(n));
-        if (tail.size() > kStderrTailCap)
-            tail.erase(0, tail.size() - kStderrTailCap);
+            break; // EOF (or error): nothing more to collect
+        append_stderr(tmp, static_cast<size_t>(n));
     }
+}
+
+void StdioTransport::append_stderr(const char* data, size_t size) {
     std::scoped_lock lk(mtx_);
-    stderr_tail_ = tail;
+    stderr_tail_.append(data, size);
+    if (stderr_tail_.size() > kStderrTailCap)
+        stderr_tail_.erase(0, stderr_tail_.size() - kStderrTailCap);
 }
 
 void StdioTransport::handle_line(const std::string& line) {
