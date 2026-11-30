@@ -39,6 +39,7 @@ public:
 private:
     void stdout_loop();
     void stderr_loop();
+    void append_stderr(const char* data, size_t size);
     void handle_line(const std::string& line);
     bool write_line(const std::string& line);
     // Wait until `id` is answered, cancelled, closed, or the timeout expires.

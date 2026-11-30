@@ -5,15 +5,22 @@
 //   mcp_echo              — serve tools/resources/prompts
 //   mcp_echo stderr       — write one line to stderr before serving
 //   mcp_echo boom         — write a fatal line to stderr and exit 1
+//   mcp_echo late-boom    — close stdout, then write the only stderr line late
+//   mcp_echo huge-stderr  — overflow the diagnostic tail cap
+//   mcp_echo stderr-forever <pidfile> — ignore SIGTERM and flood stderr
 //
 // Behavior matches the Python fixture it replaces, so the transport tests are
 // byte-for-byte equivalent: no Python runtime is needed to build or run the
 // test suite.
 #include <nlohmann/json.hpp>
 
+#include <chrono>
+#include <csignal>
 #include <cstdio>
 #include <iostream>
 #include <string>
+#include <thread>
+#include <unistd.h>
 
 using json = nlohmann::json;
 
@@ -106,6 +113,40 @@ int main(int argc, char** argv) {
         std::fputs("fatal startup error\n", stderr);
         std::fflush(stderr);
         return 1;
+    }
+    if (mode == "late-boom") {
+        // Close the protocol pipe first so stdout EOF wins the shutdown race,
+        // then emit the only diagnostic after that failure is already visible.
+        std::fflush(stdout);
+        std::fclose(stdout);
+        std::this_thread::sleep_for(std::chrono::milliseconds(250));
+        std::fputs("fatal startup error\n", stderr);
+        std::fflush(stderr);
+        return 1;
+    }
+    if (mode == "huge-stderr") {
+        std::fputs("head-marker\n", stderr);
+        const std::string payload(70 * 1024, 'x');
+        std::fwrite(payload.data(), 1, payload.size(), stderr);
+        std::fputs("tail-marker\n", stderr);
+        std::fflush(stderr);
+        return 1;
+    }
+    if (mode == "stderr-forever") {
+        std::signal(SIGTERM, SIG_IGN);
+        if (argc > 2) {
+            FILE* f = std::fopen(argv[2], "w");
+            if (f != nullptr) {
+                std::fprintf(f, "%d", static_cast<int>(getpid()));
+                std::fclose(f);
+            }
+        }
+        const std::string chunk(4096, 'x');
+        for (;;) {
+            std::fwrite(chunk.data(), 1, chunk.size(), stderr);
+            std::fflush(stderr);
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
     }
 
     std::string line;
