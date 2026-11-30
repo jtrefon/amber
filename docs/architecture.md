@@ -92,8 +92,8 @@ store, retriever, client, client factory, skill catalog), so the constructor is
 
 ## Modes
 
-Modes control **tool availability**, **approval policy**, and **orchestration
-depth**. Switchable at runtime via `/mode read|write|yolo`.
+Modes control **tool availability** and **approval policy**. They are
+independent of the planned domain/workflow selection. Switchable at runtime via `/mode read|write|yolo`.
 
 | Mode  | Tools Available          | Approval        | Self‑Review | Use Case |
 |-------|--------------------------|-----------------|-------------|----------|
@@ -111,8 +111,11 @@ depth**. Switchable at runtime via `/mode read|write|yolo`.
 ### `/mode write`
 
 - All tools registered.
-- Approval-gated tools (bash) show a confirmation dialog unless granted
-  session-wide approval.
+- With policy approval enabled, benign classified shell commands may run
+  without prompting; other gated calls consult scoped rules and session grants
+  before prompting. Disabling policy approval bypasses that gate.
+- These are application controls, not an OS sandbox. See the
+  [mode contract](spec/agent-loop/mode-system.md).
 - No automatic self-review is performed (evaluator-optimizer loop; see
   "Evaluator-Optimizer (self-review) — not implemented" below).
 
