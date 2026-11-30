@@ -1,6 +1,12 @@
 # Plan: pre-1.0 production readiness
 
-Status: **release execution**. The `pre-1.0 cleanup` milestone is empty
+Status: **production qualification**, per the 2026-11-30
+[strategic roadmap](strategic-roadmap.md) (#754). Research (#758, #770)
+is planned for 0.9; #759–#761 add mandatory reliability, security and
+independent validation work before #562 can close. Earlier release-execution
+status and cleanup history below are retained as historical evidence.
+
+Previous status: **release execution**. The `pre-1.0 cleanup` milestone is empty
 (0 open / 12 closed) as of 2026-11-20. No version stamp and no tag until the
 #562 exit criteria pass. Tagging is a separate, explicit decision.
 
@@ -18,7 +24,8 @@ Decision log:
 
 ## Why this exists
 
-The 1.0 milestone itself has no open code child: #562 is the release gate.
+At the previous cleanup milestone, #562 was the sole release gate.
+The revised milestone adds #759–#761 and research qualification.
 The pre-1.0 work that changed what 1.0 promises — the core decomposition,
 plugin-free archive, checkpoints, priority classes, profiles, skills adapter,
 input ergonomics — is all merged and closed. This plan records that state and
@@ -75,6 +82,11 @@ fixed in #681.
   by reference to the register, or in scope with a file issue.
 
 ## Exit criteria
+
+- [ ] #758/#769 research feature shipped and validated in 0.9.
+- [ ] #759 runtime reliability and durable recovery qualification.
+- [ ] #760 adversarial security assurance.
+- [ ] #761 live evaluation, compatibility and independent qualification.
 
 - [x] `pre-1.0 cleanup` milestone is empty (done 2026-11-20).
 - [ ] The 1.0 milestone contains only #562, and #562's exit criteria pass.
