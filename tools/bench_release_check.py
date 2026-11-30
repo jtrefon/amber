@@ -239,7 +239,7 @@ def validate_rows(name, scenarios, minimum_scenarios):
         reasons = row["failures"]
         if (any(not reason.startswith(MODEL_QUALITY_FAILURES) for reason in reasons)
                 or (row["success"] is False and not reasons)):
-            failed.append(identity)
+            failed.append(f"{identity}: {' / '.join(reasons) or 'missing reason'}")
     if failed:
         errors.append(f"{name}: {len(failed)} unexpected scenario failure(s): "
                       f"{', '.join(failed[:5])}")
