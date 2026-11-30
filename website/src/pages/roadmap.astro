@@ -40,38 +40,51 @@ import NavBar from '../components/NavBar.astro';
     <hr class="divider" />
 
     <section class="section">
-      <h2>Near term</h2>
+      <h2>Next 0.8 patch: maintenance</h2>
+      <p>Release integrity, benchmark validation, security documentation and
+        reliability corrections. Patch releases do not introduce new features.</p>
+    </section>
+
+    <hr class="divider" />
+
+    <section class="section">
+      <h2>0.9: persistent research (planned)</h2>
+      <p>One research engine, two ways to acquire evidence. Experimental
+        engineering is the initial priority; observational and scholarly
+        research use the same charter, plan, evidence and steering contracts.</p>
       <ul class="feature-list">
-        <li>1.0 hardening: plugin contract, external tier, API stability and release truth</li>
-        <li>Runtime loading of external plugins (dlopen), building on the existing registry and ledger infrastructure</li>
-        <li>Semantic search backends, real embedding models for code search</li>
-        <li>More provider plugins and provider-specific dialects</li>
-        <li>MCP ecosystem, more servers, richer tooling over the existing client</li>
+        <li>Controlled model-architecture and software experiments: isolated candidates, repeatable tests, measured outcomes and review</li>
+        <li>Scholarly evidence discovery, source provenance, contradictions and synthesis</li>
+        <li>Durable research state, bounded execution and recovery</li>
+        <li>Concurrent consultation, negotiated material pivots and explicit resource budgets</li>
+      </ul>
+      <p>No autonomous promotion of code, unapproved compute or self-modification
+        of the harness is part of this scope. See the
+        <a href="https://github.com/jtrefon/amber/issues/758">research epic</a>.</p>
+    </section>
+
+    <hr class="divider" />
+
+    <section class="section">
+      <h2>1.0: production maturity</h2>
+      <ul class="feature-list">
+        <li>Security boundaries and adversarial tests</li>
+        <li>Long-running reliability, recovery and compatibility</li>
+        <li>Live evaluation, resource efficiency and verified distribution channels</li>
+        <li>Documented plugin compatibility and independently verified outcomes</li>
       </ul>
     </section>
 
     <hr class="divider" />
 
     <section class="section">
-      <h2>Mid term</h2>
-      <ul class="feature-list">
-        <li>Runtime quality, hardening the agent loop, plugin lifecycle, and context management under long sessions</li>
-        <li>Testing, expanding the benchmark corpus and hermetic regression coverage</li>
-        <li>Usability, onboarding, configuration discovery, and the command tree experience</li>
-        <li>Documentation, architecture guides, plugin developer guide, and scenario authoring</li>
-        <li>External contribution, lowering the barrier to write and ship plugins</li>
-      </ul>
-    </section>
-
-    <hr class="divider" />
-
-    <section class="section">
-      <h2>Far term</h2>
-      <ul class="feature-list">
-        <li>Long-duration research, tmux integration, days and weeks of autonomous work</li>
-        <li>Multi-agent orchestration, sub-agents with shared context, parallel execution at scale</li>
-        <li>Self-hosted LLM tooling, local inference, quantized models, VRAM management</li>
-      </ul>
+      <h2>Post-1.0: discovery</h2>
+      <p>Defensive event-driven operations, including authorized telemetry,
+        prioritised investigation and human-approved remediation, are a future
+        discovery area. Other extensions will be assessed on demonstrated need.</p>
+      <p>Minor releases introduce capabilities; major releases represent
+        substantial maturity or compatibility changes. See the
+        <a href="https://github.com/jtrefon/amber/issues/754">tracked roadmap</a>.</p>
     </section>
 
     <hr class="divider" />
@@ -82,7 +95,7 @@ import NavBar from '../components/NavBar.astro';
       <ul class="feature-list">
         <li><strong>Windows</strong>: there is no committed plan. If it arrives, it will be because someone does the work, not because the roadmap promised it.</li>
         <li><strong>Web or GUI frontends</strong>: the terminal is the interface. SSH exists.</li>
-        <li><strong>SaaS or telemetry</strong>: local-first. Your data stays on your machine.</li>
+        <li><strong>SaaS or telemetry</strong>: local-first. No built-in SaaS or telemetry. Configured remote providers and integrations receive data needed for their operations.</li>
         <li><strong>Mobile apps</strong>: amber lives in the terminal.</li>
       </ul>
       <p>
