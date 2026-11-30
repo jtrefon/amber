@@ -252,6 +252,17 @@ TEST(mcp_stdio_startup_failure_reports_stderr) {
     ASSERT_TRUE(reported);
 }
 
+// stdout EOF must not abandon a stderr pipe the child still writes to. The
+// fixture closes stdout, then emits its only diagnostic after the EOF failure
+// is already visible, so a reader that stops on closed_ loses it.
+TEST(mcp_stdio_failure_drains_stderr_after_stdout_eof) {
+    agent::StdioTransport t("tests/fixtures/mcp_echo", {"late-boom"}, ".", {}, 2000);
+    const bool reported = agent::test::wait_until([&] {
+        return t.failure_reason().find("fatal startup error") != std::string::npos;
+    });
+    ASSERT_TRUE(reported);
+}
+
 // A missing server binary fails fast with a spawn error, never hangs.
 TEST(mcp_stdio_spawn_failure_fails_fast) {
     agent::StdioTransport t("no-such-mcp-server-binary", {}, ".", {}, 2000);
