@@ -43,6 +43,15 @@ class DocsTruth(unittest.TestCase):
         self.assertIn(targets, WORDS, "extend the word list for the new count")
         self.assertIn(f"{WORDS[targets]} targets", read("AGENTS.md"))
 
+    def test_user_facing_security_copy_matches_the_mode_contract(self):
+        architecture = read("website/src/pages/architecture.astro")
+        self.assertNotIn("each call must be approved by the host before it runs", architecture)
+        self.assertNotIn("bash tool requires explicit user approval", architecture)
+        self.assertIn("benign in-workspace commands run without a prompt", architecture)
+        commands = read("completions.json")
+        self.assertNotIn("bypasses all restrictions", commands)
+        self.assertIn("bypasses the approval gate", commands)
+
 
 if __name__ == "__main__":
     unittest.main()

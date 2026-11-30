@@ -400,7 +400,7 @@
       "mode": {
        "action": "core.config.get.policy.mode",
        "help": "Agent access mode (read/write/yolo).",
-       "man": "Displays the current agent mode. Read mode restricts tools to observation only. Write mode enables all tools; destructive commands and outside-workspace writes ask approval. Yolo mode bypasses all restrictions."
+       "man": "Displays the current agent mode. Read mode restricts tools to observation only. Write mode enables all tools; destructive commands and outside-workspace writes ask approval. Yolo mode bypasses the approval gate; file-tool path checks still apply."
       },
       "approval": {
        "action": "core.config.get.policy.approval",
@@ -649,7 +649,7 @@
       "mode": {
        "action": "core.config.set.policy.mode",
        "help": "Agent access mode.",
-       "man": "Read mode restricts tools to read-only operations (no writes, no dialogs). Write mode enables all tools: read-only and benign in-workspace commands run freely, destructive or system-wide commands ask approval (once per command kind per session unless granted permanently), and writes outside the workspace ask once per target folder. Yolo mode bypasses all restrictions and runs everything without prompting.",
+       "man": "Read mode restricts tools to read-only operations (no writes, no dialogs). Write mode enables all tools: read-only and benign in-workspace commands run freely, destructive or system-wide commands ask approval (once per command kind per session unless granted permanently), and writes outside the workspace ask once per target folder. Yolo mode bypasses the approval gate and runs every tool without prompting; file-tool path checks still apply.",
        "choices": [
         "read",
         "write",
