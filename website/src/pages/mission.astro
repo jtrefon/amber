@@ -35,7 +35,7 @@ import NavBar from '../components/NavBar.astro';
         <li><strong>Model / provider separation</strong>: the agent runtime is independent of the model provider. Provider integrations are plugins, so the harness works with different vendors and OpenAI-compatible endpoints without changing the agent loop.</li>
         <li><strong>Extensibility</strong>: plugins can be enabled, disabled and unwound cleanly, with contributions tracked by owner. Bundled plugins are compiled in; the external process protocol is tools-only.</li>
         <li><strong>Measurable behavior</strong>: amber-bench runs repeatable scenarios against the same engine and produces KPI scores. Harness changes are tested against the corpus, not judged from demos.</li>
-        <li><strong>Explicit trust boundaries</strong>: model output is treated as untrusted input. Filesystem operations are confined, side-effecting operations can require approval, shell execution is gated. The goal is not to pretend an agent is safe by default, but to make its trust boundaries explicit.</li>
+        <li><strong>Explicit trust boundaries</strong>: model output is treated as untrusted input. File tools check workspace paths and authorization depends on policy. Shell commands and executable integrations run with host privileges; these controls are not an OS sandbox. The goal is not to pretend an agent is safe by default, but to make its trust boundaries explicit.</li>
         <li><strong>Open source</strong>: Apache 2.0, for everyone, without discrimination. Ready for people to try, break, inspect and contribute to.</li>
       </ul>
     </section>
