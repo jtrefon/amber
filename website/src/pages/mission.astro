@@ -3,23 +3,25 @@ import BaseLayout from '../layouts/BaseLayout.astro';
 import NavBar from '../components/NavBar.astro';
 ---
 
-<BaseLayout title="Mission" description="amber mission: build an agent runtime that stays understandable as agents become more capable.">
+<BaseLayout title="Mission" description="Amber mission and vision: controlled autonomy, persistent context and verifiable outcomes.">
   <NavBar />
   <main>
     <h1>Mission</h1>
 
     <section class="section">
-      <h2>The North Star</h2>
+      <h2>Our mission</h2>
       <p class="lead">
-        Build an agent runtime that stays understandable as agents become more
-        capable.
+        To build an efficient, transparent and extensible native agent runtime that enables humans and AI to collaborate on complex, long-running tasks with persistent context, controlled autonomy and verifiable outcomes.
+      </p>
+      <h2>Our vision</h2>
+      <p>
+        A model-independent, multipurpose agentic environment in which specialised workflows share a common execution engine, allowing software engineering, systems operations, scientific research and defensive security to operate through one coherent architecture.
       </p>
       <p>
-        As models get stronger, the harness around them matters more, not less.
-        A capable model in a tangled, hardcoded runtime is harder to trust
-        than a weaker model in an explicit one. Amber's mission is to keep the
-        runtime legible, so you can understand what the agent is doing, why,
-        and where its boundaries are.
+        As models become more capable, the harness matters more, not less.
+        Amber aims to make long-running work legible, steerable and auditable.
+        Research and defensive workflows are planned directions, not claims
+        about the current release.
       </p>
     </section>
 
@@ -31,7 +33,7 @@ import NavBar from '../components/NavBar.astro';
         <li><strong>Native runtime</strong>: compiled C++17 from the agent loop up, not a collection of scripts around an API. One process, no interpreter dependency, the core usable as a library.</li>
         <li><strong>Explicit capabilities</strong>: providers, tools and UI extensions arrive through the same plugin architecture. The core does not need to know every integration that exists; new ones do not require special cases throughout the engine.</li>
         <li><strong>Model / provider separation</strong>: the agent runtime is independent of the model provider. Provider integrations are plugins, so the harness works with different vendors and OpenAI-compatible endpoints without changing the agent loop.</li>
-        <li><strong>Extensibility</strong>: plugins can be enabled, disabled and unwound cleanly, with contributions tracked by owner. The architecture is shaped for runtime loading, even if the current set is compiled in.</li>
+        <li><strong>Extensibility</strong>: plugins can be enabled, disabled and unwound cleanly, with contributions tracked by owner. Bundled plugins are compiled in; the external process protocol is tools-only.</li>
         <li><strong>Measurable behavior</strong>: amber-bench runs repeatable scenarios against the same engine and produces KPI scores. Harness changes are tested against the corpus, not judged from demos.</li>
         <li><strong>Explicit trust boundaries</strong>: model output is treated as untrusted input. Filesystem operations are confined, side-effecting operations can require approval, shell execution is gated. The goal is not to pretend an agent is safe by default, but to make its trust boundaries explicit.</li>
         <li><strong>Open source</strong>: Apache 2.0, for everyone, without discrimination. Ready for people to try, break, inspect and contribute to.</li>
@@ -59,13 +61,13 @@ import NavBar from '../components/NavBar.astro';
         <li><strong>Developers</strong>: from a single file to a monorepo</li>
         <li><strong>System administrators</strong>: server management, automation, deployment</li>
         <li><strong>Security professionals</strong>: auditing, tooling, long-running investigations</li>
-        <li><strong>Researchers</strong>: data analysis, experiments that run for days</li>
+        <li><strong>Researchers</strong>: planned persistent investigations, scholarly evidence synthesis and controlled engineering experiments</li>
         <li><strong>Anyone</strong> who lives in a terminal and wants an AI partner</li>
       </ul>
       <p>
         Amber runs on Linux and macOS. It is free and open source (Apache
         2.0), for everyone, without discrimination. If you live in a terminal,
-        it is yours.
+        it is yours. Join the <a href="https://github.com/jtrefon/amber/issues/754">roadmap discussion</a> or help shape the <a href="https://github.com/jtrefon/amber/issues/758">research workflow</a>.
       </p>
     </section>
   </main>
