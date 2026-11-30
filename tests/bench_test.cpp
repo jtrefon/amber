@@ -40,6 +40,7 @@
 #include <deque>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <netinet/in.h>
 #include <optional>
 #include <sstream>
@@ -2377,6 +2378,62 @@ TEST(attempt_evidence_no_stats_leaves_every_usage_unknown) {
     ASSERT(a["prompt_tokens"].is_null());
     ASSERT(a["completion_tokens"].is_null());
     ASSERT(a["peak_rss_kb"].is_null());
+}
+
+TEST(attempt_evidence_defensive_paths_are_truthful) {
+    bench::RunMeta meta;
+    meta.mode = "hermetic";
+
+    // A non-finite engine score cannot be serialized: it is reported as zero
+    // with an explicit category rather than silently looking like a real zero.
+    bench::ScenarioReport invalid = score_report("s1", 70.0);
+    invalid.score.total = std::numeric_limits<double>::quiet_NaN();
+    const agent::json bad =
+        agent::json::parse(bench::render_json({bench::aggregate_repeats({invalid})}, meta));
+    const agent::json a = stored_attempts(bad)[0];
+    ASSERT_EQ(a["score"], 0.0);
+    bool categorized = false;
+    for (const auto& c : a["failure_categories"])
+        if (c.is_string() && c.get<std::string>() == "invalid_score")
+            categorized = true;
+    ASSERT(categorized);
+
+    // The text summary keeps the failed count visible next to the median.
+    std::vector<bench::ScenarioReport> mixed = {score_report("s1", 90.0), score_report("s1", 50.0)};
+    mixed[1].kpi.success = false;
+    mixed[1].failures = {"oracle not matched"};
+    const std::string text = bench::render_text({bench::aggregate_repeats(mixed)}, meta);
+    ASSERT(text.find("1/2 failed") != std::string::npos);
+
+    // A reader refuses malformed identity/score and does not accept a string
+    // where usage should be numeric; a non-finite TTFT becomes "unavailable".
+    agent::json input = agent::json::object();
+    input["scenarios"] = agent::json::array();
+    agent::json scenario = agent::json::object();
+    scenario["name"] = "s1";
+    scenario["score"] = 80.0;
+    scenario["attempts"] = agent::json::array();
+    agent::json one = agent::json::object();
+    one["ordinal"] = 1;
+    one["score"] = 80.0;
+    one["prompt_tokens"] = "not a number";
+    one["ttft_ms"] = std::numeric_limits<double>::quiet_NaN();
+    agent::json zero_ordinal = one;
+    zero_ordinal["ordinal"] = 0;
+    agent::json nan_score = one;
+    nan_score["ordinal"] = 2;
+    nan_score["score"] = std::numeric_limits<double>::quiet_NaN();
+    scenario["attempts"].push_back(std::move(one));
+    scenario["attempts"].push_back(std::move(zero_ordinal));
+    scenario["attempts"].push_back(std::move(nan_score));
+    input["scenarios"].push_back(std::move(scenario));
+    std::vector<bench::ScenarioReport> kept;
+    ASSERT(bench::parse_report_json(input, meta, kept));
+    const agent::json out = agent::json::parse(bench::render_json(kept, meta));
+    const agent::json attempts = stored_attempts(out);
+    ASSERT_EQ(attempts.size(), 1u);
+    ASSERT(attempts[0]["prompt_tokens"].is_null());
+    ASSERT_EQ(attempts[0]["ttft_ms"], -1.0);
 }
 
 // The failures list and per-call telemetry must survive the JSON round trip
