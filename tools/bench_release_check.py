@@ -3,7 +3,8 @@
 
 A tagged engine release must carry a committed live run: a JSON report from
 `amber-bench` whose `engine_version` is the tag, whose mode is `live`, whose
-scenario count covers the model corpus, and whose scenarios all succeeded. An
+scenario count covers the model corpus, whose repeated rows are well formed,
+and whose model/profile has a matched comparator. An
 engine-touching tag with no artifact is *not measured*, and that is a failure —
 the one outcome this gate exists to prevent is a green release with no
 measurement behind it.
@@ -41,6 +42,7 @@ DEFAULT_MIN_SCENARIOS = 49
 DEFAULT_BAND = 5.0
 DEFAULT_COST_BAND = 0.10
 DEFAULT_COMPARABLE_FLOOR = 30
+RELEASE_REPEATS = 3
 # A pathology ceiling, not a micro-regression: live endpoints have tail
 # latency. A scenario that takes three times as long (and at least a minute
 # longer) or whose first token is three times later (and 10 s later) is a
@@ -155,49 +157,114 @@ def load_artifacts(results_dir):
     return artifacts, errors
 
 
+def bounded_number(value, low, high):
+    """Reject booleans, NaN, infinities and values outside the score domain."""
+    return type(value) in (int, float) and low <= value <= high
+
+
+def nonnegative_int(value):
+    return type(value) is int and value >= 0
+
+
+def nonempty_string(value):
+    return isinstance(value, str) and bool(value.strip())
+
+
+def repeat_errors(row):
+    errors = []
+    if type(row.get("repeat_n")) is not int or row["repeat_n"] != RELEASE_REPEATS:
+        errors.append(f"repeat_n must be {RELEASE_REPEATS}")
+    scores = row.get("repeat_scores")
+    if (not isinstance(scores, list) or len(scores) != RELEASE_REPEATS
+            or not all(bounded_number(score, 0, 100) for score in scores)):
+        errors.append("repeat_scores must contain three valid scores")
+    elif row.get("score") != sorted(scores)[RELEASE_REPEATS // 2]:
+        errors.append("score differs from repeat median")
+    missing = row.get("repeat_unmeasured")
+    prompts = row.get("repeat_prompt_tokens", [])
+    completions = row.get("repeat_completion_tokens", [])
+    if (not nonnegative_int(missing) or missing > RELEASE_REPEATS
+            or not isinstance(prompts, list) or not isinstance(completions, list)
+            or len(prompts) != len(completions)
+            or len(prompts) + missing != RELEASE_REPEATS
+            or not all(nonnegative_int(n) and n > 0 for n in prompts)
+            or not all(nonnegative_int(n) for n in completions)):
+        errors.append("invalid repeat usage accounting")
+    return errors
+
+
+def row_errors(row):
+    errors = []
+    if not nonempty_string(row.get("name")) or not nonempty_string(row.get("suite")):
+        errors.append("missing scenario name or suite")
+    if not bounded_number(row.get("score"), 0, 100):
+        errors.append("invalid scenario score")
+    if type(row.get("success")) is not bool:
+        errors.append("success must be boolean")
+    reasons = row.get("failures")
+    if not isinstance(reasons, list) or not all(nonempty_string(r) for r in reasons):
+        errors.append("failures must be an array of nonempty strings")
+    if type(row.get("hard_stop")) is not bool:
+        errors.append("hard_stop must be boolean")
+    if not nonnegative_int(row.get("compaction_failures")):
+        errors.append("invalid compaction_failures count")
+    if not nonnegative_int(row.get("tool_calls_total")):
+        errors.append("invalid tool_calls_total")
+    errors.extend(repeat_errors(row))
+    return errors
+
+
+def validate_rows(name, scenarios, minimum_scenarios):
+    if not isinstance(scenarios, list):
+        return [f"{name}: no scenarios array"]
+    errors = []
+    if len(scenarios) < minimum_scenarios:
+        errors.append(f"{name}: {len(scenarios)} scenarios, corpus floor is {minimum_scenarios}")
+    seen = set()
+    failed = []
+    for index, row in enumerate(scenarios):
+        if not isinstance(row, dict):
+            errors.append(f"{name}: scenario row {index} is not an object")
+            continue
+        problems = row_errors(row)
+        if problems:
+            errors.extend(f"{name}: row {index}: {problem}" for problem in problems)
+            continue
+        # Current score/cost comparators key on scenario name. Refuse an
+        # ambiguous key even if its suite differs.
+        identity = row["name"]
+        if identity in seen:
+            errors.append(f"{name}: duplicate scenario {identity!r}")
+        seen.add(identity)
+        reasons = row["failures"]
+        if (any(not reason.startswith(MODEL_QUALITY_FAILURES) for reason in reasons)
+                or (row["success"] is False and not reasons)):
+            failed.append(f"{identity}: {' / '.join(reasons) or 'missing reason'}")
+    if failed:
+        errors.append(f"{name}: {len(failed)} unexpected scenario failure(s): "
+                      f"{', '.join(failed[:5])}")
+    return errors
+
+
 def validate_artifact(name, artifact, version, minimum_scenarios, model, profile):
     errors = []
     if artifact.get("mode") != "live":
         errors.append(f"{name}: mode is {artifact.get('mode')!r}, not 'live'")
-    engine = str(artifact.get("engine_version", ""))
-    if engine != version:
+    engine = artifact.get("engine_version")
+    if not nonempty_string(engine) or engine != version:
         errors.append(f"{name}: engine {engine or '(missing)'} != release {version}")
+    if not nonempty_string(artifact.get("model")):
+        errors.append(f"{name}: missing model identity")
+    if not isinstance(artifact.get("profile"), str):
+        errors.append(f"{name}: profile must be a string")
     if model and artifact.get("model") != model:
         errors.append(f"{name}: model {artifact.get('model')!r} != expected {model!r}")
     if profile and artifact.get("profile") != profile:
         errors.append(f"{name}: profile {artifact.get('profile')!r} != expected {profile!r}")
-
-    scenarios = artifact.get("scenarios")
-    if not isinstance(scenarios, list):
-        errors.append(f"{name}: no scenarios array")
-    else:
-        if len(scenarios) < minimum_scenarios:
-            errors.append(
-                f"{name}: {len(scenarios)} scenarios, corpus floor is {minimum_scenarios}"
-            )
-        failed = []
-        for row in scenarios:
-            if not isinstance(row, dict):
-                continue
-            reasons = row.get("failures") or []
-            unexpected = [
-                reason
-                for reason in reasons
-                if not str(reason).startswith(MODEL_QUALITY_FAILURES)
-            ]
-            if row.get("success") is False and not reasons:
-                unexpected.append("scenario failed without a reason")
-            if unexpected:
-                failed.append(row.get("name", "?"))
-        if failed:
-            errors.append(
-                f"{name}: {len(failed)} unexpected scenario failure(s): "
-                f"{', '.join(failed[:5])}"
-            )
-
+    errors.extend(validate_rows(name, artifact.get("scenarios"), minimum_scenarios))
     score = artifact.get("model_score")
-    if not isinstance(score, (int, float)):
-        errors.append(f"{name}: no numeric model_score")
+    if not bounded_number(score, 0, 1000):
+        errors.append(f"{name}: invalid numeric model_score (expected 0..1000)")
     return errors, score
 
 
@@ -261,32 +328,28 @@ def previous_artifacts(previous_dir):
         return out
     artifacts, _ = load_artifacts(previous_dir)
     for name, artifact in artifacts:
-        score = artifact.get("model_score")
-        if not isinstance(score, (int, float)):
+        model, profile = artifact.get("model"), artifact.get("profile")
+        if not nonempty_string(model) or not isinstance(profile, str):
             continue
-        key = (artifact.get("model"), artifact.get("profile"))
+        key = (model, profile)
+        if key in out:
+            # Ambiguous comparator selection is not evidence of non-regression.
+            out[key] = ("ambiguous comparator", {})
+            continue
         out[key] = (name, artifact)
     return out
 
 
 def _median_tokens(row):
-    """The median of the repeat prompt+completion totals, or None."""
-    prompts = row.get("repeat_prompt_tokens")
-    completions = row.get("repeat_completion_tokens")
-    if (isinstance(prompts, list) and isinstance(completions, list)
-            and prompts and len(prompts) == len(completions)):
-        totals = []
-        for prompt, completion in zip(prompts, completions):
-            if not isinstance(prompt, (int, float)) or not isinstance(completion, (int, float)):
-                return None
-            totals.append(float(prompt) + float(completion))
-        totals.sort()
-        return totals[len(totals) // 2]
-    prompt = row.get("prompt_tokens")
-    completion = row.get("completion_tokens")
-    if isinstance(prompt, (int, float)) and isinstance(completion, (int, float)):
-        return float(prompt) + float(completion)
-    return None
+    """Median only when all three attempts have observed usage."""
+    if row.get("repeat_unmeasured") != 0:
+        return None
+    prompts = row.get("repeat_prompt_tokens", [])
+    completions = row.get("repeat_completion_tokens", [])
+    if len(prompts) != RELEASE_REPEATS or len(completions) != RELEASE_REPEATS:
+        return None
+    totals = sorted(prompt + completion for prompt, completion in zip(prompts, completions))
+    return totals[RELEASE_REPEATS // 2]
 
 
 def _tool_calls(row):
@@ -306,6 +369,8 @@ def behaviour_errors(name, artifact):
         if not isinstance(row, dict):
             continue
         scenario = row.get("name", "?")
+        if row.get("hard_stop"):
+            errors.append(f"{name}: {scenario}: hard stop flag is set")
         if row.get("compaction_failures", 0):
             errors.append(f"{name}: {scenario}: {row['compaction_failures']} compaction failure(s)")
         for reason in row.get("failures") or []:
@@ -476,10 +541,10 @@ def check(results_dir, version, corpus_dir=None, previous_dir=None, band=DEFAULT
         )
         for problem in problems:
             report.fail(f"bench: {problem}")
-        for problem in behaviour_errors(name, artifact):
-            report.fail(f"bench: {problem}")
         if problems:
             continue
+        for problem in behaviour_errors(name, artifact):
+            report.fail(f"bench: {problem}")
         key = (artifact.get("model"), artifact.get("profile"))
         line = (
             f"  ok   {name}: engine {artifact.get('engine_version')} "
@@ -488,7 +553,16 @@ def check(results_dir, version, corpus_dir=None, previous_dir=None, band=DEFAULT
         )
         if key in previous:
             prev_name, prev_artifact = previous[key]
-            prev_score = float(prev_artifact.get("model_score", 0.0))
+            previous_problems, prev_score = validate_artifact(
+                prev_name, prev_artifact, prev_artifact.get("engine_version"), 1,
+                artifact["model"], artifact["profile"]
+            )
+            if previous_problems:
+                for problem in previous_problems:
+                    report.fail(f"bench: invalid comparator: {problem}")
+                continue
+            for problem in behaviour_errors(prev_name, prev_artifact):
+                report.fail(f"bench: invalid comparator: {problem}")
             previous_names = {row.get("name") for row in prev_artifact.get("scenarios", [])
                               if isinstance(row, dict)}
             current_names = {row.get("name") for row in artifact.get("scenarios", [])
@@ -522,7 +596,8 @@ def check(results_dir, version, corpus_dir=None, previous_dir=None, band=DEFAULT
             if cost_summary:
                 line += f"; {cost_summary}"
         else:
-            line += " (no previous artifact for this model/profile; cost bands not measured)"
+            report.fail(f"bench: {name}: no previous artifact for this model/profile; "
+                        "cost bands not measured")
         report.say(line)
 
     if report.code:
