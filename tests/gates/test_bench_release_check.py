@@ -27,6 +27,8 @@ def artifact(engine="0.8.8", model="qwen38-27b-mtp", profile="qwen38-27b-mtp",
         row = {
             "name": f"s-{i}", "suite": "tools", "score": row_score, "success": True,
             "prompt_tokens": prompt, "completion_tokens": completion,
+            "repeat_n": 3, "repeat_scores": [row_score] * 3,
+            "repeat_unmeasured": 0, "failures": [], "hard_stop": False,
             "repeat_prompt_tokens": [prompt] * 3,
             "repeat_completion_tokens": [completion] * 3,
             "tool_calls_total": calls, "tool_calls": [{}] * calls,
@@ -156,10 +158,10 @@ class CostBands(unittest.TestCase):
         self.assertEqual(report.code, 1)
         self.assertIn("common-corpus score", "\n".join(report.lines))
 
-    def test_no_previous_notes_cost_bands_not_measured(self):
+    def test_no_previous_fails_closed(self):
         directory = self.f.write("current", "run.json", artifact(scenarios=3))
         report = gate.check(directory, "0.8.8", min_scenarios=2)
-        self.assertEqual(report.code, 0, "\n".join(report.lines))
+        self.assertEqual(report.code, 1, "\n".join(report.lines))
         self.assertIn("cost bands not measured", "\n".join(report.lines))
 
 
@@ -202,6 +204,8 @@ class ReleaseGate(unittest.TestCase):
     def run_check(self, results, **kwargs):
         current = self.f.write("current", "run.json", results)
         kwargs.setdefault("min_scenarios", 2)
+        if "previous_dir" not in kwargs:
+            kwargs["previous_dir"] = self.f.write("previous", "old.json", results)
         return gate.check(current, "0.8.8", **kwargs)
 
     def test_check_passes_for_matching_artifact(self):
@@ -305,6 +309,80 @@ class ReleaseGate(unittest.TestCase):
         report = gate.check(directory, "0.8.8", min_scenarios=2)
         self.assertEqual(report.code, 1)
         self.assertIn("unreadable", "\n".join(report.lines))
+
+
+    def test_unmatched_model_fails_closed(self):
+        previous = self.f.write("previous", "old.json", artifact(model="different"))
+        report = self.run_check(artifact(scenarios=3), previous_dir=previous)
+        self.assertEqual(report.code, 1)
+        self.assertIn("cost bands not measured", "\n".join(report.lines))
+
+    def test_non_object_row_is_rejected(self):
+        data = artifact(scenarios=3)
+        data["scenarios"][0] = None
+        report = self.run_check(data)
+        self.assertEqual(report.code, 1)
+        self.assertIn("not an object", "\n".join(report.lines))
+
+    def test_duplicate_identity_is_rejected(self):
+        data = artifact(scenarios=3)
+        data["scenarios"][1]["name"] = data["scenarios"][0]["name"]
+        report = self.run_check(data)
+        self.assertEqual(report.code, 1)
+        self.assertIn("duplicate scenario", "\n".join(report.lines))
+
+    def test_nonfinite_score_is_rejected(self):
+        for value in (float("nan"), float("inf"), True, -1, 1001):
+            with self.subTest(value=value):
+                data = artifact(scenarios=3, score=value)
+                self.assertEqual(self.run_check(data).code, 1)
+
+    def test_incomplete_repeat_is_rejected(self):
+        data = artifact(scenarios=3)
+        data["scenarios"][0]["repeat_scores"].pop()
+        report = self.run_check(data)
+        self.assertEqual(report.code, 1)
+        self.assertIn("repeat_scores", "\n".join(report.lines))
+
+    def test_invalid_failure_container_is_rejected(self):
+        data = artifact(scenarios=3)
+        data["scenarios"][0]["failures"] = 17
+        report = self.run_check(data)
+        self.assertEqual(report.code, 1)
+        self.assertIn("failures", "\n".join(report.lines))
+
+    def test_missing_usage_is_not_zero(self):
+        data = artifact(scenarios=3)
+        row = data["scenarios"][0]
+        row["repeat_prompt_tokens"].pop()
+        row["repeat_completion_tokens"].pop()
+        row["repeat_unmeasured"] = 1
+        previous = self.f.write("previous", "old.json", artifact(scenarios=3))
+        report = self.run_check(data, previous_dir=previous)
+        self.assertEqual(report.code, 1)
+        self.assertIn("missing token data", "\n".join(report.lines))
+
+    def test_invalid_usage_accounting_is_rejected(self):
+        data = artifact(scenarios=3)
+        data["scenarios"][0]["repeat_unmeasured"] = 1
+        report = self.run_check(data)
+        self.assertEqual(report.code, 1)
+        self.assertIn("usage accounting", "\n".join(report.lines))
+
+    def test_explicit_hard_stop_is_rejected(self):
+        data = artifact(scenarios=3)
+        data["scenarios"][0]["hard_stop"] = True
+        report = self.run_check(data)
+        self.assertEqual(report.code, 1)
+        self.assertIn("hard stop", "\n".join(report.lines))
+
+    def test_malformed_previous_is_rejected(self):
+        previous = artifact(scenarios=3)
+        previous["scenarios"][0]["repeat_scores"] = []
+        path = self.f.write("previous", "old.json", previous)
+        report = self.run_check(artifact(scenarios=3), previous_dir=path)
+        self.assertEqual(report.code, 1)
+        self.assertIn("repeat_scores", "\n".join(report.lines))
 
     def test_discover_previous_picks_the_highest_earlier_release(self):
         for version in ("0.8.8", "0.8.9", "0.9.0", "0.10.0"):
