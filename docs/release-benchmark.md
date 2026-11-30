@@ -37,11 +37,19 @@ the release notes; the local population remains the review target. The baseline
 artifact records its model and profile, so a later reader can tell which was
 measured.
 
-## Cost and behaviour bands (0.9+)
+## Cost and behaviour bands
 
 `make bench-release-check` compares the new artifact with the highest earlier
 release directory under `bench/results/releases/` for the same `(model,
-profile)`; `BENCH_PREVIOUS_DIR` overrides the discovery. On the scenarios
+profile)`; `BENCH_PREVIOUS_DIR` overrides the discovery. A missing or ambiguous
+matched comparator fails the engine-release gate; it is not a measured
+non-regression. Every scenario must have a unique name, typed result and
+three finite repeat scores, and explicitly account for measured and unmeasured
+usage. For cost comparison, all three token totals must be observed in both
+artifacts for each common successful scenario; missing usage is not zero.
+Historical artifacts are not modified to satisfy this policy. Per-attempt
+failure preservation and exact corpus/build provenance remain tracked in #774.
+On the scenarios
 successful in both artifacts (the common successful corpus, floor 30):
 
 - prompt+completion tokens: the median of the repeat-3 totals per scenario,
