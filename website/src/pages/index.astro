@@ -83,7 +83,7 @@ amber ~ $ █`;
             <li>Read and modify files</li>
             <li>Search project trees</li>
             <li>Semantic / local search</li>
-            <li>Work inside a confined workspace</li>
+            <li>Workspace path checks for file tools</li>
           </ul>
         </div>
         <div class="cap">
@@ -264,9 +264,11 @@ amber ~ $ █`;
     <section class="section">
       <h2>Agents should not get a blank cheque</h2>
       <p>
-        Amber treats model output as untrusted input. Filesystem operations are
-        confined to the workspace, side-effecting operations can require
-        approval, shell execution is gated, and jobs are isolated and bounded.
+        Amber treats model output as untrusted input. File tools check workspace
+        paths and authorization depends on the configured policy. Benign shell
+        commands may run without prompting; Yolo bypasses approval. Shell
+        commands and executable integrations run with host-user permissions.
+        These controls are not an OS sandbox.
       </p>
       <p>
         The goal is not to pretend an agent is safe by default. The goal is to

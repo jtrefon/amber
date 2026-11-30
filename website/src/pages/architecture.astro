@@ -153,9 +153,11 @@ chain_hash_ = h_n-1</pre>
         The built-in tool set (read, write, search, bash) arrives through
         the same capability path an extension would use, so the path cannot
         rot. Each tool has a name, description, parameter schema, and an
-        <code>execute</code> method. The bash tool is approval-gated, each
-        call must be approved by the host before it runs; if no approval
-        handler is installed the call is denied (fail-safe).
+        <code>execute</code> method. In Write mode, bash calls are classified:
+        read-only and benign in-workspace commands run without a prompt, while
+        destructive or outside-workspace commands consult the scoped approval
+        policy. A call that needs approval fails closed without an authorizing
+        host.
       </p>
       <p>
         The search tool is pluggable: <code>mode="grep"</code> (default, wraps
@@ -233,8 +235,8 @@ chain_hash_ = h_n-1</pre>
       <h2>Security Model</h2>
       <p>Amber treats model output as untrusted input.</p>
       <ul class="feature-list">
-        <li><strong>Workspace confinement</strong>: read/write confine paths to the workspace root (default cwd, override with <code>AMBER_WORKSPACE</code>); absolute paths and <code>../</code> escapes are rejected</li>
-        <li><strong>Approval gating</strong>: bash tool requires explicit user approval; denied (fail-safe) if no approver</li>
+        <li><strong>File-tool path checks</strong>: read/write confine paths to the workspace root (default cwd, override with <code>AMBER_WORKSPACE</code>); absolute paths and <code>../</code> escapes are rejected. These are application-level checks, not an OS sandbox.</li>
+        <li><strong>Scoped approval</strong>: in Write mode, gated bash commands consult per-scope rules; Read mode restricts tools, and Yolo bypasses the approval gate</li>
         <li><strong>Process isolation</strong>: commands run in their own process group</li>
         <li><strong>Output capping</strong>: command output capped at 64 KiB</li>
         <li><strong>Timeout</strong>: default 60s timeout on shell commands</li>

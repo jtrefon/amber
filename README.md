@@ -97,7 +97,7 @@ Layout:
               static templates). Observer over AgentHooks; no engine changes.
   tools/      the pre-defined tools: read (paginated), write (patch-style),
               search (pluggable backend: grep or local semantic index),
-              bash (approval-gated shell execution in the workspace).
+              bash (shell execution subject to the configured authorization policy).
 
 Building:
   ./configure
@@ -119,9 +119,11 @@ Run:
   ./amber-bench report bench/results/*.json --format markdown
                            # render the published KPI report (see BENCHMARK.md)
 
-  Pass --yes to auto-approve the bash tool for the session (headless CLI);
-  otherwise amber-cli prompts before each shell command on an interactive
-  terminal and denies shell execution when stdin is not a TTY. Pass
+  Pass --yes to auto-approve requests that would otherwise prompt in the
+  headless CLI. In Write mode, commands classified as benign may execute
+  without prompting; requests that require approval are denied on a
+  non-interactive terminal unless authorized. Read mode restricts tools;
+  Yolo mode bypasses approval. Pass
   --wait-tasks N to wait up to N seconds for background commands and watches;
   a completion brings one follow-up turn, and a task still running at the
   deadline exits 3 with its record persisted.
@@ -166,14 +168,21 @@ Security model:
   - Search: the grep backend passes the query and root as single-quoted
     arguments (shell metacharacters are neutralized), so a crafted query
     cannot inject shell commands.
-  - Shell execution: the bash tool runs arbitrary commands and is therefore
-    approval-gated. Each call must be approved by the host before it runs; if
-    no approval handler is installed the call is denied (fail-safe). The CLI
-    prompts on a TTY (allow once / allow session / deny) and denies when stdin
-    is not interactive unless --yes is passed; the TUI shows a confirmation
-    dialog. Commands run in their own process group with the working directory
-    set to the workspace root, are killed on timeout (default 60s), and their
-    combined output is capped at 64 KiB.
+  - Shell execution: bash runs commands with the host user's privileges.
+    Read mode restricts tools to their declared read-only capability. In Write
+    mode with policy approval enabled, read-only and benign in-workspace shell
+    commands may run without prompting; destructive or outside-workspace
+    commands consult the scoped approval policy. Yolo and disabling policy
+    approval bypass approval prompts. Requests that require approval fail
+    closed without an authorizing host. See docs/spec/agent-loop/mode-system.md.
+  - Workspace path checks and shell classification are application-level
+    controls, not an OS sandbox. Shell commands, local executable plugins
+    and MCP subprocesses can act with the host user's permissions. Treat
+    project configuration, source content and external tool results as
+    untrusted data; inspect integrations before enabling them.
+  - Remote providers and MCP integrations may receive prompts, context or
+    tool data needed for requests. Review configuration and data sensitivity;
+    redact credentials and private material before sharing logs.
   - Run the agent as an unprivileged user, ideally in a container or
     dedicated working directory, and review write operations for anything
     you would not run yourself.
