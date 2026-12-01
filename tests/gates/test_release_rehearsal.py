@@ -100,6 +100,21 @@ class CandidateContract(unittest.TestCase):
             self.assertTrue(any("formula" in b for b in blockers), blockers)
             self.assertTrue(any("live" in b for b in blockers), blockers)
 
+    def test_a_not_measured_record_is_not_live_evidence(self):
+        with tempfile.TemporaryDirectory() as root:
+            Path(root, "version.txt").write_text("1.2.3\n", encoding="utf-8")
+            brew = Path(root, "homebrew")
+            brew.mkdir()
+            (brew / "amber.rb").write_text(
+                '  version "1.2.3"\n'
+                '  url "https://example.invalid/amber-#{version}-darwin-arm64.tar.gz"\n'
+                '  sha256 "' + "a" * 64 + '"\n', encoding="utf-8")
+            evidence = Path(root, "bench", "results", "releases", "1.2.3")
+            evidence.mkdir(parents=True)
+            (evidence / "README.md").write_text("**Status:** NOT MEASURED\n", encoding="utf-8")
+            blockers = rehearsal.readiness_blockers(root, "1.2.3")
+            self.assertTrue(any("NOT MEASURED" in b for b in blockers), blockers)
+
     def test_manifest_labels_rehearsal_and_separates_readiness(self):
         manifest = rehearsal.make_manifest(
             "abc123", "1.2.3", "Darwin", "arm64", ["stale formula"], {"build": "pass"})
