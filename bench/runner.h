@@ -53,6 +53,12 @@ struct RunOptions {
     std::vector<std::string> disable_plugins;
 };
 
+// Whether the scenario can run under these options: a hermetic script (or a
+// trace/policy) must exist for a non-live run, the platform must be supported,
+// and the effective policy must be structurally valid. Shared by the corpus
+// selection and the runner so the manifest describes exactly what runs.
+bool scenario_runnable(const Scenario& s, const RunOptions& opts, std::string& reason);
+
 // Run one scenario to completion; returns a full report. `err` carries the
 // failure description when the scenario could not be executed at all.
 //

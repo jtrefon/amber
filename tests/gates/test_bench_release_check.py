@@ -48,10 +48,32 @@ def attempt(ordinal, score=90.0, success=True, failures=None, categories=None,
     }
 
 
+def manifest_entry(i, source_sha="b" * 64, inputs_sha="c" * 64):
+    return {"id": f"tools/s-{i}", "source": f"tools/s-{i}.json", "variant": "",
+            "source_sha256": source_sha, "inputs_sha256": inputs_sha}
+
+
+def corpus_digest(entries):
+    import hashlib
+    canonical = json.dumps(entries, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def corpus_manifest(entries, engine="0.8.8", binary_sha="a" * 64):
+    return {
+        "manifest_version": 1,
+        "kind": "bench-corpus-manifest",
+        "engine_version": engine,
+        "binary_sha256": binary_sha,
+        "corpus_sha256": corpus_digest(entries),
+        "entries": entries,
+    }
+
+
 def artifact(engine="0.8.8", model="qwen38-27b-mtp", profile="qwen38-27b-mtp",
              score=800.0, scenarios=49, failed=(), mode="live", token_scale=1.0,
              calls=1, wall_ms=1000, ttft_ms=100, compaction=0, failure="scenario failed",
-             row_score=90.0, legacy=False, attempts=None):
+             row_score=90.0, legacy=False, attempts=None, manifest=None, build=None):
     rows = []
     for i in range(scenarios):
         prompt = int(100 * token_scale)
@@ -73,6 +95,10 @@ def artifact(engine="0.8.8", model="qwen38-27b-mtp", profile="qwen38-27b-mtp",
         if not legacy:
             row["score_median"] = row_score
             row["score_stddev"] = 0.0
+            row["id"] = f"tools/s-{i}"
+            row["variant"] = ""
+            row["source_sha256"] = "b" * 64
+            row["inputs_sha256"] = "c" * 64
             if attempts is None:
                 row["attempts"] = [
                     attempt(a + 1, score=row_score,
@@ -95,6 +121,23 @@ def artifact(engine="0.8.8", model="qwen38-27b-mtp", profile="qwen38-27b-mtp",
     }
     if not legacy:
         out["schema_version"] = 3
+        if manifest is None:
+            out["corpus"] = corpus_manifest([manifest_entry(i) for i in range(scenarios)],
+                                            engine=engine)
+        else:
+            out["corpus"] = manifest
+        if build is None:
+            out["build"] = {
+                "engine_version": engine,
+                "build_date": "2026-12-01",
+                "binary_sha256": "a" * 64,
+                "source_revision": "e" * 40,
+                "source_dirty": False,
+                "source_observed": True,
+                "attestation": "binary-digest",
+            }
+        else:
+            out["build"] = build
     return out
 
 
@@ -134,6 +177,11 @@ class CostBands(unittest.TestCase):
     def run_check(self, current, previous, **kwargs):
         current_dir = self.f.write("current", "run.json", current)
         previous_dir = self.f.write("previous", "old.json", previous)
+        kwargs.setdefault(
+            "expected_manifest",
+            str(Path(self.f.write("current", "corpus_manifest.json", current["corpus"]))
+                / "corpus_manifest.json"),
+        )
         kwargs.setdefault("min_scenarios", 2)
         kwargs.setdefault("comparable_floor", 2)
         return gate.check(current_dir, "0.8.8", previous_dir=previous_dir, **kwargs)
@@ -258,6 +306,11 @@ class ReleaseGate(unittest.TestCase):
 
     def run_check(self, results, **kwargs):
         current = self.f.write("current", "run.json", results)
+        kwargs.setdefault(
+            "expected_manifest",
+            str(Path(self.f.write("current", "corpus_manifest.json", results["corpus"]))
+                / "corpus_manifest.json"),
+        )
         kwargs.setdefault("min_scenarios", 2)
         if "previous_dir" not in kwargs:
             kwargs["previous_dir"] = self.f.write("previous", "old.json", results)
@@ -487,6 +540,11 @@ class AttemptEvidence(unittest.TestCase):
 
     def run_check(self, current, previous=None, **kwargs):
         current_dir = self.f.write("current", "run.json", current)
+        kwargs.setdefault(
+            "expected_manifest",
+            str(Path(self.f.write("current", "corpus_manifest.json", current["corpus"]))
+                / "corpus_manifest.json"),
+        )
         kwargs.setdefault("min_scenarios", 2)
         kwargs.setdefault("comparable_floor", 2)
         if previous is not None:
@@ -615,6 +673,122 @@ class AttemptEvidence(unittest.TestCase):
         self.assertEqual(report.code, 1)
         self.assertIn("legacy", text.lower())
         self.assertIn("non-claim", text.lower())
+
+
+class CorpusProvenance(unittest.TestCase):
+    """Exact corpus identity and build provenance are release evidence."""
+
+    def setUp(self):
+        self.f = Fixture(self.id().rsplit(".", 1)[-1])
+
+    def tearDown(self):
+        self.f.cleanup()
+
+    def check(self, current, previous=None, **kwargs):
+        current_dir = self.f.write("current", "run.json", current)
+        kwargs.setdefault("min_scenarios", 2)
+        kwargs.setdefault("comparable_floor", 2)
+        if previous is not None:
+            kwargs["previous_dir"] = self.f.write("previous", "old.json", previous)
+        return gate.check(current_dir, "0.8.8", **kwargs)
+
+    def expected(self, current, mutate=None):
+        manifest = json.loads(json.dumps(current["corpus"]))
+        if mutate:
+            mutate(manifest)
+        return str(Path(self.f.write("current", "expected.json", manifest)) / "expected.json")
+
+    def test_exact_manifest_passes(self):
+        data = artifact(scenarios=3)
+        report = self.check(data, artifact(scenarios=3), expected_manifest=self.expected(data))
+        self.assertEqual(report.code, 0, "\n".join(report.lines))
+
+    def test_equal_count_wrong_id_fails(self):
+        data = artifact(scenarios=3)
+        data["scenarios"][0]["id"] = "tools/substituted"
+        report = self.check(data, artifact(scenarios=3), expected_manifest=self.expected(data))
+        self.assertEqual(report.code, 1)
+        self.assertIn("identity", "\n".join(report.lines).lower())
+
+    def test_missing_and_extra_scenarios_fail(self):
+        data = artifact(scenarios=3)
+        missing = artifact(scenarios=3)
+        missing["scenarios"].pop()
+        missing["corpus"] = corpus_manifest([manifest_entry(i) for i in range(2)])
+        report = self.check(missing, artifact(scenarios=3), expected_manifest=self.expected(data))
+        self.assertEqual(report.code, 1)
+
+        extra = artifact(scenarios=3)
+        extra["scenarios"].append(dict(extra["scenarios"][0], id="tools/extra"))
+        report = self.check(extra, artifact(scenarios=3), expected_manifest=self.expected(data))
+        self.assertEqual(report.code, 1)
+
+    def test_duplicate_row_identity_fails(self):
+        data = artifact(scenarios=3)
+        data["scenarios"][1]["id"] = data["scenarios"][0]["id"]
+        report = self.check(data, artifact(scenarios=3), expected_manifest=self.expected(data))
+        self.assertEqual(report.code, 1)
+        self.assertIn("duplicate", "\n".join(report.lines).lower())
+
+    def test_changed_input_digest_fails(self):
+        data = artifact(scenarios=3)
+        data["scenarios"][0]["inputs_sha256"] = "f" * 64
+        report = self.check(data, artifact(scenarios=3), expected_manifest=self.expected(data))
+        self.assertEqual(report.code, 1)
+        self.assertIn("input", "\n".join(report.lines).lower())
+
+    def test_missing_expected_manifest_fails(self):
+        data = artifact(scenarios=3)
+        report = self.check(data, artifact(scenarios=3))
+        self.assertEqual(report.code, 1)
+        self.assertIn("expected corpus manifest", "\n".join(report.lines).lower())
+
+    def test_manifest_binary_digest_mismatch_fails(self):
+        data = artifact(scenarios=3)
+        expected = self.expected(data)
+        data["build"]["binary_sha256"] = "9" * 64
+        report = self.check(data, artifact(scenarios=3), expected_manifest=expected)
+        self.assertEqual(report.code, 1)
+        self.assertIn("binary", "\n".join(report.lines).lower())
+
+    def test_dirty_or_unobserved_build_fails(self):
+        for key, value in (("source_dirty", True), ("source_observed", False),
+                           ("attestation", "none")):
+            with self.subTest(key=key):
+                data = artifact(scenarios=3)
+                data["build"][key] = value
+                report = self.check(data, artifact(scenarios=3),
+                                    expected_manifest=self.expected(data))
+                self.assertEqual(report.code, 1)
+
+    def test_initial_baseline_is_an_explicit_nonclaim(self):
+        data = artifact(scenarios=3)
+        without = self.check(data, expected_manifest=self.expected(data))
+        self.assertEqual(without.code, 1)
+        with_flag = self.check(data, expected_manifest=self.expected(data),
+                               initial_baseline=True)
+        text = "\n".join(with_flag.lines)
+        self.assertEqual(with_flag.code, 0, text)
+        self.assertIn("initial baseline", text.lower())
+        self.assertIn("non-regression", text.lower())
+
+    def test_comparator_matches_input_identity(self):
+        previous = artifact(scenarios=3)
+        current = artifact(scenarios=3)
+        current["scenarios"][0]["inputs_sha256"] = "f" * 64
+        current["corpus"] = corpus_manifest([
+            manifest_entry(0, inputs_sha="f" * 64), manifest_entry(1), manifest_entry(2)
+        ])
+        report = self.check(current, previous, expected_manifest=self.expected(current))
+        text = "\n".join(report.lines).lower()
+        self.assertEqual(report.code, 1)
+        self.assertIn("changed", text)
+
+    def test_legacy_artifact_without_manifest_is_not_evidence(self):
+        data = artifact(legacy=True, scenarios=3)
+        report = self.check(data, artifact(legacy=True, scenarios=3))
+        self.assertEqual(report.code, 1)
+        self.assertIn("legacy", "\n".join(report.lines).lower())
 
 
 if __name__ == "__main__":

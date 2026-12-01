@@ -54,6 +54,25 @@ struct AttemptRecord {
     std::optional<long> cpu_ms;
 };
 
+// What the binary can prove about itself at run time. `binary_sha256` is
+// read from the running executable; `source_*` is the checkout state observed
+// at run time, not a claim that the binary was built from that revision.
+struct BuildProvenance {
+    std::string engine_version;
+    std::string build_date;
+    std::string binary_path;
+    std::string binary_sha256;
+    std::string source_revision;
+    bool source_dirty = false;
+    bool source_observed = false;
+    // "binary-digest" when the digest was read, "none" when the executable
+    // could not be read. There is no stronger attestation without build-system
+    // support, and this field must not be read as one.
+    std::string attestation = "none";
+};
+
+BuildProvenance observe_build(const std::string& source_root);
+
 struct RunMeta {
     // 0 for a fresh run (emitted as the current schema); set from a parsed
     // artifact so re-rendering a legacy report never upgrades its evidence.
@@ -69,6 +88,15 @@ struct RunMeta {
     std::string engine_version;
     std::string timestamp;
     std::vector<PluginRecord> plugins;
+    // Effective, non-secret host configuration at run time. Provider/model/
+    // profile/parameters are recorded; keys and URL credentials are not.
+    std::string provider;
+    std::string api_base;
+    std::string temperature; // canonical string, empty when default
+    // Candidate build and the corpus manifest that selected the run. The
+    // manifest is embedded so a stored report names exactly what it measured.
+    BuildProvenance build;
+    agent::json corpus = agent::json::object();
 };
 
 struct ScenarioReport {
@@ -88,6 +116,12 @@ struct ScenarioReport {
 
     std::string name;
     std::string suite;
+    // Stable corpus identity and input fingerprints copied from the selected
+    // scenario. Empty for a report produced outside a selection (a probe).
+    std::string id;
+    std::string variant;
+    std::string source_sha256;
+    std::string inputs_sha256;
     Kpi kpi;
     Score score;
     Agentic agentic;

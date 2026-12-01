@@ -6211,6 +6211,197 @@ TEST(scenario_loader_rejects_bad_e2e_expectations) {
     ASSERT_EQ(scenario->min_completion_tokens, 1);
 }
 
+// ---------------------------------------------------------------------------
+// Exact corpus identity and provenance (schema 3 release evidence)
+// ---------------------------------------------------------------------------
+
+static bench::CorpusOptions corpus_opts(const std::string& suite = "") {
+    bench::CorpusOptions o;
+    o.suite = suite;
+    o.live = true; // release selection is a live corpus
+    return o;
+}
+
+static std::string corpus_fixture(const std::string& tag) {
+    const std::string root = tmp_dir(tag);
+    fs::create_directories(root + "/tools");
+    fs::create_directories(root + "/e2e");
+    return root;
+}
+
+TEST(corpus_selection_ids_digests_and_order_are_stable) {
+    const std::string root = corpus_fixture("corpus_stable");
+    write_file(root + "/tools/one.json", R"({"name":"one","suite":"tools","prompt":"a"})");
+    write_file(root + "/tools/two.json", R"({"name":"two","suite":"tools","prompt":"b"})");
+    const bench::CorpusSelection first = bench::select_corpus(root, corpus_opts());
+    ASSERT(first.ok());
+    ASSERT_EQ(first.entries.size(), 2u);
+    ASSERT_EQ(first.entries[0].id, std::string("tools/one"));
+    ASSERT_EQ(first.entries[1].id, std::string("tools/two"));
+    ASSERT_EQ(first.entries[0].source, std::string("tools/one.json"));
+    ASSERT_EQ(first.entries[0].source_sha256.size(), 64u);
+    ASSERT_EQ(first.entries[0].inputs_sha256.size(), 64u);
+    ASSERT_EQ(first.corpus_sha256.size(), 64u);
+    const bench::CorpusSelection second = bench::select_corpus(root, corpus_opts());
+    ASSERT_EQ(second.corpus_sha256, first.corpus_sha256);
+    ASSERT_EQ(second.entries[0].inputs_sha256, first.entries[0].inputs_sha256);
+}
+
+TEST(corpus_selection_expands_variants_into_distinct_ids) {
+    const std::string root = corpus_fixture("corpus_variants");
+    write_file(root + "/tools/v.json",
+               R"({"name":"v","suite":"tools","prompt":"p","variants":{"stream":[true,false]}})");
+    bench::CorpusOptions opts = corpus_opts();
+    opts.matrix = true;
+    const bench::CorpusSelection sel = bench::select_corpus(root, opts);
+    ASSERT(sel.ok());
+    ASSERT_EQ(sel.entries.size(), 2u);
+    ASSERT_EQ(sel.entries[0].id, std::string("tools/v@stream=on"));
+    ASSERT_EQ(sel.entries[1].id, std::string("tools/v@stream=off"));
+    ASSERT(sel.entries[0].inputs_sha256 != sel.entries[1].inputs_sha256);
+    ASSERT(sel.entries[0].variant != sel.entries[1].variant);
+}
+
+TEST(corpus_selection_excludes_platform_profile_and_live_hermetic) {
+    const std::string root = corpus_fixture("corpus_applicability");
+    write_file(root + "/tools/ok.json", R"({"name":"ok","suite":"tools","prompt":"p"})");
+    write_file(root + "/tools/mac.json",
+               R"({"name":"mac","suite":"tools","prompt":"p","platforms":["darwin"]})");
+    write_file(root + "/tools/prof.json",
+               R"({"name":"prof","suite":"tools","prompt":"p","model_profiles":["other"]})");
+    write_file(root + "/tools/hermetic.json",
+               R"({"name":"hermetic","suite":"tools","prompt":"p","hermetic_only":true})");
+    bench::CorpusOptions opts = corpus_opts();
+    opts.profile = "mine";
+    const bench::CorpusSelection sel = bench::select_corpus(root, opts);
+    ASSERT(sel.ok());
+    ASSERT_EQ(sel.entries.size(), 1u);
+    ASSERT_EQ(sel.entries[0].id, std::string("tools/ok"));
+    ASSERT_EQ(sel.excluded.size(), 3u);
+    bool platform = false;
+    bool profile = false;
+    bool hermetic = false;
+    for (const auto& e : sel.excluded) {
+        platform = platform || e.reason.find("platform") != std::string::npos;
+        profile = profile || e.reason.find("profile") != std::string::npos;
+        hermetic = hermetic || e.reason.find("hermetic") != std::string::npos;
+    }
+    ASSERT(platform);
+    ASSERT(profile);
+    ASSERT(hermetic);
+}
+
+TEST(corpus_selection_model_axis_drops_journeys_and_rejects_duplicates) {
+    const std::string root = corpus_fixture("corpus_axis");
+    write_file(root + "/tools/one.json", R"({"name":"one","suite":"tools","prompt":"p"})");
+    write_file(root + "/e2e/journey.json", R"({"name":"journey","suite":"e2e","prompt":"p"})");
+    const bench::CorpusSelection model = bench::select_corpus(root, corpus_opts());
+    ASSERT(model.ok());
+    ASSERT_EQ(model.entries.size(), 1u);
+    ASSERT_EQ(model.entries[0].id, std::string("tools/one"));
+    const bench::CorpusSelection explicit_suite = bench::select_corpus(root, corpus_opts("e2e"));
+    ASSERT(explicit_suite.ok());
+    ASSERT_EQ(explicit_suite.entries.size(), 1u);
+    ASSERT_EQ(explicit_suite.entries[0].id, std::string("e2e/journey"));
+
+    write_file(root + "/tools/duplicate.json", R"({"name":"one","suite":"tools","prompt":"x"})");
+    const bench::CorpusSelection duplicate = bench::select_corpus(root, corpus_opts());
+    ASSERT(!duplicate.ok());
+    bool collision = false;
+    for (const auto& e : duplicate.errors)
+        collision = collision || e.find("duplicate") != std::string::npos;
+    ASSERT(collision);
+}
+
+TEST(corpus_input_digest_tracks_prompt_template_and_referenced_files) {
+    const std::string root = corpus_fixture("corpus_digest");
+    write_file(root + "/tools/t.json",
+               R"({"name":"t","suite":"tools","prompt":"a","template":"tpl"})");
+    fs::create_directories(root + "/tpl");
+    write_file(root + "/tpl/checks.json", R"({"must_contain":["a"]})");
+    const bench::CorpusSelection before = bench::select_corpus(root, corpus_opts());
+    ASSERT(before.ok());
+    const std::string source_before = before.entries[0].source_sha256;
+    const std::string inputs_before = before.entries[0].inputs_sha256;
+
+    write_file(root + "/tools/t.json",
+               R"({"name":"t","suite":"tools","prompt":"b","template":"tpl"})");
+    const bench::CorpusSelection prompt_changed = bench::select_corpus(root, corpus_opts());
+    ASSERT(prompt_changed.entries[0].source_sha256 != source_before);
+    ASSERT(prompt_changed.entries[0].inputs_sha256 != inputs_before);
+
+    write_file(root + "/tpl/checks.json", R"({"must_contain":["b"]})");
+    const bench::CorpusSelection template_changed = bench::select_corpus(root, corpus_opts());
+    ASSERT_EQ(template_changed.entries[0].source_sha256,
+              prompt_changed.entries[0].source_sha256);
+    ASSERT(template_changed.entries[0].inputs_sha256 !=
+           prompt_changed.entries[0].inputs_sha256);
+}
+
+TEST(corpus_manifest_is_versioned_deterministic_and_complete) {
+    const std::string root = corpus_fixture("corpus_manifest");
+    write_file(root + "/tools/one.json", R"({"name":"one","suite":"tools","prompt":"a"})");
+    const bench::CorpusSelection sel = bench::select_corpus(root, corpus_opts());
+    ASSERT(sel.ok());
+    const agent::json first = bench::corpus_manifest(sel, "0.9.0", std::string(64, 'a'));
+    ASSERT_EQ(first["manifest_version"], 1);
+    ASSERT_EQ(first["kind"], std::string("bench-corpus-manifest"));
+    ASSERT_EQ(first["engine_version"], std::string("0.9.0"));
+    ASSERT_EQ(first["binary_sha256"], std::string(64, 'a'));
+    ASSERT_EQ(first["corpus_sha256"], sel.corpus_sha256);
+    ASSERT_EQ(first["entries"].size(), 1u);
+    ASSERT_EQ(first["entries"][0]["id"], std::string("tools/one"));
+    ASSERT_EQ(first["entries"][0]["source_sha256"], sel.entries[0].source_sha256);
+    ASSERT_EQ(first["entries"][0]["inputs_sha256"], sel.entries[0].inputs_sha256);
+    const agent::json second = bench::corpus_manifest(sel, "0.9.0", std::string(64, 'a'));
+    ASSERT_EQ(bench::canonical_json(first), bench::canonical_json(second));
+}
+
+TEST(report_json_carries_build_and_corpus_identity) {
+    bench::ScenarioReport rep = score_report("one", 90.0);
+    rep.id = "tools/one";
+    rep.variant = "";
+    rep.source_sha256 = std::string(64, 'b');
+    rep.inputs_sha256 = std::string(64, 'c');
+    bench::RunMeta meta;
+    meta.mode = "live";
+    meta.model = "fake";
+    meta.provider = "custom";
+    meta.api_base = "http://127.0.0.1:8081/v1";
+    meta.temperature = "0.2";
+    meta.build.engine_version = "0.9.0";
+    meta.build.build_date = "2026-12-01";
+    meta.build.binary_sha256 = std::string(64, 'd');
+    meta.build.source_revision = std::string(40, 'e');
+    meta.build.source_observed = true;
+    meta.build.attestation = "binary-digest";
+    meta.corpus = {{"manifest_version", 1},
+                   {"kind", "bench-corpus-manifest"},
+                   {"corpus_sha256", std::string(64, 'f')},
+                   {"entries", agent::json::array({{{"id", "tools/one"}}})}};
+    const std::string json = bench::render_json({rep}, meta);
+    bench::RunMeta back_meta;
+    std::vector<bench::ScenarioReport> back;
+    ASSERT(bench::parse_report_json(agent::json::parse(json), back_meta, back));
+    ASSERT_EQ(back.size(), 1u);
+    ASSERT_EQ(back[0].id, std::string("tools/one"));
+    ASSERT_EQ(back[0].source_sha256, rep.source_sha256);
+    ASSERT_EQ(back[0].inputs_sha256, rep.inputs_sha256);
+    ASSERT_EQ(back_meta.provider, std::string("custom"));
+    ASSERT_EQ(back_meta.build.binary_sha256, std::string(64, 'd'));
+    ASSERT(back_meta.build.source_observed);
+    ASSERT_EQ(back_meta.corpus["corpus_sha256"], std::string(64, 'f'));
+}
+
+TEST(build_provenance_reads_the_running_binary) {
+    const bench::BuildProvenance b = bench::observe_build(fs::current_path().string());
+    ASSERT_EQ(b.engine_version, std::string(agent::kVersion));
+    ASSERT_EQ(b.binary_sha256.size(), 64u);
+    ASSERT_EQ(b.attestation, std::string("binary-digest"));
+    ASSERT(b.source_observed);
+    ASSERT(!b.source_revision.empty());
+}
+
 TEST(scenario_loader_rejects_an_invalid_policy) {
     const std::string dir = tmp_dir("invalid_policy");
     write_file(dir + "/s.json", R"({
