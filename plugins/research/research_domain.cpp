@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <limits>
+#include <tuple>
 #include <unordered_map>
 #include <utility>
 
@@ -232,40 +233,43 @@ DomainResult DomainResult::stale(std::string reason) {
 }
 
 bool operator==(const ResourceLimits& lhs, const ResourceLimits& rhs) noexcept {
-    return lhs.max_legs == rhs.max_legs && lhs.max_concurrent_legs == rhs.max_concurrent_legs &&
-           lhs.wall_seconds == rhs.wall_seconds && lhs.token_budget == rhs.token_budget &&
-           lhs.storage_bytes == rhs.storage_bytes;
+    return std::tie(lhs.max_legs, lhs.max_concurrent_legs, lhs.wall_seconds, lhs.token_budget,
+                    lhs.storage_bytes) == std::tie(rhs.max_legs, rhs.max_concurrent_legs,
+                                                   rhs.wall_seconds, rhs.token_budget,
+                                                   rhs.storage_bytes);
 }
 
 bool operator==(const ResearchCharter& lhs, const ResearchCharter& rhs) {
-    return lhs.id == rhs.id && lhs.revision == rhs.revision && lhs.question == rhs.question &&
-           lhs.objective == rhs.objective && lhs.methodology == rhs.methodology &&
-           lhs.deliverables == rhs.deliverables && lhs.limits == rhs.limits;
+    return std::tie(lhs.id, lhs.revision, lhs.question, lhs.objective, lhs.methodology,
+                    lhs.deliverables, lhs.limits) == std::tie(rhs.id, rhs.revision, rhs.question,
+                                                              rhs.objective, rhs.methodology,
+                                                              rhs.deliverables, rhs.limits);
 }
 
 bool operator==(const ResearchLeg& lhs, const ResearchLeg& rhs) {
-    return lhs.id == rhs.id && lhs.depends_on == rhs.depends_on && lhs.strategy == rhs.strategy;
+    return std::tie(lhs.id, lhs.depends_on, lhs.strategy) ==
+           std::tie(rhs.id, rhs.depends_on, rhs.strategy);
 }
 
 bool operator==(const ResearchPlan& lhs, const ResearchPlan& rhs) {
-    return lhs.revision == rhs.revision && lhs.base_charter_revision == rhs.base_charter_revision &&
-           lhs.legs == rhs.legs;
+    return std::tie(lhs.revision, lhs.base_charter_revision, lhs.legs) ==
+           std::tie(rhs.revision, rhs.base_charter_revision, rhs.legs);
 }
 
 bool operator==(const CharterApproval& lhs, const CharterApproval& rhs) {
-    return lhs.revision == rhs.revision && lhs.digest == rhs.digest;
+    return std::tie(lhs.revision, lhs.digest) == std::tie(rhs.revision, rhs.digest);
 }
 
 bool operator==(const ResearchProposal& lhs, const ResearchProposal& rhs) {
-    return lhs.revision == rhs.revision && lhs.base_charter_revision == rhs.base_charter_revision &&
-           lhs.summary == rhs.summary && lhs.charter == rhs.charter;
+    return std::tie(lhs.revision, lhs.base_charter_revision, lhs.summary, lhs.charter) ==
+           std::tie(rhs.revision, rhs.base_charter_revision, rhs.summary, rhs.charter);
 }
 
 bool operator==(const RecordedDecision& lhs, const RecordedDecision& rhs) {
-    return lhs.proposal_revision == rhs.proposal_revision && lhs.accepted == rhs.accepted &&
-           lhs.base_charter_revision == rhs.base_charter_revision &&
-           lhs.resulting_charter_revision == rhs.resulting_charter_revision &&
-           lhs.rationale == rhs.rationale;
+    return std::tie(lhs.proposal_revision, lhs.accepted, lhs.base_charter_revision,
+                    lhs.resulting_charter_revision, lhs.rationale) ==
+           std::tie(rhs.proposal_revision, rhs.accepted, rhs.base_charter_revision,
+                    rhs.resulting_charter_revision, rhs.rationale);
 }
 
 bool is_terminal(ResearchState state) noexcept {
@@ -589,14 +593,12 @@ DomainResult ResearchSession::cancel(const std::string& reason) {
 }
 
 bool ResearchSession::operator==(const ResearchSession& other) const {
-    return charter_ == other.charter_ && approval_ == other.approval_ && plan_ == other.plan_ &&
-           proposal_ == other.proposal_ && decisions_ == other.decisions_ &&
-           state_ == other.state_ && phase_ == other.phase_ &&
-           paused_phase_ == other.paused_phase_ &&
-           proposal_return_phase_ == other.proposal_return_phase_ &&
-           resume_point_.kind == other.resume_point_.kind &&
-           resume_point_.phase == other.resume_point_.phase &&
-           proposal_revision_ == other.proposal_revision_;
+    return std::tie(charter_, approval_, plan_, proposal_, decisions_, state_, phase_,
+                    paused_phase_, proposal_return_phase_, resume_point_.kind, resume_point_.phase,
+                    proposal_revision_) ==
+           std::tie(other.charter_, other.approval_, other.plan_, other.proposal_, other.decisions_,
+                    other.state_, other.phase_, other.paused_phase_, other.proposal_return_phase_,
+                    other.resume_point_.kind, other.resume_point_.phase, other.proposal_revision_);
 }
 
 } // namespace agent::plugins::research
