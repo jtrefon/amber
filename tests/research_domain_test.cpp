@@ -7,6 +7,7 @@
 #include "test_util.h"
 
 #include <cstdint>
+#include <limits>
 #include <optional>
 #include <ostream>
 #include <string>
@@ -143,9 +144,18 @@ TEST(research_identity_accepts_canonical_lowercase_ids) {
 
 TEST(research_identity_rejects_noncanonical_ids) {
     const std::vector<std::string> invalid = {
-        "",        "Research", "res_cache",        "../escape", "res/child",
-        "res child", "-res",   "res-",             "res..x",    std::string(65, 'a'),
-        "r\xc3\xa9sum\xc3\xa9", "res\tchild",
+        "",
+        "Research",
+        "res_cache",
+        "../escape",
+        "res/child",
+        "res child",
+        "-res",
+        "res-",
+        "res..x",
+        std::string(65, 'a'),
+        "r\xc3\xa9sum\xc3\xa9",
+        "res\tchild",
     };
     for (const std::string& id : invalid) {
         const DomainResult result = validate_research_id(id);
@@ -301,9 +311,8 @@ TEST(research_approval_requires_the_current_digest_and_revision) {
     expect_unchanged(session, DomainStatus::Stale, [](ResearchSession& s) {
         return s.approve({s.charter().revision + 1, s.digest()});
     });
-    expect_unchanged(session, DomainStatus::Stale, [](ResearchSession& s) {
-        return s.approve({0, s.digest()});
-    });
+    expect_unchanged(session, DomainStatus::Stale,
+                     [](ResearchSession& s) { return s.approve({0, s.digest()}); });
 
     ASSERT_TRUE(session.approve({session.charter().revision, digest}).ok());
     ASSERT_EQ(session.state(), ResearchState::Active);
@@ -320,27 +329,23 @@ TEST(research_charter_revision_is_compare_and_swap) {
     next.revision = 2;
     next.objective = "Revised objective.";
 
-    expect_unchanged(session, DomainStatus::Stale, [&](ResearchSession& s) {
-        return s.revise_charter(next, 0);
-    });
+    expect_unchanged(session, DomainStatus::Stale,
+                     [&](ResearchSession& s) { return s.revise_charter(next, 0); });
 
     ResearchCharter bad_revision = next;
     bad_revision.revision = 3;
-    expect_unchanged(session, DomainStatus::Invalid, [&](ResearchSession& s) {
-        return s.revise_charter(bad_revision, 1);
-    });
+    expect_unchanged(session, DomainStatus::Invalid,
+                     [&](ResearchSession& s) { return s.revise_charter(bad_revision, 1); });
 
     ResearchCharter wrong_id = next;
     wrong_id.id = "res-other";
-    expect_unchanged(session, DomainStatus::Invalid, [&](ResearchSession& s) {
-        return s.revise_charter(wrong_id, 1);
-    });
+    expect_unchanged(session, DomainStatus::Invalid,
+                     [&](ResearchSession& s) { return s.revise_charter(wrong_id, 1); });
 
     ResearchCharter invalid = next;
     invalid.question.clear();
-    expect_unchanged(session, DomainStatus::Invalid, [&](ResearchSession& s) {
-        return s.revise_charter(invalid, 1);
-    });
+    expect_unchanged(session, DomainStatus::Invalid,
+                     [&](ResearchSession& s) { return s.revise_charter(invalid, 1); });
 
     ASSERT_TRUE(session.revise_charter(next, 1).ok());
     ASSERT_EQ(session.charter().revision, 2u);
@@ -361,10 +366,21 @@ TEST(research_charter_revision_stales_prior_versions) {
     ASSERT_EQ(session.state(), ResearchState::Draft);
     ASSERT_TRUE(session.submit_for_approval().ok());
 
-    expect_unchanged(session, DomainStatus::Stale, [&](ResearchSession& s) {
-        return s.approve({1, first_digest});
-    });
+    expect_unchanged(session, DomainStatus::Stale,
+                     [&](ResearchSession& s) { return s.approve({1, first_digest}); });
     ASSERT_TRUE(session.approve({2, session.digest()}).ok());
+}
+
+TEST(research_charter_revision_overflow_is_refused) {
+    ResearchCharter charter = valid_charter();
+    charter.revision = std::numeric_limits<std::uint32_t>::max();
+    std::optional<ResearchSession> session = ResearchSession::create(charter);
+    ASSERT_TRUE(session.has_value());
+
+    ResearchCharter next = charter;
+    next.revision = 1;
+    expect_unchanged(*session, DomainStatus::Refused,
+                     [&](ResearchSession& s) { return s.revise_charter(next, charter.revision); });
 }
 
 TEST(research_plan_rejects_duplicate_legs) {
@@ -450,7 +466,8 @@ TEST(research_plan_topological_order_is_deterministic) {
     independent.revision = 1;
     independent.base_charter_revision = 1;
     independent.legs = {{"leg-z", {}, "z"}, {"leg-a", {}, "a"}};
-    const std::optional<std::vector<std::string>> independent_order = topological_order(independent);
+    const std::optional<std::vector<std::string>> independent_order =
+        topological_order(independent);
     ASSERT_TRUE(independent_order.has_value());
     ASSERT_EQ((*independent_order)[0], "leg-z");
     ASSERT_EQ((*independent_order)[1], "leg-a");
@@ -466,15 +483,12 @@ TEST(research_plan_adoption_is_compare_and_swap) {
     ASSERT_TRUE(session.plan().has_value());
     ASSERT_EQ(session.plan()->revision, 1u);
 
-    expect_unchanged(session, DomainStatus::Stale, [&](ResearchSession& s) {
-        return s.adopt_plan(two_leg_plan(2, 1), 0);
-    });
-    expect_unchanged(session, DomainStatus::Invalid, [&](ResearchSession& s) {
-        return s.adopt_plan(two_leg_plan(3, 1), 1);
-    });
-    expect_unchanged(session, DomainStatus::Stale, [&](ResearchSession& s) {
-        return s.adopt_plan(two_leg_plan(2, 2), 1);
-    });
+    expect_unchanged(session, DomainStatus::Stale,
+                     [&](ResearchSession& s) { return s.adopt_plan(two_leg_plan(2, 1), 0); });
+    expect_unchanged(session, DomainStatus::Invalid,
+                     [&](ResearchSession& s) { return s.adopt_plan(two_leg_plan(3, 1), 1); });
+    expect_unchanged(session, DomainStatus::Stale,
+                     [&](ResearchSession& s) { return s.adopt_plan(two_leg_plan(2, 2), 1); });
 
     ASSERT_TRUE(session.adopt_plan(two_leg_plan(2, 1), 1).ok());
     ASSERT_EQ(session.plan()->revision, 2u);
@@ -491,9 +505,8 @@ TEST(research_execution_requires_an_adopted_plan) {
     ASSERT_EQ(require_phase(session), ResearchPhase::Execute);
     expect_unchanged(session, DomainStatus::Refused,
                      [](ResearchSession& s) { return s.start_execution(); });
-    expect_unchanged(session, DomainStatus::Refused, [](ResearchSession& s) {
-        return s.adopt_plan(two_leg_plan(2, 1), 1);
-    });
+    expect_unchanged(session, DomainStatus::Refused,
+                     [](ResearchSession& s) { return s.adopt_plan(two_leg_plan(2, 1), 1); });
 }
 
 TEST(research_phase_order_is_enforced) {
@@ -576,15 +589,17 @@ TEST(research_interrupt_requires_a_reason) {
 
 TEST(research_proposal_revision_and_base_are_compare_and_swap) {
     ResearchSession session = active_session_with_plan();
+    expect_unchanged(session, DomainStatus::Stale, [](ResearchSession& s) {
+        return s.propose(proposal(0, 1, "Zero revision?"));
+    });
     ASSERT_TRUE(session.propose(proposal(1, 1, "Changed question one?")).ok());
     ASSERT_EQ(session.state(), ResearchState::AwaitingDecision);
 
     expect_unchanged(session, DomainStatus::Refused, [](ResearchSession& s) {
         return s.propose(proposal(2, 1, "Changed question two?"));
     });
-    expect_unchanged(session, DomainStatus::Stale, [](ResearchSession& s) {
-        return s.decide({0, false, "wrong proposal"});
-    });
+    expect_unchanged(session, DomainStatus::Stale,
+                     [](ResearchSession& s) { return s.decide({0, false, "wrong proposal"}); });
 
     ASSERT_TRUE(session.decide({1, false, "not now"}).ok());
     ASSERT_EQ(session.state(), ResearchState::Active);
@@ -593,9 +608,8 @@ TEST(research_proposal_revision_and_base_are_compare_and_swap) {
     expect_unchanged(session, DomainStatus::Stale, [](ResearchSession& s) {
         return s.propose(proposal(3, 1, "Revision skipped?"));
     });
-    expect_unchanged(session, DomainStatus::Stale, [](ResearchSession& s) {
-        return s.propose(proposal(2, 2, "Wrong base?"));
-    });
+    expect_unchanged(session, DomainStatus::Stale,
+                     [](ResearchSession& s) { return s.propose(proposal(2, 2, "Wrong base?")); });
     ASSERT_TRUE(session.propose(proposal(2, 1, "Changed question two?")).ok());
 }
 
@@ -621,9 +635,8 @@ TEST(research_proposal_acceptance_requires_fresh_approval) {
     ASSERT_EQ(session.decisions().front().base_charter_revision, 1u);
     ASSERT_EQ(session.decisions().front().resulting_charter_revision, 2u);
 
-    expect_unchanged(session, DomainStatus::Stale, [&](ResearchSession& s) {
-        return s.approve({1, old_digest});
-    });
+    expect_unchanged(session, DomainStatus::Stale,
+                     [&](ResearchSession& s) { return s.approve({1, old_digest}); });
     ASSERT_TRUE(session.approve({2, session.digest()}).ok());
     ASSERT_EQ(session.state(), ResearchState::Active);
     ASSERT_EQ(require_phase(session), ResearchPhase::Plan);
@@ -653,9 +666,8 @@ TEST(research_stale_proposal_decision_is_rejected) {
     ASSERT_TRUE(session.decide({1, false, "No."}).ok());
     ASSERT_TRUE(session.propose(proposal(2, 1, "Second?")).ok());
 
-    expect_unchanged(session, DomainStatus::Stale, [](ResearchSession& s) {
-        return s.decide({1, true, "Stale acceptance."});
-    });
+    expect_unchanged(session, DomainStatus::Stale,
+                     [](ResearchSession& s) { return s.decide({1, true, "Stale acceptance."}); });
     ASSERT_TRUE(session.proposal().has_value());
     ASSERT_EQ(session.proposal()->revision, 2u);
     ASSERT_TRUE(session.decide({2, true, "Accepted."}).ok());
@@ -726,8 +738,7 @@ TEST(research_terminal_states_are_immutable) {
 
 TEST(research_fail_and_cancel_require_reasons) {
     ResearchSession session = valid_session();
-    expect_unchanged(session, DomainStatus::Invalid,
-                     [](ResearchSession& s) { return s.fail(""); });
+    expect_unchanged(session, DomainStatus::Invalid, [](ResearchSession& s) { return s.fail(""); });
     expect_unchanged(session, DomainStatus::Invalid,
                      [](ResearchSession& s) { return s.cancel("  "); });
     expect_unchanged(session, DomainStatus::Invalid,
@@ -762,15 +773,12 @@ TEST(research_illegal_transitions_have_no_side_effects) {
                      [](ResearchSession& s) { return s.start_execution(); });
     expect_unchanged(session, DomainStatus::Refused,
                      [](ResearchSession& s) { return s.decide({1, true, "yes"}); });
-    expect_unchanged(session, DomainStatus::Refused, [](ResearchSession& s) {
-        return s.propose(proposal(1, 1, "Change?"));
-    });
-    expect_unchanged(session, DomainStatus::Refused, [](ResearchSession& s) {
-        return s.adopt_plan(two_leg_plan(1, 1), 0);
-    });
-    expect_unchanged(session, DomainStatus::Refused, [](ResearchSession& s) {
-        return s.approve({1, "digest"});
-    });
+    expect_unchanged(session, DomainStatus::Refused,
+                     [](ResearchSession& s) { return s.propose(proposal(1, 1, "Change?")); });
+    expect_unchanged(session, DomainStatus::Refused,
+                     [](ResearchSession& s) { return s.adopt_plan(two_leg_plan(1, 1), 0); });
+    expect_unchanged(session, DomainStatus::Refused,
+                     [](ResearchSession& s) { return s.approve({1, "digest"}); });
 
     ASSERT_TRUE(session.submit_for_approval().ok());
     expect_unchanged(session, DomainStatus::Refused,
@@ -780,7 +788,6 @@ TEST(research_illegal_transitions_have_no_side_effects) {
     ASSERT_TRUE(session.approve({session.charter().revision, session.digest()}).ok());
     ResearchCharter next = valid_charter();
     next.revision = 2;
-    expect_unchanged(session, DomainStatus::Refused, [&](ResearchSession& s) {
-        return s.revise_charter(next, 1);
-    });
+    expect_unchanged(session, DomainStatus::Refused,
+                     [&](ResearchSession& s) { return s.revise_charter(next, 1); });
 }
