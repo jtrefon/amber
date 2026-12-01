@@ -122,6 +122,7 @@ def readiness_blockers(root, version):
     else:
         if formula.version != version:
             blockers.append(f"Homebrew formula pins {formula.version}, candidate is {version}")
+    blockers.append("strict live release qualification not assessed; historical evidence is insufficient")
     evidence = Path(root, "bench", "results", "releases", version)
     if not evidence.is_dir() or not any(evidence.iterdir()):
         blockers.append(f"no live benchmark evidence for {version} (NOT MEASURED)")
@@ -290,6 +291,14 @@ def main(argv=None):
     if mismatch is not None:
         print(f"rehearsal: commit mismatch: checkout HEAD is '{mismatch}', "
               f"requested '{args.commit}'", file=sys.stderr)
+        return 2
+
+    clean = subprocess.run(
+        ["git", "status", "--porcelain", "--untracked-files=all"],
+        cwd=args.root, capture_output=True, text=True)
+    if clean.returncode or clean.stdout.strip():
+        print("rehearsal: dirty or unverifiable candidate checkout; use a clean scratch tree",
+              file=sys.stderr)
         return 2
 
     args.system, args.machine = platform.system(), platform.machine()
