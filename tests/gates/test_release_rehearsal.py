@@ -115,6 +115,25 @@ class CandidateContract(unittest.TestCase):
             blockers = rehearsal.readiness_blockers(root, "1.2.3")
             self.assertTrue(any("NOT MEASURED" in b for b in blockers), blockers)
 
+    def test_historical_directory_does_not_establish_live_qualification(self):
+        with tempfile.TemporaryDirectory() as root:
+            evidence = Path(root, "bench", "results", "releases", "1.2.3")
+            evidence.mkdir(parents=True)
+            (evidence / "old.json").write_text('{"schema_version": 2}', encoding="utf-8")
+            blockers = rehearsal.readiness_blockers(root, "1.2.3")
+            self.assertTrue(any("not assessed" in b.lower() for b in blockers), blockers)
+
+    def test_dirty_candidate_is_refused(self):
+        root, sha = scratch_repo()
+        with root, tempfile.TemporaryDirectory() as out:
+            Path(root.name, "version.txt").write_text("1.2.3\n\n", encoding="utf-8")
+            result = subprocess.run(
+                ["python3", str(TOOL), "--root", root.name, "--out", out,
+                 "--commit", sha, "--skip-build", "--skip-tests"],
+                capture_output=True, text=True)
+            self.assertEqual(result.returncode, 2)
+            self.assertIn("dirty", result.stderr.lower())
+
     def test_manifest_labels_rehearsal_and_separates_readiness(self):
         manifest = rehearsal.make_manifest(
             "abc123", "1.2.3", "Darwin", "arm64", ["stale formula"], {"build": "pass"})
@@ -152,6 +171,15 @@ class WorkflowContract(unittest.TestCase):
         self.assertIn("workflow_dispatch:", self.text)
         self.assertNotIn("tags:", self.text)
         self.assertNotIn("schedule:", self.text)
+
+    def test_candidate_input_is_validated_before_checkout(self):
+        self.assertIn("CANDIDATE_SHA: ${{ inputs.sha }}", self.text)
+        self.assertIn("^[0-9a-f]{40}$", self.text)
+        self.assertIn("persist-credentials: false", self.text)
+        self.assertIn("merge-base --is-ancestor", self.text)
+        for line in self.text.splitlines():
+            if "${{ inputs.sha }}" in line:
+                self.assertIn("CANDIDATE_SHA:", line)
 
     def test_permissions_are_read_only(self):
         self.assertIn("contents: read", self.text)
