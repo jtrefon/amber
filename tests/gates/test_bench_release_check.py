@@ -262,8 +262,11 @@ class CostBands(unittest.TestCase):
         self.assertIn("common-corpus score", "\n".join(report.lines))
 
     def test_no_previous_fails_closed(self):
-        directory = self.f.write("current", "run.json", artifact(scenarios=3))
-        report = gate.check(directory, "0.8.8", min_scenarios=2)
+        data = artifact(scenarios=3)
+        directory = self.f.write("current", "run.json", data)
+        manifest = self.f.write("current", "corpus_manifest.json", data["corpus"])
+        report = gate.check(directory, "0.8.8", min_scenarios=2,
+                            expected_manifest=str(Path(manifest) / "corpus_manifest.json"))
         self.assertEqual(report.code, 1, "\n".join(report.lines))
         self.assertIn("cost bands not measured", "\n".join(report.lines))
 
@@ -542,8 +545,8 @@ class AttemptEvidence(unittest.TestCase):
         current_dir = self.f.write("current", "run.json", current)
         kwargs.setdefault(
             "expected_manifest",
-            str(Path(self.f.write("current", "corpus_manifest.json", current["corpus"]))
-                / "corpus_manifest.json"),
+            str(Path(self.f.write("current", "corpus_manifest.json",
+                                  current.get("corpus", {}))) / "corpus_manifest.json"),
         )
         kwargs.setdefault("min_scenarios", 2)
         kwargs.setdefault("comparable_floor", 2)
@@ -696,7 +699,8 @@ class CorpusProvenance(unittest.TestCase):
         manifest = json.loads(json.dumps(current["corpus"]))
         if mutate:
             mutate(manifest)
-        return str(Path(self.f.write("current", "expected.json", manifest)) / "expected.json")
+        return str(Path(self.f.write("expected", "corpus_manifest.json", manifest))
+                   / "corpus_manifest.json")
 
     def test_exact_manifest_passes(self):
         data = artifact(scenarios=3)
@@ -781,8 +785,9 @@ class CorpusProvenance(unittest.TestCase):
         ])
         report = self.check(current, previous, expected_manifest=self.expected(current))
         text = "\n".join(report.lines).lower()
-        self.assertEqual(report.code, 1)
-        self.assertIn("changed", text)
+        self.assertEqual(report.code, 0, text)
+        self.assertIn("changed input", text)
+        self.assertIn("excluded", text)
 
     def test_legacy_artifact_without_manifest_is_not_evidence(self):
         data = artifact(legacy=True, scenarios=3)

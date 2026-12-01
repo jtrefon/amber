@@ -6316,26 +6316,24 @@ TEST(corpus_selection_model_axis_drops_journeys_and_rejects_duplicates) {
 TEST(corpus_input_digest_tracks_prompt_template_and_referenced_files) {
     const std::string root = corpus_fixture("corpus_digest");
     write_file(root + "/tools/t.json",
-               R"({"name":"t","suite":"tools","prompt":"a","template":"tpl"})");
-    fs::create_directories(root + "/tpl");
-    write_file(root + "/tpl/checks.json", R"({"must_contain":["a"]})");
+               R"({"name":"t","suite":"tools","prompt":"a","template":"tools/tpl"})");
+    fs::create_directories(root + "/tools/tpl");
+    write_file(root + "/tools/tpl/checks.json", R"({"must_contain":["a"]})");
     const bench::CorpusSelection before = bench::select_corpus(root, corpus_opts());
     ASSERT(before.ok());
     const std::string source_before = before.entries[0].source_sha256;
     const std::string inputs_before = before.entries[0].inputs_sha256;
 
     write_file(root + "/tools/t.json",
-               R"({"name":"t","suite":"tools","prompt":"b","template":"tpl"})");
+               R"({"name":"t","suite":"tools","prompt":"b","template":"tools/tpl"})");
     const bench::CorpusSelection prompt_changed = bench::select_corpus(root, corpus_opts());
     ASSERT(prompt_changed.entries[0].source_sha256 != source_before);
     ASSERT(prompt_changed.entries[0].inputs_sha256 != inputs_before);
 
-    write_file(root + "/tpl/checks.json", R"({"must_contain":["b"]})");
+    write_file(root + "/tools/tpl/checks.json", R"({"must_contain":["b"]})");
     const bench::CorpusSelection template_changed = bench::select_corpus(root, corpus_opts());
-    ASSERT_EQ(template_changed.entries[0].source_sha256,
-              prompt_changed.entries[0].source_sha256);
-    ASSERT(template_changed.entries[0].inputs_sha256 !=
-           prompt_changed.entries[0].inputs_sha256);
+    ASSERT_EQ(template_changed.entries[0].source_sha256, prompt_changed.entries[0].source_sha256);
+    ASSERT(template_changed.entries[0].inputs_sha256 != prompt_changed.entries[0].inputs_sha256);
 }
 
 TEST(corpus_manifest_is_versioned_deterministic_and_complete) {

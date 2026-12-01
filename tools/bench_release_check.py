@@ -26,6 +26,7 @@ the run and documented in `docs/release-benchmark.md`.
 """
 
 import argparse
+import hashlib
 import json
 import sys
 from pathlib import Path
@@ -137,9 +138,10 @@ def load_artifacts(results_dir):
     directory = Path(results_dir)
     if not directory.is_dir():
         return [], [f"no results directory: {results_dir}"]
-    # A release decision is policy metadata beside the artifacts, not a run.
-    paths = sorted(p for p in directory.glob("*.json")
-                   if p.name != "release_decision.json")
+    # A release decision and the expected corpus manifest are policy metadata
+    # beside the artifacts, not runs.
+    metadata = {"release_decision.json", "corpus_manifest.json"}
+    paths = sorted(p for p in directory.glob("*.json") if p.name not in metadata)
     if not paths:
         return [], [f"no JSON artifact in {results_dir}"]
     artifacts = []
@@ -398,7 +400,121 @@ def validate_rows(name, scenarios, minimum_scenarios):
     return errors
 
 
-def validate_artifact(name, artifact, version, minimum_scenarios, model, profile):
+def valid_digest(value):
+    return (isinstance(value, str) and len(value) == 64
+            and all(c in "0123456789abcdef" for c in value))
+
+
+def corpus_digest(entries):
+    """The same canonical bytes the C++ manifest hashes: sorted keys, compact."""
+    canonical = json.dumps(entries, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def build_errors(name, artifact, expected_revision=None):
+    """A dirty, unobserved or unattested build cannot be fresh release evidence."""
+    errors = []
+    build = artifact.get("build")
+    if not isinstance(build, dict):
+        return [f"{name}: missing build provenance"]
+    if build.get("engine_version") != artifact.get("engine_version"):
+        errors.append(f"{name}: build engine version differs from the report")
+    if not valid_digest(build.get("binary_sha256")):
+        errors.append(f"{name}: missing or malformed binary_sha256")
+    if build.get("attestation") != "binary-digest":
+        errors.append(f"{name}: no binary-digest attestation")
+    if build.get("source_observed") is not True:
+        errors.append(f"{name}: source revision was not observed; unknown build cannot qualify")
+    if build.get("source_dirty") is not False:
+        errors.append(f"{name}: dirty source tree cannot qualify")
+    if not nonempty_string(build.get("source_revision")):
+        errors.append(f"{name}: missing source revision")
+    if expected_revision and build.get("source_revision") != expected_revision:
+        errors.append(
+            f"{name}: source revision {build.get('source_revision')!r} "
+            f"!= expected {expected_revision!r}"
+        )
+    return errors
+
+
+def manifest_errors(name, manifest):
+    """Shape and self-consistency of a corpus manifest (artifact or expected)."""
+    if not isinstance(manifest, dict):
+        return [f"{name}: corpus manifest is not an object"]
+    errors = []
+    if manifest.get("manifest_version") != 1:
+        errors.append(f"{name}: manifest_version must be 1")
+    if manifest.get("kind") != "bench-corpus-manifest":
+        errors.append(f"{name}: manifest kind is not bench-corpus-manifest")
+    entries = manifest.get("entries")
+    if not isinstance(entries, list) or not entries:
+        return errors + [f"{name}: manifest has no entries"]
+    seen = set()
+    for index, entry in enumerate(entries):
+        if not isinstance(entry, dict):
+            errors.append(f"{name}: entry {index} is not an object")
+            continue
+        if not nonempty_string(entry.get("id")) or not nonempty_string(entry.get("source")):
+            errors.append(f"{name}: entry {index} has no identity/source")
+        if not isinstance(entry.get("variant"), str):
+            errors.append(f"{name}: entry {index} variant must be a string")
+        if not valid_digest(entry.get("source_sha256")):
+            errors.append(f"{name}: entry {index} source_sha256 is malformed")
+        if not valid_digest(entry.get("inputs_sha256")):
+            errors.append(f"{name}: entry {index} inputs_sha256 is malformed")
+        if entry.get("id") in seen:
+            errors.append(f"{name}: duplicate identity {entry.get('id')!r}")
+        seen.add(entry.get("id"))
+    if not valid_digest(manifest.get("corpus_sha256")):
+        errors.append(f"{name}: corpus_sha256 is missing or malformed")
+    elif corpus_digest(entries) != manifest["corpus_sha256"]:
+        errors.append(f"{name}: corpus_sha256 does not match the entries")
+    return errors
+
+
+def corpus_errors(name, artifact, expected_manifest):
+    """The artifact must match an independently generated expected manifest."""
+    errors = []
+    corpus = artifact.get("corpus")
+    errors.extend(manifest_errors(f"{name}: artifact corpus", corpus))
+    if expected_manifest is None:
+        return errors + [f"{name}: expected corpus manifest is missing"]
+    errors.extend(manifest_errors(f"{name}: expected manifest", expected_manifest))
+    if not isinstance(corpus, dict) or not isinstance(expected_manifest, dict):
+        return errors
+    if corpus.get("corpus_sha256") != expected_manifest.get("corpus_sha256"):
+        errors.append(f"{name}: artifact corpus digest differs from the expected manifest")
+    if corpus.get("entries") != expected_manifest.get("entries"):
+        errors.append(f"{name}: artifact corpus entries differ from the expected manifest")
+    if corpus.get("selection") != expected_manifest.get("selection"):
+        errors.append(f"{name}: artifact selection differs from the expected manifest")
+    build = artifact.get("build") if isinstance(artifact.get("build"), dict) else {}
+    if expected_manifest.get("binary_sha256") != build.get("binary_sha256"):
+        errors.append(f"{name}: expected manifest binary digest differs from the build")
+    if expected_manifest.get("engine_version") != artifact.get("engine_version"):
+        errors.append(f"{name}: expected manifest engine version differs from the release")
+    entries = expected_manifest.get("entries") or []
+    rows = artifact.get("scenarios") or []
+    expected_ids = [e.get("id") for e in entries if isinstance(e, dict)]
+    actual_ids = [r.get("id") for r in rows if isinstance(r, dict)]
+    if len(set(actual_ids)) != len(actual_ids):
+        errors.append(f"{name}: duplicate report row identity")
+    if actual_ids != expected_ids:
+        errors.append(f"{name}: report row identity list differs from the expected manifest")
+    if len(rows) != len(entries):
+        errors.append(f"{name}: report has {len(rows)} rows, manifest has {len(entries)} entries")
+    for index, (row, entry) in enumerate(zip(rows, entries)):
+        if not isinstance(row, dict) or not isinstance(entry, dict):
+            continue
+        if row.get("source_sha256") != entry.get("source_sha256"):
+            errors.append(f"{name}: row {index} source digest differs from the manifest")
+        if row.get("inputs_sha256") != entry.get("inputs_sha256"):
+            errors.append(f"{name}: row {index} input digest differs from the manifest")
+    return errors
+
+
+def validate_artifact(name, artifact, version, minimum_scenarios, model, profile,
+                      expected_revision=None):
     errors = []
     if type(artifact.get("schema_version")) is not int or artifact["schema_version"] != 3:
         errors.append(f"{name}: legacy evidence is not release evidence; schema_version must be 3")
@@ -416,6 +532,7 @@ def validate_artifact(name, artifact, version, minimum_scenarios, model, profile
     if profile and artifact.get("profile") != profile:
         errors.append(f"{name}: profile {artifact.get('profile')!r} != expected {profile!r}")
     errors.extend(validate_rows(name, artifact.get("scenarios"), minimum_scenarios))
+    errors.extend(build_errors(name, artifact, expected_revision))
     score = artifact.get("model_score")
     if not bounded_number(score, 0, 1000):
         errors.append(f"{name}: invalid numeric model_score (expected 0..1000)")
@@ -565,6 +682,36 @@ def behaviour_errors(name, artifact):
     return errors
 
 
+def identity_rows(artifact):
+    """Rows keyed by their stable corpus identity, not just the display name."""
+    out = {}
+    for row in artifact.get("scenarios", []):
+        if not isinstance(row, dict):
+            continue
+        identity = row.get("id")
+        if not nonempty_string(identity):
+            identity = row.get("name")
+        if nonempty_string(identity):
+            out[identity] = row
+    return out
+
+
+def matched_identities(previous, current):
+    """Identities comparable across releases: same id AND same input digest."""
+    previous_rows = identity_rows(previous)
+    current_rows = identity_rows(current)
+    matched = []
+    changed = []
+    for identity in sorted(set(previous_rows) & set(current_rows)):
+        old = previous_rows[identity]
+        new = current_rows[identity]
+        if old.get("inputs_sha256") != new.get("inputs_sha256"):
+            changed.append(identity)
+            continue
+        matched.append(identity)
+    return matched, changed
+
+
 def common_score_comparison(previous_name, previous, name, current, band):
     """Compare the mean per-scenario score of the scenarios in both artifacts.
 
@@ -575,13 +722,12 @@ def common_score_comparison(previous_name, previous, name, current, band):
     expressed in.
     """
     errors = []
-    previous_rows = {row.get("name"): row for row in previous.get("scenarios", [])
-                     if isinstance(row, dict) and row.get("name")}
-    current_rows = {row.get("name"): row for row in current.get("scenarios", [])
-                    if isinstance(row, dict) and row.get("name")}
-    common = sorted(set(previous_rows) & set(current_rows))
+    previous_rows = identity_rows(previous)
+    current_rows = identity_rows(current)
+    common, changed = matched_identities(previous, current)
     if not common:
-        return [f"{name}: no scenario present in both {previous_name} and {name}"], ""
+        return [f"{name}: no defensible matched corpus against {previous_name} "
+                f"({len(changed)} changed input identity/identities)"], ""
     previous_scores = []
     current_scores = []
     for scenario in common:
@@ -600,22 +746,23 @@ def common_score_comparison(previous_name, previous, name, current, band):
             f"{previous_name} ({previous_mean:.1f}), band {band:g}"
         )
     summary = f"common score {previous_mean:.1f}->{current_mean:.1f} ({delta:+.1f})"
+    if changed:
+        summary += f"; {len(changed)} changed input(s) excluded"
     return errors, summary
 
 
 def cost_comparison(previous_name, previous, name, current, cost_band, comparable_floor):
     """Compare the common successful corpus; return (errors, summary)."""
     errors = []
-    previous_rows = {row.get("name"): row for row in previous.get("scenarios", [])
-                     if isinstance(row, dict) and row.get("name")}
-    current_rows = {row.get("name"): row for row in current.get("scenarios", [])
-                    if isinstance(row, dict) and row.get("name")}
-    common = sorted(name for name in previous_rows
-                    if name in current_rows
-                    and previous_rows[name].get("success") is True
-                    and current_rows[name].get("success") is True)
+    previous_rows = identity_rows(previous)
+    current_rows = identity_rows(current)
+    matched, changed = matched_identities(previous, current)
+    common = [identity for identity in matched
+              if previous_rows[identity].get("success") is True
+              and current_rows[identity].get("success") is True]
     if not common:
-        return [f"{name}: no scenario successful in both {previous_name} and {name}"], ""
+        return [f"{name}: no scenario successful in both {previous_name} and {name} "
+                f"({len(changed)} changed input identity/identities)"], ""
     if comparable_floor and len(common) < comparable_floor:
         errors.append(
             f"{name}: only {len(common)} comparable successful scenario(s); "
@@ -694,16 +841,25 @@ def cost_comparison(previous_name, previous, name, current, cost_band, comparabl
         f"({token_pct:+.1f}%), calls {previous_calls:.0f}->{current_calls:.0f} "
         f"({call_pct:+.1f}%)"
     )
+    if changed:
+        summary += f"; {len(changed)} changed input(s) excluded"
     return errors, summary
 
 
 def check(results_dir, version, corpus_dir=None, previous_dir=None, band=DEFAULT_BAND,
           model=None, profile=None, min_scenarios=None, changed_paths=None,
-          cost_band=DEFAULT_COST_BAND, comparable_floor=0):
+          cost_band=DEFAULT_COST_BAND, comparable_floor=0, expected_manifest=None,
+          initial_baseline=False, expected_revision=None):
     report = Report()
     if changed_paths is not None and not engine_touching(changed_paths):
         report.say("bench: docs/packaging-only tag; live baseline not required")
         return report
+    if isinstance(expected_manifest, (str, Path)):
+        try:
+            expected_manifest = json.loads(Path(expected_manifest).read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            report.fail(f"bench: expected corpus manifest is unreadable: {exc}")
+            expected_manifest = None
 
     floor = min_scenarios if min_scenarios is not None else corpus_count(corpus_dir)
     if floor <= 0:
@@ -729,11 +885,16 @@ def check(results_dir, version, corpus_dir=None, previous_dir=None, band=DEFAULT
     )
     for name, artifact in sorted(artifacts):
         problems, score = validate_artifact(
-            name, artifact, version, floor, model, profile
+            name, artifact, version, floor, model, profile, expected_revision
         )
         for problem in problems:
             report.fail(f"bench: {problem}")
         if problems:
+            continue
+        corpus_problems = corpus_errors(name, artifact, expected_manifest)
+        for problem in corpus_problems:
+            report.fail(f"bench: {problem}")
+        if corpus_problems:
             continue
         for problem in behaviour_errors(name, artifact):
             report.fail(f"bench: {problem}")
@@ -780,11 +941,10 @@ def check(results_dir, version, corpus_dir=None, previous_dir=None, band=DEFAULT
                 continue
             for problem in behaviour_errors(prev_name, prev_artifact):
                 report.fail(f"bench: invalid comparator: {problem}")
-            previous_names = {row.get("name") for row in prev_artifact.get("scenarios", [])
-                              if isinstance(row, dict)}
-            current_names = {row.get("name") for row in artifact.get("scenarios", [])
-                             if isinstance(row, dict)}
-            if previous_names == current_names:
+            previous_ids = set(identity_rows(prev_artifact))
+            current_ids = set(identity_rows(artifact))
+            matched, changed = matched_identities(prev_artifact, artifact)
+            if previous_ids == current_ids and not changed and matched:
                 drop = prev_score - float(score)
                 if drop > band:
                     report.fail(
@@ -812,9 +972,13 @@ def check(results_dir, version, corpus_dir=None, previous_dir=None, band=DEFAULT
                 report.fail(f"bench: {problem}")
             if cost_summary:
                 line += f"; {cost_summary}"
+        elif initial_baseline:
+            line += (" (INITIAL BASELINE QUALIFIED; non-regression not proven - "
+                     "a first qualified baseline has no prior comparator)")
         else:
             report.fail(f"bench: {name}: no previous artifact for this model/profile; "
-                        "cost bands not measured")
+                        "cost bands not measured (use --initial-baseline only to record a "
+                        "first baseline, which is not a non-regression claim)")
         report.say(line)
 
     if report.code:
@@ -841,6 +1005,19 @@ def main(argv=None):
     parser.add_argument("--profile", default=None, help="expected profile")
     parser.add_argument("--min-scenarios", type=int, default=None)
     parser.add_argument(
+        "--expected-manifest",
+        default=None,
+        help="independently generated corpus manifest (default: corpus_manifest.json "
+             "beside the artifact); its absence fails closed",
+    )
+    parser.add_argument(
+        "--initial-baseline",
+        action="store_true",
+        help="record a first qualified baseline; this is not a non-regression claim",
+    )
+    parser.add_argument("--expected-revision", default=None,
+                        help="expected source revision for the candidate build")
+    parser.add_argument(
         "--changed-paths-file",
         default=None,
         help="file of changed paths; docs/packaging-only skips the live gate",
@@ -860,6 +1037,15 @@ def main(argv=None):
     )
     previous_dir = args.previous_dir or discover_previous(results_dir)
     corpus_dir = args.corpus_dir or str(root / "bench" / "scenarios")
+    manifest_path = Path(args.expected_manifest or
+                         (Path(results_dir) / "corpus_manifest.json"))
+    expected_manifest = None
+    if manifest_path.is_file():
+        try:
+            expected_manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            print(f"bench: expected corpus manifest is unreadable: {exc}", file=sys.stderr)
+            return 2
     if args.comparable_floor == DEFAULT_COMPARABLE_FLOOR:
         decision_floor, decision_error = read_release_decision(results_dir, version)
         if decision_error:
@@ -880,6 +1066,9 @@ def main(argv=None):
         changed_paths=read_changed_paths(args.changed_paths_file),
         cost_band=args.cost_band,
         comparable_floor=args.comparable_floor,
+        expected_manifest=expected_manifest,
+        initial_baseline=args.initial_baseline,
+        expected_revision=args.expected_revision,
     )
     for line in report.lines:
         print(line)

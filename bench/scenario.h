@@ -136,6 +136,13 @@ struct Scenario {
     int compression_min_turns = -1;
     int compression_cooldown_turns = -1;
     int compression_target_pct = -1;
+    // Provenance filled by select_corpus. Empty for a scenario loaded directly
+    // (a probe or a unit test), which is why a report must not treat empty as
+    // measured evidence.
+    std::string source_path;
+    std::string variant_id;
+    std::string source_sha256;
+    std::string inputs_sha256;
 };
 
 // Parse and validate a scenario file. Returns nullopt with a message on error.
@@ -180,9 +187,9 @@ struct CorpusOptions {
 };
 
 struct CorpusEntry {
-    std::string id;      // suite/name (variants are part of `name`)
-    std::string source;  // canonical relative path under the scenarios root
-    std::string variant; // canonical cell label, "" for the base scenario
+    std::string id;            // suite/name (variants are part of `name`)
+    std::string source;        // canonical relative path under the scenarios root
+    std::string variant;       // canonical cell label, "" for the base scenario
     std::string source_sha256; // bytes of the scenario file
     std::string inputs_sha256; // effective inputs + referenced files
     Scenario scenario;         // exactly what the runner will execute
@@ -202,6 +209,10 @@ struct CorpusSelection {
 
     bool ok() const noexcept { return errors.empty(); }
 };
+
+// The journey suites have their own drivers and are not part of the live model
+// corpus unless a suite filter names one explicitly.
+bool journey_suite(const std::string& suite) noexcept;
 
 CorpusSelection select_corpus(const std::string& scenarios_root, const CorpusOptions& opts);
 

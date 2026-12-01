@@ -2,13 +2,17 @@
 #include "bench/report.h"
 
 #include <cmath>
+#include <filesystem>
 #include <iomanip>
 #include <limits>
 #include <map>
 #include <numeric>
 #include <sstream>
 
+#include "agent/data_path.h"
+#include "agent/git_exec.h"
 #include "agent/tool.h"
+#include "agent/version.h"
 
 namespace bench {
 
@@ -66,6 +70,33 @@ double median(std::vector<double> values) noexcept {
     std::sort(values.begin(), values.end());
     const size_t n = values.size();
     return n % 2 == 1 ? values[n / 2] : (values[(n / 2) - 1] + values[n / 2]) / 2.0;
+}
+
+BuildProvenance observe_build(const std::string& source_root) {
+    BuildProvenance b;
+    b.engine_version = agent::kVersion;
+    b.build_date = agent::kBuildDate;
+    b.binary_path = agent::exe_path();
+    if (!b.binary_path.empty())
+        b.binary_sha256 = sha256_file(b.binary_path);
+    b.attestation = b.binary_sha256.empty() ? "none" : "binary-digest";
+    const std::filesystem::path root(source_root);
+    // A linked worktree has a `.git` file, not a directory.
+    if (source_root.empty() || !std::filesystem::exists(root / ".git"))
+        return b;
+    const agent::GitResult head = agent::run_git(source_root, {"rev-parse", "HEAD"});
+    const agent::GitResult status = agent::run_git(source_root, {"status", "--porcelain"});
+    if (head.status != 0)
+        return b;
+    std::string revision = head.output;
+    while (!revision.empty() && (revision.back() == '\n' || revision.back() == '\r'))
+        revision.pop_back();
+    if (revision.empty())
+        return b;
+    b.source_revision = revision;
+    b.source_observed = true;
+    b.source_dirty = status.status == 0 && !status.output.empty();
+    return b;
 }
 
 double stddev(const std::vector<double>& values) noexcept {
@@ -426,6 +457,21 @@ std::string render_text(const std::vector<ScenarioReport>& reports, const RunMet
 // The run metadata, including the plugin set that produced it. Plugins are
 // absent from older results, which is itself information: they predate plugin
 // state being recorded.
+namespace {
+agent::json json_build(const BuildProvenance& b) {
+    return {
+        {"engine_version", b.engine_version}, {"build_date", b.build_date},
+        {"binary_sha256", b.binary_sha256},   {"source_revision", b.source_revision},
+        {"source_dirty", b.source_dirty},     {"source_observed", b.source_observed},
+        {"attestation", b.attestation},
+    };
+}
+} // namespace
+
+agent::json build_provenance_json(const BuildProvenance& b) {
+    return json_build(b);
+}
+
 agent::json json_meta(const RunMeta& meta) {
     agent::json out = agent::json::object();
     out["schema_version"] = meta.schema_version > 0 ? meta.schema_version : 3;
@@ -437,6 +483,10 @@ agent::json json_meta(const RunMeta& meta) {
     out["timestamp"] = meta.timestamp;
     out["reasoning"] = meta.reasoning;
     out["task_policy"] = meta.task_policy;
+    out["provider"] = meta.provider;
+    out["api_base"] = meta.api_base;
+    out["temperature"] = meta.temperature;
+    out["build"] = json_build(meta.build);
     agent::json plugs = agent::json::array();
     for (const auto& p : meta.plugins) {
         agent::json jp = agent::json::object();
@@ -624,6 +674,10 @@ agent::json json_scenario(const ScenarioReport& r) {
     agent::json j = json_kpi(r);
     j["name"] = r.name;
     j["suite"] = r.suite;
+    j["id"] = r.id;
+    j["variant"] = r.variant;
+    j["source_sha256"] = r.source_sha256;
+    j["inputs_sha256"] = r.inputs_sha256;
     j["difficulty"] = r.difficulty;
     j["score"] = r.score.total;
     add_repeat_fields(j, r);
@@ -718,6 +772,8 @@ agent::json harness_json(const HarnessScorecard& sc, const std::vector<ProbeResu
 
 std::string render_json(const std::vector<ScenarioReport>& reports, const RunMeta& meta) {
     agent::json out = json_meta(meta);
+    if (!meta.corpus.empty())
+        out["corpus"] = meta.corpus;
     agent::json arr = agent::json::array();
     for (const auto& r : reports)
         arr.push_back(json_scenario(r));
@@ -1026,6 +1082,18 @@ std::string render_markdown_comparison(
 }
 
 // The run metadata, plus the plugin set that produced it.
+void parse_build(const agent::json& j, BuildProvenance& b) {
+    if (!j.is_object())
+        return;
+    b.engine_version = j.value("engine_version", "");
+    b.build_date = j.value("build_date", "");
+    b.binary_sha256 = j.value("binary_sha256", "");
+    b.source_revision = j.value("source_revision", "");
+    b.source_dirty = j.value("source_dirty", false);
+    b.source_observed = j.value("source_observed", false);
+    b.attestation = j.value("attestation", "none");
+}
+
 void parse_run_meta(const agent::json& j, RunMeta& meta) {
     // A re-render keeps its original schema: a legacy file must never be
     // upgraded into evidence a release gate could mistake for schema 3.
@@ -1038,6 +1106,13 @@ void parse_run_meta(const agent::json& j, RunMeta& meta) {
     meta.timestamp = j.value("timestamp", "");
     meta.reasoning = j.value("reasoning", "");
     meta.task_policy = j.value("task_policy", "");
+    meta.provider = j.value("provider", "");
+    meta.api_base = j.value("api_base", "");
+    meta.temperature = j.value("temperature", "");
+    if (j.contains("build"))
+        parse_build(j["build"], meta.build);
+    if (j.contains("corpus") && j["corpus"].is_object())
+        meta.corpus = j["corpus"];
     if (!j.contains("plugins"))
         return;
     for (const auto& jp : j["plugins"]) {
@@ -1216,6 +1291,10 @@ void parse_scenario_agentic(const agent::json& e, ScenarioReport& rep) {
 void parse_scenario(const agent::json& e, ScenarioReport& rep) {
     rep.name = e.value("name", "");
     rep.suite = e.value("suite", "");
+    rep.id = e.value("id", "");
+    rep.variant = e.value("variant", "");
+    rep.source_sha256 = e.value("source_sha256", "");
+    rep.inputs_sha256 = e.value("inputs_sha256", "");
     parse_scenario_kpi(e, rep);
     parse_scenario_score(e, rep);
     parse_attempts(e, rep);

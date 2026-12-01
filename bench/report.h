@@ -73,6 +73,9 @@ struct BuildProvenance {
 
 BuildProvenance observe_build(const std::string& source_root);
 
+// The non-secret build block a report and a corpus manifest both carry.
+agent::json build_provenance_json(const BuildProvenance& b);
+
 struct RunMeta {
     // 0 for a fresh run (emitted as the current schema); set from a parsed
     // artifact so re-rendering a legacy report never upgrades its evidence.

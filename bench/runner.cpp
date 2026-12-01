@@ -52,6 +52,19 @@ namespace {
 
 using agent::json;
 
+// A URL can carry credentials in its userinfo; a stored report must not.
+std::string redact_url_credentials(const std::string& url) {
+    const std::size_t scheme = url.find("://");
+    if (scheme == std::string::npos)
+        return url;
+    const std::size_t host = scheme + 3;
+    const std::size_t at = url.find('@', host);
+    const std::size_t slash = url.find('/', host);
+    if (at == std::string::npos || (slash != std::string::npos && at > slash))
+        return url;
+    return url.substr(0, host) + "<redacted>@" + url.substr(at + 1);
+}
+
 long now_ms() noexcept {
     return static_cast<long>(std::chrono::duration_cast<std::chrono::milliseconds>(
                                  std::chrono::steady_clock::now().time_since_epoch())
@@ -912,6 +925,17 @@ bool start_scenario_host(const Scenario& s, const RunOptions& opts, RunHost& hos
         for (const auto& status : host.plugins.list())
             meta.plugins.push_back({status.id, status.enabled, status.tier});
     }
+    // The effective, non-secret host configuration. URL userinfo is stripped:
+    // a credential in an endpoint must never reach a stored report.
+    if (meta.provider.empty())
+        meta.provider = host.cfg.provider_name;
+    if (meta.api_base.empty())
+        meta.api_base = redact_url_credentials(host.cfg.api_base);
+    if (meta.temperature.empty()) {
+        std::ostringstream value;
+        value << host.cfg.temperature;
+        meta.temperature = value.str();
+    }
     // MCP servers connect off the host thread; a scenario that calls one must
     // see the tool set before its first turn, so wait for the worker here.
     if (auto* mcp = agent::plugins::mcp_plugin_from(host.plugins))
@@ -1019,8 +1043,17 @@ std::string finish_trace(TraceRuntime& trace) {
 
 // The checks that can refuse a scenario before a workspace exists. They name
 // the scenario so a skipped cell cannot read as a measured zero.
+void fill_identity(ScenarioReport& rep, const Scenario& s) {
+    rep.id = s.suite + "/" + s.name;
+    rep.variant = s.variant_id;
+    rep.source_sha256 = s.source_sha256;
+    rep.inputs_sha256 = s.inputs_sha256;
+}
+
 bool scenario_is_runnable(const Scenario& s, const RunOptions& opts, ScenarioReport& rep,
                           std::string& err) {
+    // A platform skip is an exclusion, not a setup error: `err` stays empty so
+    // the report says the scenario was skipped rather than that it threw.
     if (!platform_supported(s)) {
         rep.failures.emplace_back("platform not supported by this scenario");
         return false;
@@ -1034,11 +1067,39 @@ bool scenario_is_runnable(const Scenario& s, const RunOptions& opts, ScenarioRep
 
 } // namespace
 
+bool scenario_runnable(const Scenario& s, const RunOptions& opts, std::string& reason) {
+    if (s.hermetic_only && opts.live) {
+        reason = "hermetic-only scenario excluded from a live run";
+        return false;
+    }
+    if (!opts.live && opts.trace_path.empty() && s.fake_replies.empty() &&
+        effective_policy(s, opts).empty()) {
+        reason = "no hermetic script, trace or policy for a non-live run";
+        return false;
+    }
+    if (!platform_supported(s)) {
+        reason = "platform not supported by this scenario";
+        return false;
+    }
+    if (!s.model_profiles.empty() && std::find(s.model_profiles.begin(), s.model_profiles.end(),
+                                               opts.profile) == s.model_profiles.end()) {
+        reason = "model profile not declared by this scenario";
+        return false;
+    }
+    std::string policy_error;
+    if (!validate_scenario_policy(s, opts, policy_error)) {
+        reason = policy_error;
+        return false;
+    }
+    return true;
+}
+
 ScenarioReport run_one_scenario(const Scenario& s, const RunOptions& opts, RunMeta& meta,
                                 std::string& err) {
     ScenarioReport rep;
     rep.name = s.name;
     rep.suite = s.suite;
+    fill_identity(rep, s);
     err.clear();
     if (!scenario_is_runnable(s, opts, rep, err))
         return rep;
@@ -1085,10 +1146,8 @@ std::vector<ScenarioReport> run_scenarios(const std::vector<Scenario>& scenarios
                                           const RunOptions& opts, RunMeta& meta) {
     std::vector<ScenarioReport> out;
     for (const auto& s : scenarios) {
-        if (s.hermetic_only && opts.live)
-            continue;
-        if (!opts.live && opts.trace_path.empty() && s.fake_replies.empty() &&
-            effective_policy(s, opts).empty())
+        std::string reason;
+        if (!scenario_runnable(s, opts, reason))
             continue;
         std::string err;
         std::vector<ScenarioReport> runs;
