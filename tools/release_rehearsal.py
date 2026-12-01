@@ -22,6 +22,7 @@ import json
 import os
 import platform
 import re
+import shlex
 import subprocess
 import sys
 from pathlib import Path
@@ -124,6 +125,11 @@ def readiness_blockers(root, version):
     evidence = Path(root, "bench", "results", "releases", version)
     if not evidence.is_dir() or not any(evidence.iterdir()):
         blockers.append(f"no live benchmark evidence for {version} (NOT MEASURED)")
+        return blockers
+    for text in evidence.glob("*.md"):
+        if "NOT MEASURED" in text.read_text(encoding="utf-8", errors="replace").upper():
+            blockers.append(f"live benchmark evidence for {version} is NOT MEASURED")
+            break
     return blockers
 
 
@@ -155,11 +161,12 @@ def run(cmd, cwd, env, log):
 
 def pack(stage, archive, system, epoch, env):
     """The exact double-packed recipe from release.yml, on this host."""
+    source, target = shlex.quote(str(stage)), shlex.quote(str(archive))
     if system == "Darwin":
-        recipe = f"tar -C {stage} --uid 0 --gid 0 -cf - . | gzip -n -9 > {archive}"
+        recipe = f"tar -C {source} --uid 0 --gid 0 -cf - . | gzip -n -9 > {target}"
     else:
         recipe = (f"tar --sort=name --mtime=@{epoch} --owner=0 --group=0 "
-                  f"--numeric-owner -C {stage} -cf - . | gzip -n -9 > {archive}")
+                  f"--numeric-owner -C {source} -cf - . | gzip -n -9 > {target}")
     return subprocess.run(["bash", "-o", "pipefail", "-c", recipe],
                           env=env, capture_output=True, text=True).returncode
 
