@@ -48,12 +48,55 @@ serialization.
   as well. A run that could not start still yields a record with its observed
   failure reason and no telemetry, rather than an anonymous zero.
 
+## Complete versus partial usage
+
+A channel total is reported only when it covers every request. The recorder
+counts one request per `on_stats` callback and independently counts how many of
+those reported prompt and completion usage; an `LLM error - retrying` status is
+an observable request that produced no stats. Coverage is:
+
+- `complete`: every observed request reported the channel and no request is
+  known to be missing — the total is the sum and is emitted as a number.
+- `partial`: some requests reported it — the total is `null`, and the observed
+  sum stays in `*_tokens_subtotal` with coverage `partial`.
+- `unknown`: no request reported it — both the total and subtotal are `null`
+  with coverage `unknown`.
+
+A zero reported by the endpoint is a measured zero, not missing data. The
+legacy `repeat_prompt_tokens`/`repeat_completion_tokens` arrays keep their old
+meaning: only fully measured attempts contribute a token sample, and every
+partial or unknown attempt increments `repeat_unmeasured`. Re-rendering a
+parsed artifact keeps its original `schema_version`, so a legacy report stays
+readable but never becomes release-eligible evidence.
+
+## Release gate validation (`tools/bench_release_check.py`)
+
+The raw schema-3 artifact is validated before any comparison:
+
+- exactly three ordered, unique, 1-based attempt records per scenario; exact
+  field types, finite scores in 0..100, non-negative counters and timings,
+  `ttft_ms >= 0` bounded by wall time (or `-1`), nullable usage with matching
+  coverage, and a reason for every unsuccessful attempt;
+- consistency between the attempts and `repeat_scores`, `repeat_median`, the
+  representative score, `repeat_unmeasured` and the legacy token arrays;
+- infrastructure evidence in **any** attempt — hard stop, compaction failure,
+  `invalid_score`, or a hard-stop/wall-budget failure reason — blocks. Tool
+  errors and denials are not infrastructure: a recovering scenario is a
+  legitimate model-quality outcome, reported as a nonmedian failure count;
+- all-attempt spend, resource totals and missing-measurement counts are printed
+  per scenario. When any attempt has incomplete usage, no cost non-regression
+  claim is made for that scenario;
+- a comparator must be a valid, earlier, version-named release bound to the
+  same `releases` directory, with a unique matched model/profile. Same-version,
+  future-version, malformed, ambiguous and legacy comparators fail closed. A
+  legacy comparator is explicitly reported as a non-claim: historical artifacts
+  are immutable and cannot be upgraded to qualify a full schema-3 comparison.
+
 ## Limitations
 
-This is the emitter/reader slice only. Schema 3 alone does **not** qualify a
-live release: the Python release-gate binder, exact corpus/build identity,
-comparator/version/waiver policy and the expected repeat count remain the
-work of #774/#756. A historical artifact from before schema 3 contains no
-per-attempt evidence and cannot be upgraded to contain it. A report whose
-endpoint never reported usage carries `null` usage forever — the emitter does
-not estimate or backfill a token count.
+This slice adds strict validation to the gate but does not bind exact corpus
+identity, runner expansion or build provenance; those remain #774/#756. A
+historical artifact from before schema 3 contains no per-attempt evidence and
+cannot be reconstructed. A report whose endpoint never reported usage carries
+`null` usage forever — the emitter does not estimate or backfill a token count.
+No predeclared waiver or floor change was added to turn missing evidence green.

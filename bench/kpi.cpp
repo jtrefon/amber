@@ -60,6 +60,26 @@ int count_files_touched(const EventStream& stream) {
     return static_cast<int>(touched.size());
 }
 
+// A missing stats callback is observable through the retry status line: that
+// request produced no telemetry, so no channel total can be called complete.
+UsageCoverage usage_coverage(const EventStream& s, bool prompt) {
+    const int reports = prompt ? s.prompt_reports : s.completion_reports;
+    if (reports == 0)
+        return UsageCoverage::Unknown;
+    if (reports < s.stats_requests || !s.retries.empty())
+        return UsageCoverage::Partial;
+    return UsageCoverage::Complete;
+}
+
+void apply_usage(const EventStream& stream, Kpi& k) {
+    k.prompt_tokens = stream.prompt_tokens;
+    k.completion_tokens = stream.completion_tokens;
+    k.prompt_tokens_observed = stream.prompt_tokens_observed;
+    k.completion_tokens_observed = stream.completion_tokens_observed;
+    k.prompt_coverage = usage_coverage(stream, true);
+    k.completion_coverage = usage_coverage(stream, false);
+}
+
 // Resource samples belong together: measured() says whether the meter ran at
 // all, so a finished report can tell a sample from a default zero.
 void apply_resources(const ResourceMeter& meter, Kpi& k) {
@@ -135,10 +155,7 @@ Kpi compute_kpi(const EventStream& stream, const OracleResult& oracle, const Res
     k.bullseye_at_ms = bullseye_at_ms;
     k.ttft_ms = stream.ttft_ms;
     k.tps_avg = average_tps(stream);
-    k.prompt_tokens = stream.prompt_tokens;
-    k.completion_tokens = stream.completion_tokens;
-    k.prompt_tokens_observed = stream.prompt_tokens_observed;
-    k.completion_tokens_observed = stream.completion_tokens_observed;
+    apply_usage(stream, k);
     apply_resources(meter, k);
     k.files_touched = count_files_touched(stream);
     apply_template_result(tmpl, k);

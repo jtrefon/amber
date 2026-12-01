@@ -170,6 +170,155 @@ def nonempty_string(value):
     return isinstance(value, str) and bool(value.strip())
 
 
+USAGE_COVERAGE = ("unknown", "partial", "complete")
+# Only these categories are infrastructure. A tool error or a denial can be
+# recovered by a model and is a quality outcome, not invalid evidence.
+INFRASTRUCTURE_CATEGORIES = ("hard_stop", "compaction_failure", "invalid_score")
+ATTEMPT_COUNTERS = (
+    "compaction_failures", "tool_calls", "tool_failures", "tool_denied", "retries",
+)
+ATTEMPT_MEASUREMENTS = (
+    "prompt_tokens", "completion_tokens", "prompt_tokens_subtotal",
+    "completion_tokens_subtotal", "baseline_rss_kb", "peak_rss_kb", "cpu_ms",
+)
+
+
+def nullable_count(value):
+    """null is allowed; any number present must be a non-negative integer."""
+    return value is None or nonnegative_int(value)
+
+
+def single_attempt_errors(name, index, pos, a):
+    """Validate one raw attempt record without inferring any missing field."""
+    where = f"{name}: row {index} attempt {pos + 1}"
+    if not isinstance(a, dict):
+        return [f"{where}: not an object"]
+    errors = []
+    if type(a.get("ordinal")) is not int or a["ordinal"] != pos + 1:
+        errors.append(f"{where}: ordinal must be {pos + 1}")
+    if not bounded_number(a.get("score"), 0, 100):
+        errors.append(f"{where}: score is not finite and within 0..100")
+    if type(a.get("success")) is not bool:
+        errors.append(f"{where}: success must be boolean")
+    failures = a.get("failures")
+    categories = a.get("failure_categories")
+    if (not isinstance(failures, list) or not all(nonempty_string(f) for f in failures)
+            or not isinstance(categories, list) or not all(nonempty_string(c) for c in categories)):
+        errors.append(f"{where}: failures/categories must be arrays of nonempty strings")
+    elif a.get("success") is False and not failures and not categories:
+        errors.append(f"{where}: unsuccessful attempt has no reason")
+    for key in ATTEMPT_COUNTERS:
+        if not nonnegative_int(a.get(key)):
+            errors.append(f"{where}: invalid {key}")
+    wall = a.get("wall_ms")
+    if not nonnegative_int(wall):
+        errors.append(f"{where}: invalid wall_ms")
+    ttft = a.get("ttft_ms")
+    if (type(ttft) not in (int, float) or not -1 <= ttft <= (wall if isinstance(wall, int) else -1)
+            or (isinstance(ttft, float) and (ttft != ttft or ttft in (float("inf"), -float("inf"))))):
+        errors.append(f"{where}: invalid ttft_ms")
+    for key in ATTEMPT_MEASUREMENTS:
+        if not nullable_count(a.get(key)):
+            errors.append(f"{where}: invalid {key}")
+    for key in ("prompt_coverage", "completion_coverage"):
+        if a.get(key) not in USAGE_COVERAGE:
+            errors.append(f"{where}: invalid {key}")
+    for channel in ("prompt", "completion"):
+        coverage = a.get(f"{channel}_coverage")
+        total = a.get(f"{channel}_tokens")
+        if coverage == "complete" and total is None:
+            errors.append(f"{where}: {channel} marked complete but has no total")
+        if coverage != "complete" and total is not None:
+            errors.append(f"{where}: {channel} total present but coverage is {coverage}")
+    return errors
+
+
+def attempt_errors(name, index, row):
+    errors = []
+    attempts = row.get("attempts")
+    if not isinstance(attempts, list) or len(attempts) != RELEASE_REPEATS:
+        return [f"{name}: row {index}: attempts must hold exactly {RELEASE_REPEATS} records"]
+    for pos, a in enumerate(attempts):
+        errors.extend(single_attempt_errors(name, index, pos, a))
+    return errors
+
+
+def attempt_consistency_errors(name, index, row):
+    """The aggregate arrays must describe the same attempts, not a nicer set."""
+    attempts = row["attempts"]
+    scores = [a["score"] for a in attempts]
+    median_score = sorted(scores)[RELEASE_REPEATS // 2]
+    errors = []
+    if row.get("repeat_scores") != scores:
+        errors.append(f"{name}: row {index}: repeat_scores differ from attempt scores")
+    if not bounded_number(row.get("score_median"), 0, 100) or row["score_median"] != median_score:
+        errors.append(f"{name}: row {index}: score_median differs from the attempt median")
+    if row.get("score") != median_score:
+        errors.append(f"{name}: row {index}: representative score differs from the attempt median")
+    if not bounded_number(row.get("score_stddev"), 0, 100):
+        errors.append(f"{name}: row {index}: invalid score_stddev")
+    measured = [a for a in attempts
+                if a["prompt_coverage"] == "complete" and a["completion_coverage"] == "complete"
+                and a["prompt_tokens"] is not None and a["completion_tokens"] is not None]
+    missing = len(attempts) - len(measured)
+    if row.get("repeat_unmeasured") != missing:
+        errors.append(f"{name}: row {index}: repeat_unmeasured disagrees with attempt coverage")
+    if row.get("repeat_prompt_tokens") != [a["prompt_tokens"] for a in measured]:
+        errors.append(f"{name}: row {index}: repeat_prompt_tokens disagree with attempts")
+    if row.get("repeat_completion_tokens") != [a["completion_tokens"] for a in measured]:
+        errors.append(f"{name}: row {index}: repeat_completion_tokens disagree with attempts")
+    return errors
+
+
+def infrastructure_attempt_errors(name, index, row):
+    """Infrastructure evidence in ANY attempt blocks, including nonmedian ones."""
+    errors = []
+    for pos, a in enumerate(row["attempts"]):
+        where = f"{name}: row {index} attempt {pos + 1}"
+        if a["hard_stop"]:
+            errors.append(f"{where}: hidden hard stop")
+        if a["compaction_failures"]:
+            errors.append(f"{where}: {a['compaction_failures']} compaction failure(s)")
+        for category in a["failure_categories"]:
+            if category in INFRASTRUCTURE_CATEGORIES:
+                errors.append(f"{where}: {category}")
+        for reason in a["failures"]:
+            if any(marker in reason.lower() for marker in HARD_STOP_MARKERS):
+                errors.append(f"{where}: hard stop: {reason}")
+    return errors
+
+
+def incomplete_telemetry(row):
+    attempts = row.get("attempts")
+    if not isinstance(attempts, list) or not attempts:
+        return True
+    return any(a.get("prompt_tokens") is None or a.get("completion_tokens") is None
+               for a in attempts)
+
+
+def all_attempt_summary(name, index, row):
+    """Describe the whole population's spend and missingness, not the median."""
+    attempts = row["attempts"]
+    count = len(attempts)
+
+    def total(key):
+        values = [a[key] for a in attempts if a[key] is not None]
+        return sum(values), len(values)
+
+    prompt, p_n = total("prompt_tokens")
+    completion, c_n = total("completion_tokens")
+    calls, _ = total("tool_calls")
+    wall, _ = total("wall_ms")
+    peak, _ = total("peak_rss_kb")
+    cpu, _ = total("cpu_ms")
+    missing = sum(1 for a in attempts if a["prompt_tokens"] is None or a["completion_tokens"] is None)
+    return (
+        f"{name}: row {index}: all-attempt spend prompt {prompt} ({p_n}/{count} measured) "
+        f"completion {completion} ({c_n}/{count}) tool calls {calls} wall {wall}ms "
+        f"peak RSS {peak}kb cpu {cpu}ms; {missing} incomplete measurement(s)"
+    )
+
+
 def repeat_errors(row):
     errors = []
     if type(row.get("repeat_n")) is not int or row["repeat_n"] != RELEASE_REPEATS:
@@ -193,7 +342,7 @@ def repeat_errors(row):
     return errors
 
 
-def row_errors(row):
+def row_errors(name, index, row):
     errors = []
     if not nonempty_string(row.get("name")) or not nonempty_string(row.get("suite")):
         errors.append("missing scenario name or suite")
@@ -211,6 +360,7 @@ def row_errors(row):
     if not nonnegative_int(row.get("tool_calls_total")):
         errors.append("invalid tool_calls_total")
     errors.extend(repeat_errors(row))
+    errors.extend(attempt_errors(name, index, row))
     return errors
 
 
@@ -226,15 +376,17 @@ def validate_rows(name, scenarios, minimum_scenarios):
         if not isinstance(row, dict):
             errors.append(f"{name}: scenario row {index} is not an object")
             continue
-        problems = row_errors(row)
+        problems = row_errors(name, index, row)
         if problems:
             errors.extend(f"{name}: row {index}: {problem}" for problem in problems)
             continue
+        errors.extend(attempt_consistency_errors(name, index, row))
+        errors.extend(infrastructure_attempt_errors(name, index, row))
         # Current score/cost comparators key on scenario name. Refuse an
         # ambiguous key even if its suite differs.
         identity = row["name"]
         if identity in seen:
-            errors.append(f"{name}: duplicate scenario {identity!r}")
+            errors.append(f"{name}: ambiguous duplicate scenario {identity!r}")
         seen.add(identity)
         reasons = row["failures"]
         if (any(not reason.startswith(MODEL_QUALITY_FAILURES) for reason in reasons)
@@ -248,6 +400,8 @@ def validate_rows(name, scenarios, minimum_scenarios):
 
 def validate_artifact(name, artifact, version, minimum_scenarios, model, profile):
     errors = []
+    if type(artifact.get("schema_version")) is not int or artifact["schema_version"] != 3:
+        errors.append(f"{name}: legacy evidence is not release evidence; schema_version must be 3")
     if artifact.get("mode") != "live":
         errors.append(f"{name}: mode is {artifact.get('mode')!r}, not 'live'")
     engine = artifact.get("engine_version")
@@ -288,6 +442,37 @@ def discover_previous(results_dir):
         if version < current and any(entry.glob("*.json")):
             candidates.append((version, str(entry)))
     return max(candidates)[1] if candidates else None
+
+
+def comparator_errors(version, previous_dir, results_dir=None):
+    """An explicit comparator must be a valid, earlier, version-named release."""
+    if not previous_dir:
+        return []
+    errors = []
+    if results_dir:
+        here = Path(results_dir).resolve().parent
+        there = Path(previous_dir).resolve().parent
+        if ("releases" in (here.name, there.name) and here != there):
+            errors.append("comparator is not bound to the current releases directory")
+    name = Path(previous_dir).resolve().name
+    try:
+        prior = tuple(int(part) for part in name.split("."))
+        current = tuple(int(part) for part in str(version).split("."))
+    except ValueError:
+        return errors + [f"malformed comparator version {name!r}"]
+    if prior >= current:
+        errors.append(f"comparator version {name} must be earlier than {version}")
+    return errors
+
+
+def legacy_comparator(artifact):
+    """A historical artifact has no attempt evidence and cannot qualify a release."""
+    if type(artifact.get("schema_version")) is not int or artifact["schema_version"] != 3:
+        return True
+    rows = artifact.get("scenarios")
+    return (not isinstance(rows, list) or not rows
+            or any(not isinstance(row, dict) or not isinstance(row.get("attempts"), list)
+                   or len(row["attempts"]) != RELEASE_REPEATS for row in rows))
 
 
 def read_release_decision(results_dir, version):
@@ -441,6 +626,11 @@ def cost_comparison(previous_name, previous, name, current, cost_band, comparabl
     for scenario in common:
         old = previous_rows[scenario]
         new = current_rows[scenario]
+        if incomplete_telemetry(old) or incomplete_telemetry(new):
+            errors.append(
+                f"{name}: {scenario}: incomplete telemetry; cost non-regression not claimed"
+            )
+            continue
         old_tokens = _median_tokens(old)
         new_tokens = _median_tokens(new)
         if old_tokens is None or new_tokens is None:
@@ -530,6 +720,8 @@ def check(results_dir, version, corpus_dir=None, previous_dir=None, band=DEFAULT
         )
         return report
 
+    for problem in comparator_errors(version, previous_dir, results_dir):
+        report.fail(f"bench: {problem}")
     previous = previous_artifacts(previous_dir)
     report.say(
         f"bench release check {version} (score band {band:g}, "
@@ -545,6 +737,16 @@ def check(results_dir, version, corpus_dir=None, previous_dir=None, band=DEFAULT
             continue
         for problem in behaviour_errors(name, artifact):
             report.fail(f"bench: {problem}")
+        for index, row in enumerate(artifact.get("scenarios", [])):
+            if isinstance(row, dict) and isinstance(row.get("attempts"), list):
+                report.say("  " + all_attempt_summary(name, index, row))
+                failed_attempts = sum(1 for a in row["attempts"]
+                                      if isinstance(a, dict) and a.get("success") is False)
+                if failed_attempts:
+                    report.say(
+                        f"  {name}: row {index}: {failed_attempts}/{len(row['attempts'])} "
+                        "attempt(s) failed; median pass is not an all-attempt pass"
+                    )
         key = (artifact.get("model"), artifact.get("profile"))
         line = (
             f"  ok   {name}: engine {artifact.get('engine_version')} "
@@ -553,6 +755,21 @@ def check(results_dir, version, corpus_dir=None, previous_dir=None, band=DEFAULT
         )
         if key in previous:
             prev_name, prev_artifact = previous[key]
+            if prev_name == "ambiguous comparator":
+                report.fail(
+                    f"bench: {name}: ambiguous comparator for "
+                    f"{artifact.get('model')}/{artifact.get('profile')}; "
+                    "a unique matched model/profile is required"
+                )
+                report.say(line)
+                continue
+            if legacy_comparator(prev_artifact):
+                report.fail(
+                    f"bench: {name}: legacy comparator {prev_name} cannot qualify a full "
+                    "schema-3 release comparison (non-claim; historical artifact is immutable)"
+                )
+                report.say(line)
+                continue
             previous_problems, prev_score = validate_artifact(
                 prev_name, prev_artifact, prev_artifact.get("engine_version"), 1,
                 artifact["model"], artifact["profile"]

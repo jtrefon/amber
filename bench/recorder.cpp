@@ -142,8 +142,13 @@ void Recorder::on_stats(const agent::Stats& s) {
     e.prompt_tokens = e.prompt_tokens_reported ? s.prompt_tokens : 0;
     e.completion_tokens = e.completion_tokens_reported ? s.completion_tokens : 0;
     stream_.stats.push_back(e);
+    ++stream_.stats_requests;
     stream_.prompt_tokens += e.prompt_tokens;
     stream_.completion_tokens += e.completion_tokens;
+    if (e.prompt_tokens_reported)
+        ++stream_.prompt_reports;
+    if (e.completion_tokens_reported)
+        ++stream_.completion_reports;
     if (e.prompt_tokens_reported)
         stream_.prompt_tokens_observed = true;
     if (e.completion_tokens_reported)

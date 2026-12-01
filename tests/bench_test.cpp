@@ -2114,6 +2114,8 @@ TEST(repeat_reports_the_token_spread) {
         bench::ScenarioReport r = score_report("s1", 90.0);
         r.kpi.prompt_tokens = prompt;
         r.kpi.completion_tokens = 120;
+        r.kpi.prompt_coverage = bench::UsageCoverage::Complete;
+        r.kpi.completion_coverage = bench::UsageCoverage::Complete;
         runs.push_back(std::move(r));
     }
     const bench::ScenarioReport agg = bench::aggregate_repeats(runs);
@@ -2434,6 +2436,81 @@ TEST(attempt_evidence_defensive_paths_are_truthful) {
     ASSERT_EQ(attempts.size(), 1u);
     ASSERT(attempts[0]["prompt_tokens"].is_null());
     ASSERT_EQ(attempts[0]["ttft_ms"], -1.0);
+}
+
+// A multi-request attempt is measured only when every request reported usage.
+// One request with no completion count makes the completion TOTAL unknown even
+// though the observed subtotal is still available.
+TEST(attempt_evidence_partial_usage_is_not_a_complete_total) {
+    Recorder rec;
+    agent::Stats first;
+    first.prompt_tokens = 100;
+    first.completion_tokens = 50;
+    rec.on_stats(first);
+    agent::Stats second;
+    second.prompt_tokens = 200;
+    second.completion_tokens = -1; // the endpoint omitted completion usage
+    rec.on_stats(second);
+
+    ResourceMeter meter;
+    meter.start();
+    meter.stop();
+    const Kpi k = bench::compute_kpi(rec.stream(), {}, meter, {}, {}, "", 0, 0);
+    bench::ScenarioReport r = score_report("s1", 80.0);
+    r.kpi = k;
+    const bench::ScenarioReport agg = bench::aggregate_repeats({r});
+    const agent::json attempts =
+        stored_attempts(agent::json::parse(bench::render_json({agg}, bench::RunMeta{})));
+    ASSERT_EQ(attempts.size(), 1u);
+    if (attempts.empty())
+        return;
+    const agent::json& a = attempts[0];
+    ASSERT_EQ(a.value("prompt_tokens", -1L), 300L);
+    ASSERT_EQ(a.value("prompt_coverage", std::string("missing")), std::string("complete"));
+    ASSERT(a.contains("completion_tokens") && a["completion_tokens"].is_null());
+    ASSERT_EQ(a.value("completion_tokens_subtotal", -1L), 50L);
+    ASSERT_EQ(a.value("completion_coverage", std::string("missing")), std::string("partial"));
+}
+
+// A retry is an observable request that produced no stats: the total cannot be
+// called complete even when the surviving request reported both channels.
+TEST(attempt_evidence_retry_makes_usage_partial) {
+    Recorder rec;
+    agent::Stats s;
+    s.prompt_tokens = 100;
+    s.completion_tokens = 50;
+    rec.on_stats(s);
+    rec.on_status("LLM error - retrying (1/3)");
+    ResourceMeter meter;
+    meter.start();
+    meter.stop();
+    const Kpi k = bench::compute_kpi(rec.stream(), {}, meter, {}, {}, "", 0, 0);
+    bench::ScenarioReport r = score_report("s1", 80.0);
+    r.kpi = k;
+    const agent::json attempts = stored_attempts(
+        agent::json::parse(bench::render_json({bench::aggregate_repeats({r})}, bench::RunMeta{})));
+    ASSERT_EQ(attempts.size(), 1u);
+    if (attempts.empty())
+        return;
+    const agent::json& a = attempts[0];
+    ASSERT_EQ(a.value("prompt_coverage", std::string("missing")), std::string("partial"));
+    ASSERT_EQ(a.value("completion_coverage", std::string("missing")), std::string("partial"));
+    ASSERT_EQ(a.value("prompt_tokens_subtotal", -1L), 100L);
+}
+
+// A legacy report stays readable, but re-rendering must not turn it into a
+// schema-3 artifact that a release gate could mistake for measured evidence.
+TEST(attempt_evidence_legacy_rerender_preserves_schema) {
+    agent::json legacy = agent::json::object();
+    legacy["schema_version"] = 2;
+    legacy["scenarios"] =
+        agent::json::array({{{"name", "s1"}, {"suite", "tools"}, {"score", 91.0}}});
+    bench::RunMeta meta;
+    std::vector<bench::ScenarioReport> back;
+    ASSERT(bench::parse_report_json(legacy, meta, back));
+    const agent::json rerendered = agent::json::parse(bench::render_json(back, meta));
+    ASSERT_EQ(rerendered["schema_version"], 2);
+    ASSERT(stored_attempts(rerendered).empty());
 }
 
 // The failures list and per-call telemetry must survive the JSON round trip

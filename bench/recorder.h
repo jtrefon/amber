@@ -61,6 +61,12 @@ struct EventStream {
     // usage and omit completion usage. -1 from the endpoint means unavailable.
     bool prompt_tokens_observed = false;
     bool completion_tokens_observed = false;
+    // Completeness needs a request denominator, not just "some request said X".
+    // Each stats callback is one request with telemetry; a retry is an
+    // observable request that produced none.
+    int stats_requests = 0;
+    int prompt_reports = 0;
+    int completion_reports = 0;
     bool hard_stop = false;
 };
 
