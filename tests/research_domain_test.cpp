@@ -180,6 +180,10 @@ TEST(research_identity_rejects_noncanonical_ids) {
         std::string(65, 'a'),
         "r\xc3\xa9sum\xc3\xa9",
         "res\tchild",
+        "a`",
+        "a{",
+        "a/",
+        "a:",
     };
     for (const std::string& id : invalid) {
         const DomainResult result = validate_research_id(id);
@@ -208,6 +212,9 @@ TEST(research_charter_validation_rejects_invalid_text) {
     check(charter);
     charter = valid_charter();
     charter.methodology = "\t";
+    check(charter);
+    charter = valid_charter();
+    charter.methodology = "\r";
     check(charter);
     charter = valid_charter();
     charter.deliverables.clear();
@@ -480,6 +487,7 @@ TEST(research_plan_rejects_stale_base_revision_and_oversize) {
     ResearchCharter large = valid_charter();
     large.limits.max_legs = 128;
     ASSERT_EQ(validate_plan(plan, large).status, DomainStatus::Invalid);
+    ASSERT_FALSE(topological_order(plan).has_value());
 }
 
 TEST(research_plan_topological_order_follows_dependencies) {
@@ -558,6 +566,16 @@ TEST(research_phase_order_is_enforced) {
     ASSERT_EQ(require_phase(session), ResearchPhase::Review);
     expect_unchanged(session, DomainStatus::Refused,
                      [](ResearchSession& s) { return s.begin_review(); });
+}
+
+TEST(research_completion_requires_the_review_phase) {
+    ResearchSession session = active_session_with_plan();
+    expect_unchanged(session, DomainStatus::Refused,
+                     [](ResearchSession& s) { return s.complete(); });
+    ASSERT_TRUE(session.start_execution().ok());
+    expect_unchanged(session, DomainStatus::Refused,
+                     [](ResearchSession& s) { return s.complete(); });
+    ASSERT_TRUE(session.begin_review().ok());
     ASSERT_TRUE(session.complete().ok());
     ASSERT_EQ(session.state(), ResearchState::Completed);
 }
@@ -815,6 +833,8 @@ TEST(research_fail_and_cancel_require_reasons) {
                      [](ResearchSession& s) { return s.cancel("  "); });
     expect_unchanged(session, DomainStatus::Invalid,
                      [](ResearchSession& s) { return s.fail(std::string(4097, 'x')); });
+    expect_unchanged(session, DomainStatus::Invalid,
+                     [](ResearchSession& s) { return s.cancel(std::string(4097, 'x')); });
 }
 
 TEST(research_decision_history_is_bounded) {

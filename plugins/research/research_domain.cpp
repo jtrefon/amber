@@ -526,18 +526,14 @@ DomainResult ResearchSession::resume() {
     if (state_ != ResearchState::Interrupted)
         return DomainResult::refused("research is not paused or interrupted");
     const ResumePoint point = resume_point_;
-    switch (point.kind) {
-    case ResumeKind::ActivePhase:
+    if (point.kind == ResumeKind::ActivePhase) {
         phase_ = point.phase;
         state_ = ResearchState::Active;
-        break;
-    case ResumeKind::AwaitingDecision:
+    } else if (point.kind == ResumeKind::AwaitingDecision) {
         state_ = ResearchState::AwaitingDecision;
-        break;
-    case ResumeKind::Paused:
+    } else {
         paused_phase_ = point.phase;
         state_ = ResearchState::Paused;
-        break;
     }
     return DomainResult::accepted();
 }
