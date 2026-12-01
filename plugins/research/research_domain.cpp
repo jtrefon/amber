@@ -1,5 +1,6 @@
 #include "plugins/research/research_domain.h"
 
+#include <algorithm>
 #include <limits>
 #include <unordered_map>
 #include <utility>
@@ -9,7 +10,7 @@ namespace agent::plugins::research {
 namespace {
 
 constexpr std::uint32_t kMaxConcurrentLegs = 8;
-constexpr std::uint64_t kMaxWallSeconds = 7 * 24 * 3600;
+constexpr std::uint64_t kMaxWallSeconds = 7ull * 24 * 3600;
 constexpr std::uint64_t kMaxTokenBudget = 1000000000ull;
 constexpr std::uint64_t kMaxStorageBytes = 1ull << 30;
 
@@ -18,11 +19,8 @@ bool is_lower_alnum(char ch) noexcept {
 }
 
 bool is_blank(std::string_view text) noexcept {
-    for (const char ch : text) {
-        if (ch != ' ' && ch != '\t' && ch != '\r' && ch != '\n')
-            return false;
-    }
-    return true;
+    return std::all_of(text.begin(), text.end(),
+                       [](char ch) { return ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n'; });
 }
 
 bool is_canonical_identifier(std::string_view id) noexcept {
@@ -30,11 +28,8 @@ bool is_canonical_identifier(std::string_view id) noexcept {
         return false;
     if (!is_lower_alnum(id.front()) || !is_lower_alnum(id.back()))
         return false;
-    for (const char ch : id) {
-        if (!is_lower_alnum(ch) && ch != '-')
-            return false;
-    }
-    return true;
+    return std::all_of(id.begin(), id.end(),
+                       [](char ch) { return is_lower_alnum(ch) || ch == '-'; });
 }
 
 std::size_t charter_text_bytes(const ResearchCharter& charter) noexcept {
@@ -309,7 +304,7 @@ DomainResult validate_resource_limits(const ResourceLimits& limits) {
 }
 
 DomainResult validate_charter(const ResearchCharter& charter) {
-    const DomainResult id = validate_research_id(charter.id);
+    DomainResult id = validate_research_id(charter.id);
     if (!id.ok())
         return id;
     if (charter.revision == 0)
@@ -388,7 +383,7 @@ DomainResult ResearchSession::revise_charter(ResearchCharter revised,
         return DomainResult::refused("charter revision would overflow");
     if (revised.revision != charter_.revision + 1)
         return DomainResult::invalid("charter revision must advance by one");
-    const DomainResult valid = validate_charter(revised);
+    DomainResult valid = validate_charter(revised);
     if (!valid.ok())
         return valid;
     charter_ = std::move(revised);
@@ -421,7 +416,7 @@ DomainResult ResearchSession::adopt_plan(ResearchPlan plan, std::uint32_t expect
         return DomainResult::stale("plan revision is not current");
     if (plan.revision != expected_revision + 1)
         return DomainResult::invalid("plan revision must advance by one");
-    const DomainResult valid = validate_plan(plan, charter_);
+    DomainResult valid = validate_plan(plan, charter_);
     if (!valid.ok())
         return valid;
     plan_ = std::move(plan);
@@ -465,7 +460,7 @@ DomainResult ResearchSession::propose(ResearchProposal proposal) {
         return DomainResult::invalid("a proposal cannot change the research id");
     if (proposal.charter.revision != charter_.revision + 1)
         return DomainResult::invalid("a proposal must advance the charter revision by one");
-    const DomainResult valid = validate_charter(proposal.charter);
+    DomainResult valid = validate_charter(proposal.charter);
     if (!valid.ok())
         return valid;
     proposal_revision_ = proposal.revision;
@@ -485,12 +480,13 @@ DomainResult ResearchSession::decide(ResearchDecision decision) {
     if (is_blank(decision.rationale) || decision.rationale.size() > kMaxReasonBytes)
         return DomainResult::invalid("decision rationale is empty or exceeds 4096 bytes");
 
+    const bool accepted = decision.accepted;
     RecordedDecision record;
     record.proposal_revision = proposal_->revision;
-    record.accepted = decision.accepted;
+    record.accepted = accepted;
     record.base_charter_revision = proposal_->base_charter_revision;
     record.rationale = std::move(decision.rationale);
-    if (decision.accepted) {
+    if (accepted) {
         charter_ = std::move(proposal_->charter);
         approval_.reset();
         plan_.reset();
@@ -542,7 +538,7 @@ DomainResult ResearchSession::resume() {
     return DomainResult::accepted();
 }
 
-DomainResult ResearchSession::interrupt(std::string reason) {
+DomainResult ResearchSession::interrupt(const std::string& reason) {
     if (terminal())
         return DomainResult::refused("research is in a terminal state");
     if (is_blank(reason) || reason.size() > kMaxReasonBytes)
@@ -574,7 +570,7 @@ DomainResult ResearchSession::complete() {
     return DomainResult::accepted();
 }
 
-DomainResult ResearchSession::fail(std::string reason) {
+DomainResult ResearchSession::fail(const std::string& reason) {
     if (terminal())
         return DomainResult::refused("research is in a terminal state");
     if (is_blank(reason) || reason.size() > kMaxReasonBytes)
@@ -583,7 +579,7 @@ DomainResult ResearchSession::fail(std::string reason) {
     return DomainResult::accepted();
 }
 
-DomainResult ResearchSession::cancel(std::string reason) {
+DomainResult ResearchSession::cancel(const std::string& reason) {
     if (terminal())
         return DomainResult::refused("research is in a terminal state");
     if (is_blank(reason) || reason.size() > kMaxReasonBytes)

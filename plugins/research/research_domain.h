@@ -182,10 +182,10 @@ public:
     DomainResult decide(ResearchDecision decision);
     DomainResult pause();
     DomainResult resume();
-    DomainResult interrupt(std::string reason);
+    DomainResult interrupt(const std::string& reason);
     DomainResult complete();
-    DomainResult fail(std::string reason);
-    DomainResult cancel(std::string reason);
+    DomainResult fail(const std::string& reason);
+    DomainResult cancel(const std::string& reason);
 
     bool operator==(const ResearchSession& other) const;
 

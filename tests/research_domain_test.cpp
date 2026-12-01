@@ -104,6 +104,18 @@ ResearchSession active_session_with_plan() {
     return session;
 }
 
+ResearchSession accepted_change_session(std::string* old_digest = nullptr) {
+    ResearchSession session = active_session_with_plan();
+    ASSERT_TRUE(session.start_execution().ok());
+    if (old_digest != nullptr)
+        *old_digest = session.digest();
+    ResearchProposal change = proposal(1, 1, "A materially different question?");
+    change.summary = "Change the question and methodology.";
+    ASSERT_TRUE(session.propose(change).ok());
+    ASSERT_TRUE(session.decide({1, true, "Approved scope change."}).ok());
+    return session;
+}
+
 template <typename Op>
 void expect_unchanged(ResearchSession& session, DomainStatus expected, Op op) {
     const ResearchSession before = session;
@@ -113,23 +125,35 @@ void expect_unchanged(ResearchSession& session, DomainStatus expected, Op op) {
     ASSERT_TRUE(before == session);
 }
 
-void assert_every_mutation_refused(ResearchSession& session) {
-    const ResearchSession before = session;
-    ASSERT_TRUE(session.terminal());
+void assert_charter_mutations_refused(ResearchSession& session) {
     ASSERT_EQ(session.submit_for_approval().status, DomainStatus::Refused);
     ASSERT_EQ(session.revise_charter(valid_charter(), 1).status, DomainStatus::Refused);
     ASSERT_EQ(session.approve({1, "digest"}).status, DomainStatus::Refused);
     ASSERT_EQ(session.adopt_plan(two_leg_plan(1, 1), 0).status, DomainStatus::Refused);
+}
+
+void assert_work_mutations_refused(ResearchSession& session) {
     ASSERT_EQ(session.start_execution().status, DomainStatus::Refused);
     ASSERT_EQ(session.begin_review().status, DomainStatus::Refused);
     ASSERT_EQ(session.propose(proposal(1, 1, "Change?")).status, DomainStatus::Refused);
     ASSERT_EQ(session.decide({1, true, "yes"}).status, DomainStatus::Refused);
+}
+
+void assert_lifecycle_mutations_refused(ResearchSession& session) {
     ASSERT_EQ(session.pause().status, DomainStatus::Refused);
     ASSERT_EQ(session.resume().status, DomainStatus::Refused);
     ASSERT_EQ(session.interrupt("lost").status, DomainStatus::Refused);
     ASSERT_EQ(session.complete().status, DomainStatus::Refused);
     ASSERT_EQ(session.fail("failed").status, DomainStatus::Refused);
     ASSERT_EQ(session.cancel("cancelled").status, DomainStatus::Refused);
+}
+
+void assert_every_mutation_refused(ResearchSession& session) {
+    const ResearchSession before = session;
+    ASSERT_TRUE(session.terminal());
+    assert_charter_mutations_refused(session);
+    assert_work_mutations_refused(session);
+    assert_lifecycle_mutations_refused(session);
     ASSERT_TRUE(before == session);
 }
 
@@ -167,7 +191,7 @@ TEST(research_identity_rejects_noncanonical_ids) {
 TEST(research_charter_validation_rejects_invalid_text) {
     ASSERT_TRUE(validate_charter(valid_charter()).ok());
 
-    const auto check = [](ResearchCharter charter) {
+    const auto check = [](const ResearchCharter& charter) {
         const DomainResult result = validate_charter(charter);
         ASSERT_EQ(result.status, DomainStatus::Invalid);
         ASSERT_FALSE(result.reason.empty());
@@ -201,62 +225,68 @@ TEST(research_charter_validation_rejects_invalid_text) {
     charter.id = "Res-Upper";
     check(charter);
     charter = valid_charter();
-    charter.question.assign(64 * 1024, 'x');
+    charter.question.assign(std::size_t{64} * 1024, 'x');
     check(charter);
 }
 
 TEST(research_charter_limits_are_bounded) {
     ASSERT_TRUE(validate_resource_limits(ResourceLimits{}).ok());
 
-    const auto check = [](ResourceLimits limits) {
+    const auto check = [](const ResourceLimits& limits) {
         const DomainResult result = validate_resource_limits(limits);
         ASSERT_EQ(result.status, DomainStatus::Invalid);
         ASSERT_FALSE(result.reason.empty());
     };
 
-    ResourceLimits limits = ResourceLimits{};
+    ResourceLimits limits{};
     limits.max_legs = 0;
     check(limits);
-    limits = ResourceLimits{};
+    limits = {};
     limits.max_legs = 129;
     check(limits);
-    limits = ResourceLimits{};
+    limits = {};
     limits.max_concurrent_legs = 0;
     check(limits);
-    limits = ResourceLimits{};
+    limits = {};
     limits.max_concurrent_legs = 9;
     check(limits);
-    limits = ResourceLimits{};
+    limits = {};
     limits.max_legs = 2;
     limits.max_concurrent_legs = 3;
     check(limits);
-    limits = ResourceLimits{};
+    limits = {};
     limits.wall_seconds = 0;
     check(limits);
-    limits = ResourceLimits{};
-    limits.wall_seconds = 7 * 24 * 3600 + 1;
+    limits = {};
+    limits.wall_seconds = 7ull * 24 * 3600 + 1;
     check(limits);
-    limits = ResourceLimits{};
+    limits = {};
     limits.token_budget = 0;
     check(limits);
-    limits = ResourceLimits{};
+    limits = {};
     limits.token_budget = 1000000000ull + 1;
     check(limits);
-    limits = ResourceLimits{};
+    limits = {};
     limits.storage_bytes = 0;
     check(limits);
-    limits = ResourceLimits{};
+    limits = {};
     limits.storage_bytes = (1ull << 30) + 1;
     check(limits);
 }
 
-TEST(research_charter_digest_is_stable_and_content_bound) {
+TEST(research_charter_digest_is_stable_and_hex) {
     const ResearchCharter charter = valid_charter();
     const std::string digest = charter_digest(charter);
     ASSERT_EQ(digest.size(), 16u);
     ASSERT_EQ(digest, charter_digest(valid_charter()));
-    for (const char ch : digest)
-        ASSERT_TRUE((ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f'));
+    for (const char ch : digest) {
+        const bool hex = (ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f');
+        ASSERT_TRUE(hex);
+    }
+}
+
+TEST(research_charter_digest_binds_every_charter_field) {
+    const std::string digest = charter_digest(valid_charter());
 
     ResearchCharter changed = valid_charter();
     changed.question += " Extra.";
@@ -265,12 +295,14 @@ TEST(research_charter_digest_is_stable_and_content_bound) {
     changed.revision = 2;
     ASSERT_TRUE(charter_digest(changed) != digest);
     changed = valid_charter();
-    changed.deliverables.push_back("A second deliverable.");
+    changed.deliverables.emplace_back("A second deliverable.");
     ASSERT_TRUE(charter_digest(changed) != digest);
     changed = valid_charter();
     changed.limits.token_budget += 1;
     ASSERT_TRUE(charter_digest(changed) != digest);
+}
 
+TEST(research_charter_digest_binds_field_boundaries_and_order) {
     ResearchCharter first = valid_charter();
     first.question = "ab";
     first.objective = "c";
@@ -299,13 +331,10 @@ TEST(research_approval_is_refused_before_submission) {
     });
 }
 
-TEST(research_approval_requires_the_current_digest_and_revision) {
+TEST(research_approval_rejects_a_stale_digest_or_revision) {
     ResearchSession session = valid_session();
     ASSERT_TRUE(session.submit_for_approval().ok());
-    ASSERT_EQ(session.state(), ResearchState::AwaitingCharterApproval);
-    const std::string digest = session.digest();
-
-    expect_unchanged(session, DomainStatus::Stale, [&](ResearchSession& s) {
+    expect_unchanged(session, DomainStatus::Stale, [](ResearchSession& s) {
         return s.approve({s.charter().revision, "stale-digest"});
     });
     expect_unchanged(session, DomainStatus::Stale, [](ResearchSession& s) {
@@ -313,6 +342,13 @@ TEST(research_approval_requires_the_current_digest_and_revision) {
     });
     expect_unchanged(session, DomainStatus::Stale,
                      [](ResearchSession& s) { return s.approve({0, s.digest()}); });
+    ASSERT_EQ(session.state(), ResearchState::AwaitingCharterApproval);
+}
+
+TEST(research_approval_activates_planning) {
+    ResearchSession session = valid_session();
+    ASSERT_TRUE(session.submit_for_approval().ok());
+    const std::string digest = session.digest();
 
     ASSERT_TRUE(session.approve({session.charter().revision, digest}).ok());
     ASSERT_EQ(session.state(), ResearchState::Active);
@@ -446,7 +482,7 @@ TEST(research_plan_rejects_stale_base_revision_and_oversize) {
     ASSERT_EQ(validate_plan(plan, large).status, DomainStatus::Invalid);
 }
 
-TEST(research_plan_topological_order_is_deterministic) {
+TEST(research_plan_topological_order_follows_dependencies) {
     ResearchPlan plan;
     plan.revision = 1;
     plan.base_charter_revision = 1;
@@ -461,17 +497,20 @@ TEST(research_plan_topological_order_is_deterministic) {
     ASSERT_EQ((*order)[0], "leg-a");
     ASSERT_EQ((*order)[1], "leg-b");
     ASSERT_EQ((*order)[2], "leg-c");
+}
 
-    ResearchPlan independent;
-    independent.revision = 1;
-    independent.base_charter_revision = 1;
-    independent.legs = {{"leg-z", {}, "z"}, {"leg-a", {}, "a"}};
-    const std::optional<std::vector<std::string>> independent_order =
-        topological_order(independent);
-    ASSERT_TRUE(independent_order.has_value());
-    ASSERT_EQ((*independent_order)[0], "leg-z");
-    ASSERT_EQ((*independent_order)[1], "leg-a");
+TEST(research_plan_topological_order_preserves_independent_order) {
+    ResearchPlan plan;
+    plan.revision = 1;
+    plan.base_charter_revision = 1;
+    plan.legs = {{"leg-z", {}, "z"}, {"leg-a", {}, "a"}};
+    const std::optional<std::vector<std::string>> order = topological_order(plan);
+    ASSERT_TRUE(order.has_value());
+    ASSERT_EQ((*order)[0], "leg-z");
+    ASSERT_EQ((*order)[1], "leg-a");
+}
 
+TEST(research_plan_topological_order_rejects_cycles) {
     ASSERT_FALSE(topological_order(cycle_plan()).has_value());
 }
 
@@ -529,19 +568,23 @@ TEST(research_pause_and_resume_restore_the_phase) {
     ASSERT_TRUE(session.pause().ok());
     ASSERT_EQ(session.state(), ResearchState::Paused);
     ASSERT_FALSE(session.phase().has_value());
-
     expect_unchanged(session, DomainStatus::Refused, [](ResearchSession& s) { return s.pause(); });
+
     ASSERT_TRUE(session.resume().ok());
     ASSERT_EQ(session.state(), ResearchState::Active);
     ASSERT_EQ(require_phase(session), ResearchPhase::Execute);
     expect_unchanged(session, DomainStatus::Refused, [](ResearchSession& s) { return s.resume(); });
+}
 
+TEST(research_pause_is_refused_while_awaiting_a_decision) {
+    ResearchSession session = active_session_with_plan();
+    ASSERT_TRUE(session.start_execution().ok());
     ASSERT_TRUE(session.begin_review().ok());
     ASSERT_TRUE(session.propose(proposal(1, 1, "A new question?")).ok());
     expect_unchanged(session, DomainStatus::Refused, [](ResearchSession& s) { return s.pause(); });
 }
 
-TEST(research_interrupt_and_resume_restore_the_recorded_state) {
+TEST(research_interrupt_and_resume_restore_the_active_phase) {
     ResearchSession session = active_session_with_plan();
     ASSERT_TRUE(session.start_execution().ok());
     ASSERT_TRUE(session.begin_review().ok());
@@ -552,10 +595,27 @@ TEST(research_interrupt_and_resume_restore_the_recorded_state) {
     ASSERT_TRUE(session.resume().ok());
     ASSERT_EQ(session.state(), ResearchState::Active);
     ASSERT_EQ(require_phase(session), ResearchPhase::Review);
+}
 
+TEST(research_interrupt_preserves_a_pending_proposal) {
+    ResearchSession session = active_session_with_plan();
+    ASSERT_TRUE(session.start_execution().ok());
+    ASSERT_TRUE(session.begin_review().ok());
     ASSERT_TRUE(session.propose(proposal(1, 1, "A different question?")).ok());
     ASSERT_EQ(session.state(), ResearchState::AwaitingDecision);
+
     ASSERT_TRUE(session.interrupt("host closed").ok());
+    ASSERT_EQ(session.state(), ResearchState::Interrupted);
+    ASSERT_TRUE(session.proposal().has_value());
+}
+
+TEST(research_resume_restores_a_pending_proposal) {
+    ResearchSession session = active_session_with_plan();
+    ASSERT_TRUE(session.start_execution().ok());
+    ASSERT_TRUE(session.begin_review().ok());
+    ASSERT_TRUE(session.propose(proposal(1, 1, "A different question?")).ok());
+    ASSERT_TRUE(session.interrupt("host closed").ok());
+
     ASSERT_TRUE(session.resume().ok());
     ASSERT_EQ(session.state(), ResearchState::AwaitingDecision);
     ASSERT_TRUE(session.proposal().has_value());
@@ -571,7 +631,13 @@ TEST(research_interrupt_while_paused_restores_pause) {
     ASSERT_TRUE(session.resume().ok());
     ASSERT_EQ(session.state(), ResearchState::Paused);
     ASSERT_FALSE(session.phase().has_value());
+}
 
+TEST(research_resume_from_restored_pause_returns_to_active) {
+    ResearchSession session = active_session_with_plan();
+    ASSERT_TRUE(session.pause().ok());
+    ASSERT_TRUE(session.interrupt("host closed").ok());
+    ASSERT_TRUE(session.resume().ok());
     ASSERT_TRUE(session.resume().ok());
     ASSERT_EQ(session.state(), ResearchState::Active);
     ASSERT_EQ(require_phase(session), ResearchPhase::Plan);
@@ -613,28 +679,28 @@ TEST(research_proposal_revision_and_base_are_compare_and_swap) {
     ASSERT_TRUE(session.propose(proposal(2, 1, "Changed question two?")).ok());
 }
 
-TEST(research_proposal_acceptance_requires_fresh_approval) {
-    ResearchSession session = active_session_with_plan();
-    ASSERT_TRUE(session.start_execution().ok());
-    const std::string old_digest = session.digest();
-
-    ResearchProposal change = proposal(1, 1, "A materially different question?");
-    change.summary = "Change the question and methodology.";
-    ASSERT_TRUE(session.propose(change).ok());
-    ASSERT_TRUE(session.decide({1, true, "Approved scope change."}).ok());
-
+TEST(research_proposal_acceptance_stages_the_new_charter) {
+    ResearchSession session = accepted_change_session();
     ASSERT_EQ(session.state(), ResearchState::AwaitingCharterApproval);
     ASSERT_EQ(session.charter().revision, 2u);
     ASSERT_EQ(session.charter().question, "A materially different question?");
     ASSERT_FALSE(session.approval().has_value());
     ASSERT_FALSE(session.plan().has_value());
     ASSERT_FALSE(session.phase().has_value());
+}
+
+TEST(research_proposal_acceptance_records_the_decision) {
+    ResearchSession session = accepted_change_session();
     ASSERT_EQ(session.decisions().size(), 1u);
     ASSERT_TRUE(session.decisions().front().accepted);
     ASSERT_EQ(session.decisions().front().proposal_revision, 1u);
     ASSERT_EQ(session.decisions().front().base_charter_revision, 1u);
     ASSERT_EQ(session.decisions().front().resulting_charter_revision, 2u);
+}
 
+TEST(research_proposal_acceptance_stales_the_old_approval) {
+    std::string old_digest;
+    ResearchSession session = accepted_change_session(&old_digest);
     expect_unchanged(session, DomainStatus::Stale,
                      [&](ResearchSession& s) { return s.approve({1, old_digest}); });
     ASSERT_TRUE(session.approve({2, session.digest()}).ok());
@@ -643,16 +709,22 @@ TEST(research_proposal_acceptance_requires_fresh_approval) {
     ASSERT_FALSE(session.plan().has_value());
 }
 
-TEST(research_proposal_rejection_retains_the_charter) {
+TEST(research_proposal_rejection_returns_to_the_prior_phase) {
+    ResearchSession session = active_session_with_plan();
+    ASSERT_TRUE(session.start_execution().ok());
+    ASSERT_TRUE(session.propose(proposal(1, 1, "Rejected change?")).ok());
+    ASSERT_TRUE(session.decide({1, false, "Keep the approved charter."}).ok());
+    ASSERT_EQ(session.state(), ResearchState::Active);
+    ASSERT_EQ(require_phase(session), ResearchPhase::Execute);
+}
+
+TEST(research_proposal_rejection_retains_the_charter_and_plan) {
     ResearchSession session = active_session_with_plan();
     ASSERT_TRUE(session.start_execution().ok());
     const std::string before_digest = session.digest();
-
     ASSERT_TRUE(session.propose(proposal(1, 1, "Rejected change?")).ok());
     ASSERT_TRUE(session.decide({1, false, "Keep the approved charter."}).ok());
 
-    ASSERT_EQ(session.state(), ResearchState::Active);
-    ASSERT_EQ(require_phase(session), ResearchPhase::Execute);
     ASSERT_EQ(session.charter().revision, 1u);
     ASSERT_EQ(session.digest(), before_digest);
     ASSERT_TRUE(session.plan().has_value());
@@ -747,9 +819,13 @@ TEST(research_fail_and_cancel_require_reasons) {
 
 TEST(research_decision_history_is_bounded) {
     ResearchSession session = active_session_with_plan();
-    for (std::uint32_t i = 1; i <= 256; ++i) {
-        ASSERT_TRUE(session.propose(proposal(i, 1, "Change " + std::to_string(i) + "?")).ok());
-        ASSERT_TRUE(session.decide({i, false, "rejected"}).ok());
+    std::uint32_t revision = 1;
+    while (revision <= 256) {
+        ASSERT_TRUE(
+            session.propose(proposal(revision, 1, "Change " + std::to_string(revision) + "?"))
+                .ok());
+        ASSERT_TRUE(session.decide({revision, false, "rejected"}).ok());
+        ++revision;
     }
     ASSERT_EQ(session.decisions().size(), 256u);
 
