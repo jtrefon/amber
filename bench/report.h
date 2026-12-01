@@ -4,6 +4,7 @@
 
 // Report rendering: per-scenario KPI records aggregated into text/JSON output.
 
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -20,6 +21,33 @@ struct PluginRecord {
     std::string id;
     bool enabled = false;
     std::string tier; // "bundled" | "external"
+};
+
+// One measured attempt of a repeated scenario. The aggregate fields on
+// ScenarioReport (score_median, repeat_*) stay the presentation summary; these
+// records are the evidence. Every attempt is kept, including the ones the
+// median does not represent, so a passing median cannot conceal a failed run.
+// Only signals the runner actually observed are filled: an absent usage value
+// is nullopt, never an inferred zero. No transcripts or credentials are stored.
+struct AttemptRecord {
+    int ordinal = 0; // stable 1-based position in the repeat order
+    double score = 0.0;
+    bool success = false;
+    std::vector<std::string> failures;
+    std::vector<std::string> failure_categories; // derived from observed KPI signals
+    bool hard_stop = false;
+    int compaction_failures = 0;
+    int tool_calls = 0;
+    int tool_failures = 0;
+    int tool_denied = 0;
+    int retries = 0;
+    long wall_ms = 0;
+    double ttft_ms = -1; // -1 = the endpoint reported no first-token time
+    std::optional<long> prompt_tokens;
+    std::optional<long> completion_tokens;
+    std::optional<long> baseline_rss_kb;
+    std::optional<long> peak_rss_kb;
+    std::optional<long> cpu_ms;
 };
 
 struct RunMeta {
@@ -107,6 +135,10 @@ struct ScenarioReport {
     // not a sample of what the answer cost, so it stays out of the token spread
     // and is reported by count instead.
     int repeat_unmeasured = 0;
+    // Every attempt, in run order. Empty when rehydrating a legacy report:
+    // missing or malformed records are not reconstructed from the legacy
+    // aggregates, which only describe the representative run.
+    std::vector<AttemptRecord> attempts;
 };
 
 // Difficulty-weighted aggregate of per-scenario totals: 0..100 (×10 = /1000).

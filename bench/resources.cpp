@@ -36,6 +36,7 @@ void ResourceMeter::start() noexcept {
     baseline_kb_ = maxrss_kb(ru);
     cpu_ms_ = rusage_cpu_ms(ru);
     started_ = true;
+    measured_ = true;
 }
 
 void ResourceMeter::stop() noexcept {

@@ -103,6 +103,56 @@ void copy_representative_details(ScenarioReport& agg, const ScenarioReport& rep)
     agg.failures = rep.failures;
     agg.templated = rep.templated;
 }
+
+// Categories are read only from signals the runner actually produced. A
+// generic "failure" is used solely when an unsuccessful run has no finer
+// observed reason; no category is inferred from a missing field.
+std::vector<std::string> attempt_categories(const ScenarioReport& r) {
+    std::vector<std::string> out;
+    if (!std::isfinite(r.score.total))
+        out.emplace_back("invalid_score");
+    if (r.kpi.hard_stop)
+        out.emplace_back("hard_stop");
+    if (r.kpi.compaction_failures > 0)
+        out.emplace_back("compaction_failure");
+    if (r.kpi.tool_denied > 0)
+        out.emplace_back("tool_denied");
+    for (const auto& [reason, count] : r.kpi.failure_taxonomy)
+        if (count > 0)
+            out.push_back(reason);
+    if (out.empty() && !r.kpi.success)
+        out.emplace_back("failure");
+    return out;
+}
+
+// One attempt, in run order. Usage is present only when the endpoint reported
+// it; a zero with no observation stays unknown rather than becoming a sample.
+AttemptRecord make_attempt(const ScenarioReport& r, int ordinal) {
+    AttemptRecord a;
+    a.ordinal = ordinal;
+    a.score = std::isfinite(r.score.total) ? r.score.total : 0.0;
+    a.success = r.kpi.success;
+    a.failures = r.failures;
+    a.failure_categories = attempt_categories(r);
+    a.hard_stop = r.kpi.hard_stop;
+    a.compaction_failures = r.kpi.compaction_failures;
+    a.tool_calls = r.kpi.tool_calls;
+    a.tool_failures = r.kpi.tool_failures;
+    a.tool_denied = r.kpi.tool_denied;
+    a.retries = r.kpi.retries;
+    a.wall_ms = r.kpi.wall_ms;
+    a.ttft_ms = std::isfinite(r.kpi.ttft_ms) ? r.kpi.ttft_ms : -1.0;
+    if (r.kpi.prompt_tokens_observed)
+        a.prompt_tokens = r.kpi.prompt_tokens;
+    if (r.kpi.completion_tokens_observed)
+        a.completion_tokens = r.kpi.completion_tokens;
+    if (r.kpi.resources_observed) {
+        a.baseline_rss_kb = r.kpi.baseline_rss_kb;
+        a.peak_rss_kb = r.kpi.peak_rss_kb;
+        a.cpu_ms = r.kpi.cpu_ms;
+    }
+    return a;
+}
 } // namespace
 
 ScenarioReport aggregate_repeats(const std::vector<ScenarioReport>& runs) {
@@ -114,6 +164,9 @@ ScenarioReport aggregate_repeats(const std::vector<ScenarioReport>& runs) {
     agg.repeat_prompt_tokens.clear();
     agg.repeat_completion_tokens.clear();
     agg.repeat_unmeasured = 0;
+    agg.attempts.clear();
+    for (size_t i = 0; i < runs.size(); ++i)
+        agg.attempts.push_back(make_attempt(runs[i], static_cast<int>(i) + 1));
     for (const auto& r : runs) {
         agg.repeat_scores.push_back(r.score.total);
         if (r.kpi.prompt_tokens <= 0) {
@@ -234,7 +287,18 @@ std::string repeat_suffix(const ScenarioReport& r) {
         return "";
     std::ostringstream ss;
     ss << std::fixed << std::setprecision(1) << " (median " << r.score_median << ", σ "
-       << r.score_stddev << ")";
+       << r.score_stddev;
+    // The median is a summary, not evidence that every attempt passed. Keep the
+    // failed count visible when the stored attempts say otherwise.
+    if (!r.attempts.empty()) {
+        int failed = 0;
+        for (const auto& a : r.attempts)
+            if (!a.success)
+                ++failed;
+        if (failed > 0)
+            ss << ", " << failed << "/" << r.attempts.size() << " failed";
+    }
+    ss << ")";
     return ss.str();
 }
 
@@ -469,6 +533,46 @@ void add_repeat_fields(agent::json& j, const ScenarioReport& r) {
     j["repeat_unmeasured"] = r.repeat_unmeasured;
 }
 
+// An absent measurement is written as JSON null, so a reader can tell it from
+// an observed zero. The field is always present for schema-3 attempt records.
+agent::json json_optional_long(const std::optional<long>& v) {
+    return v ? agent::json(*v) : agent::json(nullptr);
+}
+
+agent::json json_attempt(const AttemptRecord& a) {
+    agent::json j = agent::json::object();
+    j["ordinal"] = a.ordinal;
+    j["score"] = a.score;
+    j["success"] = a.success;
+    j["failures"] = a.failures;
+    j["failure_categories"] = a.failure_categories;
+    j["hard_stop"] = a.hard_stop;
+    j["compaction_failures"] = a.compaction_failures;
+    j["tool_calls"] = a.tool_calls;
+    j["tool_failures"] = a.tool_failures;
+    j["tool_denied"] = a.tool_denied;
+    j["retries"] = a.retries;
+    j["wall_ms"] = a.wall_ms;
+    j["ttft_ms"] = a.ttft_ms;
+    j["prompt_tokens"] = json_optional_long(a.prompt_tokens);
+    j["completion_tokens"] = json_optional_long(a.completion_tokens);
+    j["baseline_rss_kb"] = json_optional_long(a.baseline_rss_kb);
+    j["peak_rss_kb"] = json_optional_long(a.peak_rss_kb);
+    j["cpu_ms"] = json_optional_long(a.cpu_ms);
+    return j;
+}
+
+// Legacy reports have no attempts key; emitting one only when records exist
+// keeps their round trip free of reconstructed evidence.
+void add_attempt_fields(agent::json& j, const ScenarioReport& r) {
+    if (r.attempts.empty())
+        return;
+    agent::json arr = agent::json::array();
+    for (const auto& a : r.attempts)
+        arr.push_back(json_attempt(a));
+    j["attempts"] = std::move(arr);
+}
+
 // One scenario's JSON object.
 agent::json json_turns(const ScenarioReport& r) {
     agent::json turns = agent::json::array();
@@ -495,6 +599,7 @@ agent::json json_scenario(const ScenarioReport& r) {
     j["difficulty"] = r.difficulty;
     j["score"] = r.score.total;
     add_repeat_fields(j, r);
+    add_attempt_fields(j, r);
     j["score_correctness"] = r.score.correctness;
     j["score_efficiency"] = r.score.efficiency;
     j["score_robustness"] = r.score.robustness;
@@ -585,7 +690,7 @@ agent::json harness_json(const HarnessScorecard& sc, const std::vector<ProbeResu
 
 std::string render_json(const std::vector<ScenarioReport>& reports, const RunMeta& meta) {
     agent::json out = json_meta(meta);
-    out["schema_version"] = 2;
+    out["schema_version"] = 3;
     agent::json arr = agent::json::array();
     for (const auto& r : reports)
         arr.push_back(json_scenario(r));
@@ -931,6 +1036,69 @@ void parse_repeat_scores(const agent::json& e, ScenarioReport& rep) {
             rep.repeat_scores.push_back(v.get<double>());
 }
 
+std::optional<long> parse_optional_long(const agent::json& j, const char* key) {
+    if (!j.contains(key) || j[key].is_null())
+        return std::nullopt;
+    if (!j[key].is_number_integer())
+        return std::nullopt;
+    return j[key].get<long>();
+}
+
+std::vector<std::string> parse_string_array(const agent::json& j, const char* key) {
+    std::vector<std::string> out;
+    if (!j.contains(key) || !j[key].is_array())
+        return out;
+    for (const auto& v : j[key])
+        if (v.is_string())
+            out.push_back(v.get<std::string>());
+    return out;
+}
+
+// A record missing its identity or carrying a non-finite score is malformed:
+// it is skipped, never repaired from the legacy aggregates around it.
+std::optional<AttemptRecord> parse_attempt(const agent::json& j) {
+    if (!j.is_object() || !j.contains("ordinal") || !j["ordinal"].is_number_integer())
+        return std::nullopt;
+    const int ordinal = j["ordinal"].get<int>();
+    if (ordinal < 1 || !j.contains("score") || !j["score"].is_number())
+        return std::nullopt;
+    const double score = j["score"].get<double>();
+    if (!std::isfinite(score))
+        return std::nullopt;
+    AttemptRecord a;
+    a.ordinal = ordinal;
+    a.score = score;
+    a.success = j.value("success", false);
+    a.failures = parse_string_array(j, "failures");
+    a.failure_categories = parse_string_array(j, "failure_categories");
+    a.hard_stop = j.value("hard_stop", false);
+    a.compaction_failures = j.value("compaction_failures", 0);
+    a.tool_calls = j.value("tool_calls", 0);
+    a.tool_failures = j.value("tool_failures", 0);
+    a.tool_denied = j.value("tool_denied", 0);
+    a.retries = j.value("retries", 0);
+    a.wall_ms = j.value("wall_ms", 0L);
+    a.ttft_ms = j.value("ttft_ms", -1.0);
+    if (!std::isfinite(a.ttft_ms))
+        a.ttft_ms = -1.0;
+    a.prompt_tokens = parse_optional_long(j, "prompt_tokens");
+    a.completion_tokens = parse_optional_long(j, "completion_tokens");
+    a.baseline_rss_kb = parse_optional_long(j, "baseline_rss_kb");
+    a.peak_rss_kb = parse_optional_long(j, "peak_rss_kb");
+    a.cpu_ms = parse_optional_long(j, "cpu_ms");
+    return a;
+}
+
+void parse_attempts(const agent::json& e, ScenarioReport& rep) {
+    if (!e.contains("attempts") || !e["attempts"].is_array())
+        return;
+    for (const auto& ja : e["attempts"]) {
+        auto a = parse_attempt(ja);
+        if (a)
+            rep.attempts.push_back(std::move(*a));
+    }
+}
+
 // Failures + per-call telemetry must survive the round trip, or a stored report
 // cannot be diagnosed (the scorecard's section 3).
 void parse_failures_and_telemetry(const agent::json& e, ScenarioReport& rep) {
@@ -1015,6 +1183,7 @@ void parse_scenario(const agent::json& e, ScenarioReport& rep) {
     rep.suite = e.value("suite", "");
     parse_scenario_kpi(e, rep);
     parse_scenario_score(e, rep);
+    parse_attempts(e, rep);
     rep.templated = e.value("templated", false);
     parse_scenario_agentic(e, rep);
     parse_failures_and_telemetry(e, rep);

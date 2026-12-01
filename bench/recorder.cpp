@@ -137,11 +137,17 @@ void Recorder::on_stats(const agent::Stats& s) {
     StatsEvent e;
     e.latency_ms = s.latency_ms;
     e.tps = s.tps;
-    e.prompt_tokens = s.prompt_tokens > 0 ? s.prompt_tokens : 0;
-    e.completion_tokens = s.completion_tokens > 0 ? s.completion_tokens : 0;
+    e.prompt_tokens_reported = s.prompt_tokens >= 0;
+    e.completion_tokens_reported = s.completion_tokens >= 0;
+    e.prompt_tokens = e.prompt_tokens_reported ? s.prompt_tokens : 0;
+    e.completion_tokens = e.completion_tokens_reported ? s.completion_tokens : 0;
     stream_.stats.push_back(e);
     stream_.prompt_tokens += e.prompt_tokens;
     stream_.completion_tokens += e.completion_tokens;
+    if (e.prompt_tokens_reported)
+        stream_.prompt_tokens_observed = true;
+    if (e.completion_tokens_reported)
+        stream_.completion_tokens_observed = true;
     if (stream_.ttft_ms < 0 && s.latency_ms >= 0)
         stream_.ttft_ms = s.latency_ms;
 }

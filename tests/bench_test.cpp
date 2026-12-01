@@ -40,6 +40,7 @@
 #include <deque>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <netinet/in.h>
 #include <optional>
 #include <sstream>
@@ -331,7 +332,7 @@ TEST(report_json_carries_suite_summary_and_schema) {
     bench::RunMeta meta;
     meta.mode = "hermetic";
     const agent::json j = agent::json::parse(bench::render_json({first, second}, meta));
-    ASSERT_EQ(j["schema_version"], 2);
+    ASSERT_EQ(j["schema_version"], 3);
     ASSERT_EQ(j["suite_summary"].size(), 1u);
     ASSERT_EQ(j["suite_summary"][0]["scenarios"], 2);
     ASSERT_EQ(j["suite_summary"][0]["passed"], 1);
@@ -2189,6 +2190,250 @@ TEST(repeat_json_roundtrip_preserves_fields) {
     ASSERT_EQ(legacy_back[0].repeat_n, 1);
     ASSERT_NEAR(legacy_back[0].score_median, 91.0, 0.01);
     ASSERT_EQ(meta2.task_policy, std::string());
+}
+
+// ---------------------------------------------------------------------------
+// Attempt evidence (schema 3). Every repeat survives serialization, not just
+// the median representative. These tests read stored JSON so they pin the wire
+// contract before the emitter exists: a passing median must not conceal a
+// failed nonmedian attempt, and a null usage must not become a measured zero.
+// ---------------------------------------------------------------------------
+
+static agent::json stored_attempts(const agent::json& j) {
+    if (!j.contains("scenarios") || !j["scenarios"].is_array() || j["scenarios"].empty())
+        return agent::json::array();
+    const agent::json& s = j["scenarios"][0];
+    if (s.contains("attempts") && s["attempts"].is_array())
+        return s["attempts"];
+    return agent::json::array();
+}
+
+TEST(attempt_evidence_report_schema_is_versioned) {
+    bench::RunMeta meta;
+    meta.mode = "hermetic";
+    meta.model = "fake";
+    const agent::json j = agent::json::parse(bench::render_json({score_report("s1", 80.0)}, meta));
+    ASSERT(j.contains("schema_version"));
+    ASSERT_EQ(j["schema_version"], 3);
+}
+
+TEST(attempt_evidence_preserves_nonmedian_hard_stop) {
+    std::vector<bench::ScenarioReport> runs;
+    for (double s : {90.0, 95.0, 40.0})
+        runs.push_back(score_report("s1", s));
+    runs[2].kpi.success = false;
+    runs[2].kpi.hard_stop = true;
+    runs[2].failures = {"hard stop: iteration budget"};
+    const bench::ScenarioReport agg = bench::aggregate_repeats(runs);
+    bench::RunMeta meta;
+    meta.mode = "hermetic";
+    const agent::json j = agent::json::parse(bench::render_json({agg}, meta));
+    const agent::json attempts = stored_attempts(j);
+    ASSERT_EQ(attempts.size(), 3u);
+    ASSERT_EQ(attempts[0]["ordinal"], 1);
+    ASSERT_EQ(attempts[2]["ordinal"], 3);
+    ASSERT_EQ(attempts[2]["score"], 40.0);
+    ASSERT_FALSE(attempts[2]["success"].get<bool>());
+    ASSERT(attempts[2]["hard_stop"].get<bool>());
+    ASSERT_EQ(attempts[2]["failures"].size(), 1u);
+    bool category_found = false;
+    for (const auto& c : attempts[2]["failure_categories"])
+        if (c.is_string() && c.get<std::string>() == "hard_stop")
+            category_found = true;
+    ASSERT(category_found);
+}
+
+TEST(attempt_evidence_singleton_and_empty_aggregation) {
+    bench::RunMeta meta;
+    meta.mode = "hermetic";
+    const agent::json one = agent::json::parse(
+        bench::render_json({bench::aggregate_repeats({score_report("s1", 80.0)})}, meta));
+    ASSERT_EQ(stored_attempts(one).size(), 1u);
+    ASSERT_EQ(stored_attempts(one)[0]["ordinal"], 1);
+    ASSERT_EQ(stored_attempts(one)[0]["score"], 80.0);
+
+    const agent::json none =
+        agent::json::parse(bench::render_json({bench::aggregate_repeats({})}, meta));
+    ASSERT(stored_attempts(none).empty());
+}
+
+TEST(attempt_evidence_usage_zero_and_unknown_roundtrip) {
+    agent::json scenario = agent::json::object();
+    scenario["name"] = "s1";
+    scenario["score"] = 80.0;
+    scenario["attempts"] = agent::json::array();
+    agent::json zero = agent::json::object();
+    zero["ordinal"] = 1;
+    zero["score"] = 80.0;
+    zero["prompt_tokens"] = 0;           // observed zero: the request reported no prompt usage
+    zero["completion_tokens"] = nullptr; // genuinely unknown
+    scenario["attempts"].push_back(std::move(zero));
+    agent::json input = agent::json::object();
+    input["scenarios"] = agent::json::array({std::move(scenario)});
+
+    bench::RunMeta meta;
+    std::vector<bench::ScenarioReport> back;
+    ASSERT(bench::parse_report_json(input, meta, back));
+    const agent::json roundtrip = agent::json::parse(bench::render_json(back, meta));
+    const agent::json attempts = stored_attempts(roundtrip);
+    ASSERT_EQ(attempts.size(), 1u);
+    ASSERT_EQ(attempts[0]["prompt_tokens"], 0);
+    ASSERT(attempts[0]["completion_tokens"].is_null());
+}
+
+TEST(attempt_evidence_roundtrip_preserves_all_fields) {
+    std::vector<bench::ScenarioReport> runs;
+    for (double s : {90.0, 95.0, 40.0})
+        runs.push_back(score_report("s1", s));
+    runs[1].kpi.compaction_failures = 2;
+    runs[2].kpi.success = false;
+    runs[2].kpi.hard_stop = true;
+    runs[2].kpi.tool_calls = 6;
+    runs[2].kpi.tool_failures = 2;
+    runs[2].kpi.tool_denied = 1;
+    runs[2].kpi.retries = 3;
+    runs[2].kpi.wall_ms = 12345;
+    runs[2].kpi.ttft_ms = 42.5;
+    runs[2].failures = {"hard stop: iteration budget"};
+    bench::RunMeta meta;
+    meta.mode = "hermetic";
+    const agent::json first =
+        agent::json::parse(bench::render_json({bench::aggregate_repeats(runs)}, meta));
+    ASSERT_EQ(stored_attempts(first).size(), 3u);
+    std::vector<bench::ScenarioReport> back;
+    ASSERT(bench::parse_report_json(first, meta, back));
+    const agent::json second = agent::json::parse(bench::render_json(back, meta));
+    ASSERT_EQ(stored_attempts(second), stored_attempts(first));
+}
+
+TEST(attempt_evidence_legacy_and_malformed_records_are_not_reconstructed) {
+    agent::json legacy = agent::json::object();
+    legacy["scenarios"] =
+        agent::json::array({{{"name", "s1"}, {"suite", "tools"}, {"score", 91.0}}});
+    bench::RunMeta meta;
+    std::vector<bench::ScenarioReport> back;
+    ASSERT(bench::parse_report_json(legacy, meta, back));
+    const agent::json legacy_out = agent::json::parse(bench::render_json(back, meta));
+    ASSERT(stored_attempts(legacy_out).empty());
+
+    agent::json malformed = agent::json::object();
+    malformed["scenarios"] = agent::json::array();
+    agent::json scenario = agent::json::object();
+    scenario["name"] = "s1";
+    scenario["score"] = 80.0;
+    scenario["attempts"] = agent::json::array();
+    agent::json valid = agent::json::object();
+    valid["ordinal"] = 1;
+    valid["score"] = 90.0;
+    valid["prompt_tokens"] = 100;
+    agent::json broken = agent::json::object();
+    broken["score"] = 40.0; // no ordinal and no usage: not an observed attempt
+    scenario["attempts"].push_back(std::move(valid));
+    scenario["attempts"].push_back(std::move(broken));
+    malformed["scenarios"].push_back(std::move(scenario));
+    std::vector<bench::ScenarioReport> kept;
+    ASSERT(bench::parse_report_json(malformed, meta, kept));
+    const agent::json kept_out = agent::json::parse(bench::render_json(kept, meta));
+    const agent::json attempts = stored_attempts(kept_out);
+    ASSERT_EQ(attempts.size(), 1u);
+    ASSERT_EQ(attempts[0]["ordinal"], 1);
+    ASSERT_EQ(attempts[0]["prompt_tokens"], 100);
+}
+
+// The recorder sees the endpoint's -1 as "not reported", so an observed zero
+// and an unavailable count stay distinct all the way into the attempt record.
+TEST(attempt_evidence_observed_zero_is_not_missing_usage) {
+    Recorder rec;
+    agent::Stats s;
+    s.latency_ms = 10;
+    s.prompt_tokens = 0;      // the endpoint reported zero prompt usage
+    s.completion_tokens = -1; // the endpoint reported no completion usage
+    rec.on_stats(s);
+    ASSERT(rec.stream().prompt_tokens_observed);
+    ASSERT_FALSE(rec.stream().completion_tokens_observed);
+
+    ResourceMeter meter;
+    meter.start();
+    meter.stop();
+    const Kpi k = bench::compute_kpi(rec.stream(), {}, meter, {}, {}, "", 0, 0);
+    ASSERT(k.prompt_tokens_observed);
+    ASSERT_FALSE(k.completion_tokens_observed);
+    ASSERT(k.resources_observed);
+
+    bench::ScenarioReport r = score_report("s1", 80.0);
+    r.kpi = k;
+    const bench::ScenarioReport agg = bench::aggregate_repeats({r});
+    const agent::json j = agent::json::parse(bench::render_json({agg}, bench::RunMeta{}));
+    const agent::json a = stored_attempts(j)[0];
+    ASSERT_EQ(a["prompt_tokens"], 0);
+    ASSERT(a["completion_tokens"].is_null());
+    ASSERT(a["peak_rss_kb"].is_number());
+}
+
+TEST(attempt_evidence_no_stats_leaves_every_usage_unknown) {
+    bench::ScenarioReport r = score_report("s1", 80.0);
+    const bench::ScenarioReport agg = bench::aggregate_repeats({r});
+    const agent::json j = agent::json::parse(bench::render_json({agg}, bench::RunMeta{}));
+    const agent::json a = stored_attempts(j)[0];
+    ASSERT(a["prompt_tokens"].is_null());
+    ASSERT(a["completion_tokens"].is_null());
+    ASSERT(a["peak_rss_kb"].is_null());
+}
+
+TEST(attempt_evidence_defensive_paths_are_truthful) {
+    bench::RunMeta meta;
+    meta.mode = "hermetic";
+
+    // A non-finite engine score cannot be serialized: it is reported as zero
+    // with an explicit category rather than silently looking like a real zero.
+    bench::ScenarioReport invalid = score_report("s1", 70.0);
+    invalid.score.total = std::numeric_limits<double>::quiet_NaN();
+    const agent::json bad =
+        agent::json::parse(bench::render_json({bench::aggregate_repeats({invalid})}, meta));
+    const agent::json a = stored_attempts(bad)[0];
+    ASSERT_EQ(a["score"], 0.0);
+    bool categorized = false;
+    for (const auto& c : a["failure_categories"])
+        if (c.is_string() && c.get<std::string>() == "invalid_score")
+            categorized = true;
+    ASSERT(categorized);
+
+    // The text summary keeps the failed count visible next to the median.
+    std::vector<bench::ScenarioReport> mixed = {score_report("s1", 90.0), score_report("s1", 50.0)};
+    mixed[1].kpi.success = false;
+    mixed[1].failures = {"oracle not matched"};
+    const std::string text = bench::render_text({bench::aggregate_repeats(mixed)}, meta);
+    ASSERT(text.find("1/2 failed") != std::string::npos);
+
+    // A reader refuses malformed identity/score and does not accept a string
+    // where usage should be numeric; a non-finite TTFT becomes "unavailable".
+    agent::json input = agent::json::object();
+    input["scenarios"] = agent::json::array();
+    agent::json scenario = agent::json::object();
+    scenario["name"] = "s1";
+    scenario["score"] = 80.0;
+    scenario["attempts"] = agent::json::array();
+    agent::json one = agent::json::object();
+    one["ordinal"] = 1;
+    one["score"] = 80.0;
+    one["prompt_tokens"] = "not a number";
+    one["ttft_ms"] = std::numeric_limits<double>::quiet_NaN();
+    agent::json zero_ordinal = one;
+    zero_ordinal["ordinal"] = 0;
+    agent::json nan_score = one;
+    nan_score["ordinal"] = 2;
+    nan_score["score"] = std::numeric_limits<double>::quiet_NaN();
+    scenario["attempts"].push_back(std::move(one));
+    scenario["attempts"].push_back(std::move(zero_ordinal));
+    scenario["attempts"].push_back(std::move(nan_score));
+    input["scenarios"].push_back(std::move(scenario));
+    std::vector<bench::ScenarioReport> kept;
+    ASSERT(bench::parse_report_json(input, meta, kept));
+    const agent::json out = agent::json::parse(bench::render_json(kept, meta));
+    const agent::json attempts = stored_attempts(out);
+    ASSERT_EQ(attempts.size(), 1u);
+    ASSERT(attempts[0]["prompt_tokens"].is_null());
+    ASSERT_EQ(attempts[0]["ttft_ms"], -1.0);
 }
 
 // The failures list and per-call telemetry must survive the JSON round trip

@@ -60,6 +60,15 @@ int count_files_touched(const EventStream& stream) {
     return static_cast<int>(touched.size());
 }
 
+// Resource samples belong together: measured() says whether the meter ran at
+// all, so a finished report can tell a sample from a default zero.
+void apply_resources(const ResourceMeter& meter, Kpi& k) {
+    k.resources_observed = meter.measured();
+    k.baseline_rss_kb = meter.baseline_rss_kb();
+    k.peak_rss_kb = meter.peak_rss_kb();
+    k.cpu_ms = meter.cpu_ms();
+}
+
 void apply_template_result(const TemplateResult& tmpl, Kpi& k) {
     if (tmpl.tests_total > 0) {
         k.artifact_score =
@@ -128,9 +137,9 @@ Kpi compute_kpi(const EventStream& stream, const OracleResult& oracle, const Res
     k.tps_avg = average_tps(stream);
     k.prompt_tokens = stream.prompt_tokens;
     k.completion_tokens = stream.completion_tokens;
-    k.baseline_rss_kb = meter.baseline_rss_kb();
-    k.peak_rss_kb = meter.peak_rss_kb();
-    k.cpu_ms = meter.cpu_ms();
+    k.prompt_tokens_observed = stream.prompt_tokens_observed;
+    k.completion_tokens_observed = stream.completion_tokens_observed;
+    apply_resources(meter, k);
     k.files_touched = count_files_touched(stream);
     apply_template_result(tmpl, k);
     k.prompt_adherence = adherence(prompt_checks, final_text);

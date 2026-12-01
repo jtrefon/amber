@@ -17,9 +17,13 @@ public:
     long peak_rss_kb() const noexcept { return peak_kb_; }
     long cpu_ms() const noexcept { return cpu_ms_; }
     bool started() const noexcept { return started_; }
+    // Stays true after stop(): the meter took a sample, so resource values in
+    // a finished report are measurements rather than default zeros.
+    bool measured() const noexcept { return measured_; }
 
 private:
     bool started_ = false;
+    bool measured_ = false;
     long baseline_kb_ = 0;
     long peak_kb_ = 0;
     long cpu_ms_ = 0;

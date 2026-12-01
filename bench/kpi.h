@@ -49,6 +49,11 @@ struct Kpi {
     double tps_avg = -1;
     long prompt_tokens = 0;
     long completion_tokens = 0;
+    // Whether the endpoint actually reported usage. A zero with no observation
+    // is not a measured zero: the attempt record leaves the value unknown.
+    bool prompt_tokens_observed = false;
+    bool completion_tokens_observed = false;
+    bool resources_observed = false; // the resource meter was started for this run
     long baseline_rss_kb = 0;
     long peak_rss_kb = 0;
     long cpu_ms = 0;
