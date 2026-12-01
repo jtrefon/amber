@@ -125,8 +125,21 @@ std::vector<std::string> attempt_categories(const ScenarioReport& r) {
     return out;
 }
 
-// One attempt, in run order. Usage is present only when the endpoint reported
-// it; a zero with no observation stays unknown rather than becoming a sample.
+const char* coverage_name(UsageCoverage c) noexcept {
+    switch (c) {
+    case UsageCoverage::Complete:
+        return "complete";
+    case UsageCoverage::Partial:
+        return "partial";
+    case UsageCoverage::Unknown:
+        break;
+    }
+    return "unknown";
+}
+
+// One attempt, in run order. A total is present only when every request was
+// measured on that channel; an observed subtotal stays separate and never
+// masquerades as a complete measurement.
 AttemptRecord make_attempt(const ScenarioReport& r, int ordinal) {
     AttemptRecord a;
     a.ordinal = ordinal;
@@ -142,9 +155,15 @@ AttemptRecord make_attempt(const ScenarioReport& r, int ordinal) {
     a.retries = r.kpi.retries;
     a.wall_ms = r.kpi.wall_ms;
     a.ttft_ms = std::isfinite(r.kpi.ttft_ms) ? r.kpi.ttft_ms : -1.0;
+    a.prompt_coverage = coverage_name(r.kpi.prompt_coverage);
+    a.completion_coverage = coverage_name(r.kpi.completion_coverage);
     if (r.kpi.prompt_tokens_observed)
-        a.prompt_tokens = r.kpi.prompt_tokens;
+        a.prompt_tokens_subtotal = r.kpi.prompt_tokens;
     if (r.kpi.completion_tokens_observed)
+        a.completion_tokens_subtotal = r.kpi.completion_tokens;
+    if (r.kpi.prompt_coverage == UsageCoverage::Complete)
+        a.prompt_tokens = r.kpi.prompt_tokens;
+    if (r.kpi.completion_coverage == UsageCoverage::Complete)
         a.completion_tokens = r.kpi.completion_tokens;
     if (r.kpi.resources_observed) {
         a.baseline_rss_kb = r.kpi.baseline_rss_kb;
@@ -167,14 +186,18 @@ ScenarioReport aggregate_repeats(const std::vector<ScenarioReport>& runs) {
     agg.attempts.clear();
     for (size_t i = 0; i < runs.size(); ++i)
         agg.attempts.push_back(make_attempt(runs[i], static_cast<int>(i) + 1));
-    for (const auto& r : runs) {
-        agg.repeat_scores.push_back(r.score.total);
-        if (r.kpi.prompt_tokens <= 0) {
+    // The legacy arrays keep their old meaning: only fully measured attempts
+    // contribute a token sample; a partial or unknown attempt is counted once
+    // as unmeasured instead of lending a subtotal to the distribution.
+    for (const auto& a : agg.attempts) {
+        agg.repeat_scores.push_back(a.score);
+        if (a.prompt_coverage != "complete" || a.completion_coverage != "complete" ||
+            !a.prompt_tokens || !a.completion_tokens) {
             ++agg.repeat_unmeasured;
             continue;
         }
-        agg.repeat_prompt_tokens.push_back(r.kpi.prompt_tokens);
-        agg.repeat_completion_tokens.push_back(r.kpi.completion_tokens);
+        agg.repeat_prompt_tokens.push_back(*a.prompt_tokens);
+        agg.repeat_completion_tokens.push_back(*a.completion_tokens);
     }
     if (runs.size() == 1) {
         // Single runs still carry the metadata: median = the score itself.
@@ -405,6 +428,7 @@ std::string render_text(const std::vector<ScenarioReport>& reports, const RunMet
 // state being recorded.
 agent::json json_meta(const RunMeta& meta) {
     agent::json out = agent::json::object();
+    out["schema_version"] = meta.schema_version > 0 ? meta.schema_version : 3;
     out["run_id"] = meta.run_id;
     out["mode"] = meta.mode;
     out["profile"] = meta.profile;
@@ -556,6 +580,10 @@ agent::json json_attempt(const AttemptRecord& a) {
     j["ttft_ms"] = a.ttft_ms;
     j["prompt_tokens"] = json_optional_long(a.prompt_tokens);
     j["completion_tokens"] = json_optional_long(a.completion_tokens);
+    j["prompt_coverage"] = a.prompt_coverage;
+    j["completion_coverage"] = a.completion_coverage;
+    j["prompt_tokens_subtotal"] = json_optional_long(a.prompt_tokens_subtotal);
+    j["completion_tokens_subtotal"] = json_optional_long(a.completion_tokens_subtotal);
     j["baseline_rss_kb"] = json_optional_long(a.baseline_rss_kb);
     j["peak_rss_kb"] = json_optional_long(a.peak_rss_kb);
     j["cpu_ms"] = json_optional_long(a.cpu_ms);
@@ -690,7 +718,6 @@ agent::json harness_json(const HarnessScorecard& sc, const std::vector<ProbeResu
 
 std::string render_json(const std::vector<ScenarioReport>& reports, const RunMeta& meta) {
     agent::json out = json_meta(meta);
-    out["schema_version"] = 3;
     agent::json arr = agent::json::array();
     for (const auto& r : reports)
         arr.push_back(json_scenario(r));
@@ -1000,6 +1027,9 @@ std::string render_markdown_comparison(
 
 // The run metadata, plus the plugin set that produced it.
 void parse_run_meta(const agent::json& j, RunMeta& meta) {
+    // A re-render keeps its original schema: a legacy file must never be
+    // upgraded into evidence a release gate could mistake for schema 3.
+    meta.schema_version = j.value("schema_version", 1);
     meta.run_id = j.value("run_id", "");
     meta.mode = j.value("mode", "");
     meta.profile = j.value("profile", "");
@@ -1083,6 +1113,11 @@ std::optional<AttemptRecord> parse_attempt(const agent::json& j) {
         a.ttft_ms = -1.0;
     a.prompt_tokens = parse_optional_long(j, "prompt_tokens");
     a.completion_tokens = parse_optional_long(j, "completion_tokens");
+    a.prompt_coverage = j.value("prompt_coverage", a.prompt_tokens ? "complete" : "unknown");
+    a.completion_coverage =
+        j.value("completion_coverage", a.completion_tokens ? "complete" : "unknown");
+    a.prompt_tokens_subtotal = parse_optional_long(j, "prompt_tokens_subtotal");
+    a.completion_tokens_subtotal = parse_optional_long(j, "completion_tokens_subtotal");
     a.baseline_rss_kb = parse_optional_long(j, "baseline_rss_kb");
     a.peak_rss_kb = parse_optional_long(j, "peak_rss_kb");
     a.cpu_ms = parse_optional_long(j, "cpu_ms");

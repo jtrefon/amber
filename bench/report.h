@@ -42,15 +42,22 @@ struct AttemptRecord {
     int tool_denied = 0;
     int retries = 0;
     long wall_ms = 0;
-    double ttft_ms = -1; // -1 = the endpoint reported no first-token time
-    std::optional<long> prompt_tokens;
+    double ttft_ms = -1;               // -1 = the endpoint reported no first-token time
+    std::optional<long> prompt_tokens; // complete total only; null when partial
     std::optional<long> completion_tokens;
+    std::string prompt_coverage = "unknown"; // unknown | partial | complete
+    std::string completion_coverage = "unknown";
+    std::optional<long> prompt_tokens_subtotal; // observed sum when not complete
+    std::optional<long> completion_tokens_subtotal;
     std::optional<long> baseline_rss_kb;
     std::optional<long> peak_rss_kb;
     std::optional<long> cpu_ms;
 };
 
 struct RunMeta {
+    // 0 for a fresh run (emitted as the current schema); set from a parsed
+    // artifact so re-rendering a legacy report never upgrades its evidence.
+    int schema_version = 0;
     std::string run_id;
     std::string mode; // "hermetic" | "live"
     std::string profile;

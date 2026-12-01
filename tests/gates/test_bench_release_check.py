@@ -103,12 +103,16 @@ class Fixture:
         self.root = Path(tempfile.mkdtemp(prefix=f"bench_release_{name}_"))
 
     def write(self, sub, filename, data):
+        # Version-name comparator directories: a real release comparator lives
+        # in releases/<version>, so the gate can enforce earlier-version order.
+        sub = "0.8.7" if sub == "previous" else sub
         directory = self.root / sub
         directory.mkdir(parents=True, exist_ok=True)
         (directory / filename).write_text(json.dumps(data), encoding="utf-8")
         return str(directory)
 
     def write_raw(self, sub, filename, text):
+        sub = "0.8.7" if sub == "previous" else sub
         directory = self.root / sub
         directory.mkdir(parents=True, exist_ok=True)
         (directory / filename).write_text(text, encoding="utf-8")
@@ -188,7 +192,9 @@ class CostBands(unittest.TestCase):
         self.assertIn("wall", "\n".join(report.lines))
 
     def test_ttft_pathology_blocks(self):
-        report = self.run_check(artifact(scenarios=3, ttft_ms=50000), artifact(scenarios=3))
+        report = self.run_check(
+            artifact(scenarios=3, wall_ms=60000, ttft_ms=50000), artifact(scenarios=3)
+        )
         self.assertEqual(report.code, 1)
         self.assertIn("TTFT", "\n".join(report.lines))
 
@@ -406,10 +412,16 @@ class ReleaseGate(unittest.TestCase):
         row["repeat_prompt_tokens"].pop()
         row["repeat_completion_tokens"].pop()
         row["repeat_unmeasured"] = 1
+        row["attempts"][1].update(
+            prompt_tokens=None, completion_tokens=None,
+            prompt_coverage="unknown", completion_coverage="unknown",
+        )
         previous = self.f.write("previous", "old.json", artifact(scenarios=3))
         report = self.run_check(data, previous_dir=previous)
+        text = "\n".join(report.lines)
         self.assertEqual(report.code, 1)
-        self.assertIn("missing token data", "\n".join(report.lines))
+        self.assertIn("incomplete telemetry", text)
+        self.assertIn("not claimed", text)
 
     def test_invalid_usage_accounting_is_rejected(self):
         data = artifact(scenarios=3)

@@ -2114,6 +2114,8 @@ TEST(repeat_reports_the_token_spread) {
         bench::ScenarioReport r = score_report("s1", 90.0);
         r.kpi.prompt_tokens = prompt;
         r.kpi.completion_tokens = 120;
+        r.kpi.prompt_coverage = bench::UsageCoverage::Complete;
+        r.kpi.completion_coverage = bench::UsageCoverage::Complete;
         runs.push_back(std::move(r));
     }
     const bench::ScenarioReport agg = bench::aggregate_repeats(runs);
@@ -2457,8 +2459,8 @@ TEST(attempt_evidence_partial_usage_is_not_a_complete_total) {
     bench::ScenarioReport r = score_report("s1", 80.0);
     r.kpi = k;
     const bench::ScenarioReport agg = bench::aggregate_repeats({r});
-    const agent::json attempts = stored_attempts(
-        agent::json::parse(bench::render_json({agg}, bench::RunMeta{})));
+    const agent::json attempts =
+        stored_attempts(agent::json::parse(bench::render_json({agg}, bench::RunMeta{})));
     ASSERT_EQ(attempts.size(), 1u);
     if (attempts.empty())
         return;
@@ -2485,8 +2487,8 @@ TEST(attempt_evidence_retry_makes_usage_partial) {
     const Kpi k = bench::compute_kpi(rec.stream(), {}, meter, {}, {}, "", 0, 0);
     bench::ScenarioReport r = score_report("s1", 80.0);
     r.kpi = k;
-    const agent::json attempts = stored_attempts(agent::json::parse(
-        bench::render_json({bench::aggregate_repeats({r})}, bench::RunMeta{})));
+    const agent::json attempts = stored_attempts(
+        agent::json::parse(bench::render_json({bench::aggregate_repeats({r})}, bench::RunMeta{})));
     ASSERT_EQ(attempts.size(), 1u);
     if (attempts.empty())
         return;

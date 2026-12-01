@@ -15,6 +15,11 @@
 
 namespace bench {
 
+// A channel total is complete only when every observed request reported it and
+// no request is known to be missing. A partial total is an observed subtotal,
+// never a full measurement: the attempt record keeps it separately.
+enum class UsageCoverage : int { Unknown = 0, Partial = 1, Complete = 2 };
+
 struct Kpi {
     bool success = false;
     double bullseye = 0.0;
@@ -53,6 +58,8 @@ struct Kpi {
     // is not a measured zero: the attempt record leaves the value unknown.
     bool prompt_tokens_observed = false;
     bool completion_tokens_observed = false;
+    UsageCoverage prompt_coverage = UsageCoverage::Unknown;
+    UsageCoverage completion_coverage = UsageCoverage::Unknown;
     bool resources_observed = false; // the resource meter was started for this run
     long baseline_rss_kb = 0;
     long peak_rss_kb = 0;
