@@ -16,10 +16,42 @@ from harness import load
 gate = load("bench_release_check")
 
 
+def attempt(ordinal, score=90.0, success=True, failures=None, categories=None,
+            hard_stop=False, compaction=0, tool_calls=1, tool_failures=0, tool_denied=0,
+            retries=0, prompt=100, completion=10, wall_ms=1000, ttft_ms=100,
+            peak_rss_kb=10000, cpu_ms=10, prompt_coverage="complete",
+            completion_coverage="complete"):
+    """One schema-3 attempt record, consistent with the legacy aggregate arrays."""
+    return {
+        "ordinal": ordinal,
+        "score": score,
+        "success": success,
+        "failures": list(failures or []),
+        "failure_categories": list(categories or []),
+        "hard_stop": hard_stop,
+        "compaction_failures": compaction,
+        "tool_calls": tool_calls,
+        "tool_failures": tool_failures,
+        "tool_denied": tool_denied,
+        "retries": retries,
+        "wall_ms": wall_ms,
+        "ttft_ms": ttft_ms,
+        "prompt_tokens": prompt,
+        "completion_tokens": completion,
+        "prompt_tokens_subtotal": prompt,
+        "completion_tokens_subtotal": completion,
+        "prompt_coverage": prompt_coverage,
+        "completion_coverage": completion_coverage,
+        "baseline_rss_kb": peak_rss_kb,
+        "peak_rss_kb": peak_rss_kb,
+        "cpu_ms": cpu_ms,
+    }
+
+
 def artifact(engine="0.8.8", model="qwen38-27b-mtp", profile="qwen38-27b-mtp",
              score=800.0, scenarios=49, failed=(), mode="live", token_scale=1.0,
              calls=1, wall_ms=1000, ttft_ms=100, compaction=0, failure="scenario failed",
-             row_score=90.0):
+             row_score=90.0, legacy=False, attempts=None):
     rows = []
     for i in range(scenarios):
         prompt = int(100 * token_scale)
@@ -38,8 +70,22 @@ def artifact(engine="0.8.8", model="qwen38-27b-mtp", profile="qwen38-27b-mtp",
         if i in failed:
             row["success"] = False
             row["failures"] = [failure]
+        if not legacy:
+            row["score_median"] = row_score
+            row["score_stddev"] = 0.0
+            if attempts is None:
+                row["attempts"] = [
+                    attempt(a + 1, score=row_score,
+                            success=(i not in failed),
+                            failures=[failure] if i in failed else [],
+                            prompt=prompt, completion=completion,
+                            tool_calls=calls, wall_ms=wall_ms, ttft_ms=ttft_ms)
+                    for a in range(3)
+                ]
+            else:
+                row["attempts"] = [dict(a) for a in attempts]
         rows.append(row)
-    return {
+    out = {
         "engine_version": engine,
         "mode": mode,
         "model": model,
@@ -47,6 +93,9 @@ def artifact(engine="0.8.8", model="qwen38-27b-mtp", profile="qwen38-27b-mtp",
         "model_score": score,
         "scenarios": rows,
     }
+    if not legacy:
+        out["schema_version"] = 3
+    return out
 
 
 class Fixture:
@@ -413,6 +462,147 @@ class ReleaseGate(unittest.TestCase):
             json.dumps({"name": "repo-long", "prompt": "p", "suite": "repo-long"})
         )
         self.assertEqual(gate.corpus_count(str(self.f.root / "corpus")), 2)
+
+
+class AttemptEvidence(unittest.TestCase):
+    """Strict schema-3 evidence: a median pass cannot launder a bad attempt."""
+
+    def setUp(self):
+        self.f = Fixture(self.id().rsplit(".", 1)[-1])
+
+    def tearDown(self):
+        self.f.cleanup()
+
+    def run_check(self, current, previous=None, **kwargs):
+        current_dir = self.f.write("current", "run.json", current)
+        kwargs.setdefault("min_scenarios", 2)
+        kwargs.setdefault("comparable_floor", 2)
+        if previous is not None:
+            kwargs["previous_dir"] = self.f.write("previous", "old.json", previous)
+        return gate.check(current_dir, "0.8.8", **kwargs)
+
+    def test_legacy_artifact_is_not_release_evidence(self):
+        data = artifact(legacy=True, scenarios=3)
+        report = self.run_check(data, artifact(legacy=True, scenarios=3))
+        text = "\n".join(report.lines)
+        self.assertEqual(report.code, 1)
+        self.assertIn("legacy", text.lower())
+        self.assertIn("not", text.lower())
+
+    def test_missing_attempt_is_rejected(self):
+        data = artifact(scenarios=3)
+        data["scenarios"][0]["attempts"].pop()
+        report = self.run_check(data, artifact(scenarios=3))
+        self.assertEqual(report.code, 1)
+        self.assertIn("attempt", "\n".join(report.lines).lower())
+
+    def test_duplicate_and_out_of_order_ordinals_are_rejected(self):
+        for mutate in (lambda attempts: attempts[1].__setitem__("ordinal", 1),
+                       lambda attempts: attempts[0].__setitem__("ordinal", 2)):
+            with self.subTest():
+                data = artifact(scenarios=3)
+                mutate(data["scenarios"][0]["attempts"])
+                report = self.run_check(data, artifact(scenarios=3))
+                self.assertEqual(report.code, 1)
+                self.assertIn("ordinal", "\n".join(report.lines).lower())
+
+    def test_nonfinite_and_out_of_range_attempt_scores_are_rejected(self):
+        for value in (float("nan"), float("inf"), -1, 101, True, "90"):
+            with self.subTest(value=value):
+                data = artifact(scenarios=3)
+                data["scenarios"][0]["attempts"][1]["score"] = value
+                self.assertEqual(self.run_check(data, artifact(scenarios=3)).code, 1)
+
+    def test_negative_counter_and_bad_timing_are_rejected(self):
+        for key, value in (("tool_calls", -1), ("compaction_failures", -1),
+                           ("wall_ms", -5), ("ttft_ms", -2)):
+            with self.subTest(key=key):
+                data = artifact(scenarios=3)
+                data["scenarios"][0]["attempts"][1][key] = value
+                self.assertEqual(self.run_check(data, artifact(scenarios=3)).code, 1)
+
+    def test_hidden_infrastructure_failure_in_nonmedian_attempt_blocks(self):
+        for key, value in (("hard_stop", True), ("compaction_failures", 1),
+                           ("failure_categories", ["invalid_score"])):
+            with self.subTest(key=key):
+                data = artifact(scenarios=3)
+                data["scenarios"][0]["attempts"][2][key] = value
+                report = self.run_check(data, artifact(scenarios=3))
+                text = "\n".join(report.lines)
+                self.assertEqual(report.code, 1, text)
+                self.assertTrue(any(word in text.lower() for word in
+                                    ("hard stop", "compaction", "invalid")))
+
+    def test_tool_recovery_is_model_quality_not_infrastructure(self):
+        data = artifact(scenarios=3)
+        data["scenarios"][0]["attempts"][2].update({
+            "success": False,
+            "failures": ["oracle not matched: 1/2 steps"],
+            "failure_categories": ["error", "tool_denied"],
+        })
+        report = self.run_check(data, artifact(scenarios=3))
+        self.assertEqual(report.code, 0, "\n".join(report.lines))
+
+    def test_mismatched_median_and_repeat_scores_are_rejected(self):
+        for mutate in (lambda row: row.update(score_median=80.0),
+                       lambda row: row["repeat_scores"].__setitem__(1, 80.0)):
+            with self.subTest():
+                data = artifact(scenarios=3)
+                mutate(data["scenarios"][0])
+                report = self.run_check(data, artifact(scenarios=3))
+                self.assertEqual(report.code, 1)
+                self.assertTrue(any(word in "\n".join(report.lines).lower() for word in
+                                    ("median", "repeat_scores", "attempt")))
+
+    def test_incomplete_usage_blocks_a_cost_claim(self):
+        current = artifact(scenarios=3)
+        attempt_row = current["scenarios"][0]["attempts"][1]
+        attempt_row.update(prompt_tokens=None, completion_tokens=None,
+                           prompt_coverage="partial", completion_coverage="unknown",
+                           completion_tokens_subtotal=7)
+        current["scenarios"][0]["repeat_prompt_tokens"].pop(1)
+        current["scenarios"][0]["repeat_completion_tokens"].pop(1)
+        current["scenarios"][0]["repeat_unmeasured"] = 1
+        report = self.run_check(current, artifact(scenarios=3))
+        text = "\n".join(report.lines)
+        self.assertEqual(report.code, 1)
+        self.assertIn("incomplete", text.lower())
+
+    def test_all_attempt_spend_and_missingness_is_reported(self):
+        report = self.run_check(artifact(scenarios=3), artifact(scenarios=3))
+        text = "\n".join(report.lines)
+        self.assertEqual(report.code, 0, text)
+        self.assertIn("all-attempt", text)
+        self.assertIn("incomplete", text)
+
+    def test_same_future_and_malformed_comparators_are_rejected(self):
+        for name, version in (("same", "0.8.8"), ("future", "0.9.0"),
+                              ("malformed", "not-a-version")):
+            with self.subTest(name=name):
+                directory = self.f.write(f"releases/{version}", "old.json", artifact(scenarios=3))
+                report = gate.check(
+                    str(self.f.root / "releases/0.8.8"), "0.8.8",
+                    previous_dir=directory, min_scenarios=2, comparable_floor=2,
+                )
+                text = "\n".join(report.lines)
+                self.assertEqual(report.code, 1)
+                self.assertIn("comparator", text.lower())
+
+    def test_ambiguous_comparator_is_rejected(self):
+        previous = artifact(scenarios=3)
+        previous["scenarios"].append(dict(previous["scenarios"][0]))
+        directory = self.f.write("previous", "old.json", previous)
+        report = self.run_check(artifact(scenarios=3), previous)
+        text = "\n".join(report.lines)
+        self.assertEqual(report.code, 1)
+        self.assertIn("ambiguous", text.lower())
+
+    def test_legacy_comparator_cannot_qualify_a_full_release(self):
+        report = self.run_check(artifact(scenarios=3), artifact(legacy=True, scenarios=3))
+        text = "\n".join(report.lines)
+        self.assertEqual(report.code, 1)
+        self.assertIn("legacy", text.lower())
+        self.assertIn("non-claim", text.lower())
 
 
 if __name__ == "__main__":
