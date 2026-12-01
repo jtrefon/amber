@@ -57,7 +57,6 @@ struct ResourceLimits {
 };
 
 bool operator==(const ResourceLimits& lhs, const ResourceLimits& rhs) noexcept;
-bool operator!=(const ResourceLimits& lhs, const ResourceLimits& rhs) noexcept;
 
 // A stable, case-insensitive-safe identity: lowercase letters, digits and '-',
 // starting and ending alphanumeric, at most 64 bytes. Paths, dots, uppercase and
@@ -76,7 +75,6 @@ struct ResearchCharter {
 };
 
 bool operator==(const ResearchCharter& lhs, const ResearchCharter& rhs);
-bool operator!=(const ResearchCharter& lhs, const ResearchCharter& rhs);
 
 DomainResult validate_charter(const ResearchCharter& charter);
 // Deterministic linkage digest over the canonical charter payload, including
@@ -97,9 +95,7 @@ struct ResearchPlan {
 };
 
 bool operator==(const ResearchLeg& lhs, const ResearchLeg& rhs);
-bool operator!=(const ResearchLeg& lhs, const ResearchLeg& rhs);
 bool operator==(const ResearchPlan& lhs, const ResearchPlan& rhs);
-bool operator!=(const ResearchPlan& lhs, const ResearchPlan& rhs);
 
 // Structural validation plus the charter's leg ceiling. A base revision that
 // no longer matches the charter is Stale; duplicate, unknown, self and cyclic
@@ -113,7 +109,6 @@ struct CharterApproval {
 };
 
 bool operator==(const CharterApproval& lhs, const CharterApproval& rhs);
-bool operator!=(const CharterApproval& lhs, const CharterApproval& rhs);
 
 struct ResearchProposal {
     std::uint32_t revision = 0;
@@ -123,7 +118,6 @@ struct ResearchProposal {
 };
 
 bool operator==(const ResearchProposal& lhs, const ResearchProposal& rhs);
-bool operator!=(const ResearchProposal& lhs, const ResearchProposal& rhs);
 
 struct ResearchDecision {
     std::uint32_t proposal_revision = 0;
@@ -140,7 +134,6 @@ struct RecordedDecision {
 };
 
 bool operator==(const RecordedDecision& lhs, const RecordedDecision& rhs);
-bool operator!=(const RecordedDecision& lhs, const RecordedDecision& rhs);
 
 enum class ResearchState {
     Draft,
@@ -195,7 +188,6 @@ public:
     DomainResult cancel(std::string reason);
 
     bool operator==(const ResearchSession& other) const;
-    bool operator!=(const ResearchSession& other) const { return !(*this == other); }
 
 private:
     enum class ResumeKind {

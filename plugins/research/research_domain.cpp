@@ -242,26 +242,14 @@ bool operator==(const ResourceLimits& lhs, const ResourceLimits& rhs) noexcept {
            lhs.storage_bytes == rhs.storage_bytes;
 }
 
-bool operator!=(const ResourceLimits& lhs, const ResourceLimits& rhs) noexcept {
-    return !(lhs == rhs);
-}
-
 bool operator==(const ResearchCharter& lhs, const ResearchCharter& rhs) {
     return lhs.id == rhs.id && lhs.revision == rhs.revision && lhs.question == rhs.question &&
            lhs.objective == rhs.objective && lhs.methodology == rhs.methodology &&
            lhs.deliverables == rhs.deliverables && lhs.limits == rhs.limits;
 }
 
-bool operator!=(const ResearchCharter& lhs, const ResearchCharter& rhs) {
-    return !(lhs == rhs);
-}
-
 bool operator==(const ResearchLeg& lhs, const ResearchLeg& rhs) {
     return lhs.id == rhs.id && lhs.depends_on == rhs.depends_on && lhs.strategy == rhs.strategy;
-}
-
-bool operator!=(const ResearchLeg& lhs, const ResearchLeg& rhs) {
-    return !(lhs == rhs);
 }
 
 bool operator==(const ResearchPlan& lhs, const ResearchPlan& rhs) {
@@ -269,16 +257,8 @@ bool operator==(const ResearchPlan& lhs, const ResearchPlan& rhs) {
            lhs.legs == rhs.legs;
 }
 
-bool operator!=(const ResearchPlan& lhs, const ResearchPlan& rhs) {
-    return !(lhs == rhs);
-}
-
 bool operator==(const CharterApproval& lhs, const CharterApproval& rhs) {
     return lhs.revision == rhs.revision && lhs.digest == rhs.digest;
-}
-
-bool operator!=(const CharterApproval& lhs, const CharterApproval& rhs) {
-    return !(lhs == rhs);
 }
 
 bool operator==(const ResearchProposal& lhs, const ResearchProposal& rhs) {
@@ -286,19 +266,11 @@ bool operator==(const ResearchProposal& lhs, const ResearchProposal& rhs) {
            lhs.summary == rhs.summary && lhs.charter == rhs.charter;
 }
 
-bool operator!=(const ResearchProposal& lhs, const ResearchProposal& rhs) {
-    return !(lhs == rhs);
-}
-
 bool operator==(const RecordedDecision& lhs, const RecordedDecision& rhs) {
     return lhs.proposal_revision == rhs.proposal_revision && lhs.accepted == rhs.accepted &&
            lhs.base_charter_revision == rhs.base_charter_revision &&
            lhs.resulting_charter_revision == rhs.resulting_charter_revision &&
            lhs.rationale == rhs.rationale;
-}
-
-bool operator!=(const RecordedDecision& lhs, const RecordedDecision& rhs) {
-    return !(lhs == rhs);
 }
 
 bool is_terminal(ResearchState state) noexcept {
