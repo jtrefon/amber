@@ -7,15 +7,17 @@ Run this in order. Every command must succeed before the next step.
 - [ ] `version.txt` is stamped with the release version (`X.Y.Z`).
 - [ ] `debian/changelog` and both `rpm/*.spec` versions are either updated or
       left to the CI stamp; verify the CI stamp still matches `version.txt`.
-- [ ] `homebrew/amber.rb` has the release version. Its sha256 is measured only
-      after the immutable macOS tarball exists (see §4). A candidate may
-      deliberately fail readiness until the version is stamped; the tracked
-      formula and checksum are left alone until a release decision is approved.
+- [ ] `homebrew/amber.rb` has the release version. Its sha256 comes from the
+      immutable artifact described in §4 and is populated only in a proposed
+      formula copy that has been reviewed before promotion. The tracked formula
+      and checksum stay untouched until a release decision is approved.
 - [ ] `python3 tools/release_check.py --tag vX.Y.Z --check-formula` passes. This
-      is the **pre-tag** gate: it requires `version.txt`, the tag and the
-      formula's version metadata to agree, and rejects a missing or malformed
-      formula. It deliberately verifies no digest, because the artifact the
-      digest describes does not exist until the tag has been built.
+      is the **pre-tag version-only** gate: it requires `version.txt`, the tag
+      and the formula's version metadata to agree, and rejects a missing or
+      malformed formula. It verifies no digest, because the artifact that digest
+      describes does not exist until the tag has been built. A stale candidate
+      is expected to fail this gate until the release decision is made; report
+      that failure rather than changing the tracked formula to make it pass.
 - [ ] `SECURITY.md`, `docs/UPGRADING.md` and `docs/release-checklist.md` are in
       the tree.
 
@@ -52,19 +54,33 @@ Run this in order. Every command must succeed before the next step.
       install from the repository, and publishes the apt/dnf indexes.
 - [ ] Confirm the release is not a pre-release unless the tag has a suffix.
 
-## 4. Homebrew
+## 4. Homebrew (promotion order)
+
+Do these in order. Each step consumes the output of the one before it; checking
+the old formula first and then filling in its digest would be circular.
 
 - [ ] Download `amber-X.Y.Z-darwin-arm64.tar.gz` and its `.sha256` sidecar from
-      the published, immutable release -- not a locally rebuilt tarball.
-- [ ] Run `python3 tools/release_check.py --root <tree> --tag vX.Y.Z
-      --check-artifact <downloaded tarball>`. This is the **post-build** gate:
-      the formula's pinned asset name and SHA-256 must match that exact file. A
-      missing artifact, a tarball for another platform, a placeholder digest or
-      a checksum mismatch all fail closed.
-- [ ] Only after that gate passes, copy the measured digest into
-      `homebrew/amber.rb` and mirror the change to the
-      `jtrefon/homebrew-amber` tap. The pre-tag gate never asks for a digest:
-      inventing one to satisfy it is the circularity this split removes.
+      the published, immutable GitHub release for tag `vX.Y.Z` -- not a locally
+      rebuilt tarball. Confirm the download URL, tag and asset name agree with
+      the release and with the asset the formula's `url` interpolates; a
+      different origin or platform fails promotion.
+- [ ] Independently verify the artifact's signed provenance (cosign signature
+      and build-provenance attestation, or the release key's recorded identity)
+      before trusting the bytes or the digest. Record the command and result in
+      the release issue. A digest match from an unverified origin is not
+      provenance, and this checklist creates no signature evidence.
+- [ ] Measure the artifact's SHA-256 and populate a **scratch/proposed formula
+      copy** with that digest and the release version. Leave the tracked
+      `homebrew/amber.rb` untouched at this point.
+- [ ] Run `python3 tools/release_check.py --root <proposed-formula-tree> --tag
+      vX.Y.Z --check-artifact <downloaded tarball>` against the proposed formula.
+      This is the **post-build** gate: the proposed asset name and SHA-256 must
+      match that exact file. A missing artifact, a tarball for another platform,
+      a placeholder digest or a checksum mismatch all fail closed.
+- [ ] Only after the provenance check and the artifact gate pass, submit the
+      proposed version/digest for review and promote it to the tracked
+      `homebrew/amber.rb` and the `jtrefon/homebrew-amber` tap. Promotion is a
+      reviewed decision, not an automatic side effect of a green gate.
 - [ ] `brew install jtrefon/homebrew-amber/amber-agent` in a clean shell, then
       `amber-cli --version` and a bootstrap run from an empty directory.
 - [ ] Verify `share/doc/amber-agent` contains `LICENSE`, `NOTICE` and
@@ -90,26 +106,35 @@ is not a substitute for the digest the formula pins. Tap promotion needs both.
 `tools/release_check.py` performs only the digest gate and must not be reported
 as signature verification.
 
-### Local macOS package rehearsal (no publication)
+### Candidate rehearsal is package evidence, not release readiness
 
-A rehearsal is local evidence, never a release: it installs nothing, pushes no
-tap and creates no tag.
+A rehearsal runs against an exact candidate commit and answers one question:
+does this tree build, stage and package cleanly? It never installs over the
+host, pushes a tap, creates a tag or signs anything with production credentials.
+`tools/release_rehearsal.py --root <checkout> --out <scratch> --commit <sha>`
+performs the whole sequence and writes `rehearsal-manifest.json` labelled
+`REHEARSAL / NON-RELEASE`. `.github/workflows/rc-rehearsal.yml` offers the same
+sequence as a manual-only, read-only CI job that uploads artifacts as CI
+artefacts. It is not dispatched before controller review.
 
-- [ ] Use a scratch checkout of the exact candidate commit; record the SHA,
-      `uname -m`, compiler and SDK versions.
-- [ ] Configure with Homebrew ncurses on `PKG_CONFIG_PATH`, build and test.
-- [ ] `make install DESTDIR=<scratch>/stage`; pack twice with the same
-      `tar --uid 0 --gid 0 ... | gzip -n -9` recipe `release.yml` uses, `cmp` the
-      two archives, and record `shasum -a 256`.
-- [ ] Verify the binary architecture (`file`/`lipo`), the embedded version from
-      `--version`, the licenses under `share/doc/amber-agent`, and that
-      `tar -tzf` contains no absolute or `..` member paths.
-- [ ] Extract into a fresh directory with isolated `XDG_*` roots and run
-      `amber-cli --version` from there. Leave any existing user installation
-      untouched.
+- [ ] Pin an exact commit SHA; the rehearsal fails closed when HEAD resolves to
+      another ref or when a publish/sign/tag flag is supplied.
+- [ ] The version comes from the candidate's `version.txt`, never from a tag or
+      a hardcoded constant, so the same tool works for any candidate.
+- [ ] Reuse `make install DESTDIR=<scratch>` and the release tarball recipe;
+      pack twice and `cmp`, then record the SHA-256 and size in the manifest.
+- [ ] Check the host architecture, the embedded `--version`, all three license
+      notices, archive member paths and an isolated extraction run with fresh
+      `XDG_*` roots. Leave any existing user installation untouched.
 - [ ] Record the reproducibility limit: bsdtar has no GNU `--mtime`, so mtimes
       come from the stage. Two builds from different checkouts are not promised
       byte-identical on macOS; only the double pack of one stage is compared.
+
+A green rehearsal does **not** make the candidate releasable. The manifest
+keeps `release_readiness.status` at `not_assessed` and lists blockers such as a
+stale Homebrew formula version and missing live benchmark evidence. Those must
+be resolved and signed off separately (§1-§3 and §4 above); the package gate
+never silently promotes itself into a release decision.
 
 ## 5. Website and announcement
 
