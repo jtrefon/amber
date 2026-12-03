@@ -136,6 +136,13 @@ struct Scenario {
     int compression_min_turns = -1;
     int compression_cooldown_turns = -1;
     int compression_target_pct = -1;
+    // Provenance filled by select_corpus. Empty for a scenario loaded directly
+    // (a probe or a unit test), which is why a report must not treat empty as
+    // measured evidence.
+    std::string source_path;
+    std::string variant_id;
+    std::string source_sha256;
+    std::string inputs_sha256;
 };
 
 // Parse and validate a scenario file. Returns nullopt with a message on error.
@@ -159,6 +166,66 @@ bool platform_supported(const Scenario& s);
 // declared variants returns the scenario unchanged.
 std::vector<Scenario> expand_variants(const Scenario& s, bool matrix, const std::string& variant,
                                       std::string& err);
+
+// --- Exact corpus identity -------------------------------------------------
+// One authoritative selection: depth-2 discovery, suite/name filters, variant
+// expansion, model-axis journey exclusion, platform/profile applicability and
+// policy validation. The runner and the no-inference manifest command share it;
+// no second heuristic may substitute for it.
+
+struct CorpusOptions {
+    std::string suite;
+    std::string name;
+    bool matrix = false;
+    std::string variant;
+    bool live = false;
+    std::string profile;
+    bool model_axis = true; // drop e2e/repo-long unless a suite was named
+    agent::json policy_override;
+    std::string policy_name;
+    bool policy_matrix = false;
+};
+
+struct CorpusEntry {
+    std::string id;            // suite/name (variants are part of `name`)
+    std::string source;        // canonical relative path under the scenarios root
+    std::string variant;       // canonical cell label, "" for the base scenario
+    std::string source_sha256; // bytes of the scenario file
+    std::string inputs_sha256; // effective inputs + referenced files
+    Scenario scenario;         // exactly what the runner will execute
+};
+
+struct CorpusExclusion {
+    std::string id;
+    std::string reason;
+};
+
+struct CorpusSelection {
+    CorpusOptions options;
+    std::vector<CorpusEntry> entries; // deterministic order
+    std::vector<CorpusExclusion> excluded;
+    std::vector<std::string> errors; // discovery/expansion/identity failures
+    std::string corpus_sha256;       // digest over the ordered entries
+
+    bool ok() const noexcept { return errors.empty(); }
+};
+
+// The journey suites have their own drivers and are not part of the live model
+// corpus unless a suite filter names one explicitly.
+bool journey_suite(const std::string& suite) noexcept;
+
+CorpusSelection select_corpus(const std::string& scenarios_root, const CorpusOptions& opts);
+
+// Canonical manifest JSON: versioned, deterministic order, one entry per
+// selected scenario with its identity and input digests.
+agent::json corpus_manifest(const CorpusSelection& selection, const std::string& engine_version,
+                            const std::string& binary_sha256);
+
+// Deterministic JSON bytes (object keys sorted by nlohmann's default map).
+std::string canonical_json(const agent::json& j);
+
+// Lowercase hex SHA-256 of a file's bytes; empty when the file is unreadable.
+std::string sha256_file(const std::string& path);
 
 // Whether all textual checks hold for the given text (must/must-not contain).
 bool checks_pass(const Checks& c, const std::string& text) noexcept;

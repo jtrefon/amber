@@ -36,6 +36,7 @@ void print_command_help() {
     std::cerr
         << "Commands:\n"
         << "  list                        list available scenarios\n"
+        << "  manifest                    selection + input digests (no inference)\n"
         << "  run                         run scenarios (hermetic fake LLM by default)\n"
         << "  validate-template <scenario> prove a coding template's hidden tests pass\n"
         << "  record [options]            record one live scenario's exchanges into --trace-out\n"
@@ -470,8 +471,45 @@ std::vector<bench::Scenario> discover_expanded(const CliOptions& args,
     return out;
 }
 
+bench::CorpusOptions corpus_options(const CliOptions& args, const bench::RunOptions& opts,
+                                    bool model_axis) {
+    bench::CorpusOptions co;
+    co.suite = args.suite;
+    co.name = args.name;
+    co.matrix = opts.matrix;
+    co.variant = opts.variant;
+    co.live = opts.live;
+    co.profile = args.profile;
+    co.model_axis = model_axis;
+    co.policy_override = opts.policy_override;
+    co.policy_name = opts.policy_name;
+    co.policy_matrix = opts.policy_matrix;
+    return co;
+}
+
+std::optional<bench::CorpusSelection>
+select_release_corpus(const CliOptions& args, const bench::RunOptions& opts, bool model_axis) {
+    auto selection = bench::select_corpus((bench_root() / "scenarios").string(),
+                                          corpus_options(args, opts, model_axis));
+    if (!selection.ok()) {
+        for (const auto& error : selection.errors)
+            std::cerr << "error: " << error << "\n";
+        return std::nullopt;
+    }
+    return selection;
+}
+
+std::vector<bench::Scenario> scenarios_of(const bench::CorpusSelection& selection) {
+    std::vector<bench::Scenario> out;
+    out.reserve(selection.entries.size());
+    for (const auto& entry : selection.entries)
+        out.push_back(entry.scenario);
+    return out;
+}
+
 bench::RunMeta build_run_meta(const CliOptions& args, const bench::RunOptions& opts) {
     bench::RunMeta meta;
+    meta.build = bench::observe_build(bench_root().parent_path().string());
     meta.run_id = run_id();
     meta.mode = args.live ? "live" : "hermetic";
     meta.profile = args.profile;
@@ -529,33 +567,15 @@ int run_harness_axis(const std::string& out_file) {
     return sc.passed == sc.total ? 0 : 1;
 }
 
-// The release model corpus is the model scenarios. The e2e and repo-long
-// suites are journey layers with their own drivers and gates; running them
-// against a live model in the model axis produced workspace failures that are
-// not model quality. An explicit --suite still selects them.
-bool journey_suite(const std::string& suite) {
-    return suite == "e2e" || suite == "repo-long";
-}
-
-void drop_journey_suites(std::vector<bench::Scenario>& scenarios, const std::string& suite_filter) {
-    if (!suite_filter.empty())
-        return;
-    scenarios.erase(std::remove_if(scenarios.begin(), scenarios.end(),
-                                   [](const bench::Scenario& s) { return journey_suite(s.suite); }),
-                    scenarios.end());
-}
-
-// The model axis: run the scenarios and print the text report, with the JSON
-// sidecar when asked for.
+// The model axis: run the selected scenarios and print the text report, with
+// the JSON sidecar when asked for. Selection is the shared corpus path, so the
+// report names exactly the manifest's entries.
 int run_model_axis(const CliOptions& args) {
     const bench::RunOptions opts = build_run_options(args);
-    std::string err;
-    auto scenarios = discover_expanded(args, opts, err);
-    if (!err.empty()) {
-        std::cerr << "error: " << err << "\n";
+    auto selection = select_release_corpus(args, opts, true);
+    if (!selection)
         return 1;
-    }
-    drop_journey_suites(scenarios, args.suite);
+    auto scenarios = scenarios_of(*selection);
     if (scenarios.empty()) {
         std::cerr << "error: no scenarios match\n";
         return 1;
@@ -566,6 +586,7 @@ int run_model_axis(const CliOptions& args) {
         return 1;
     }
     bench::RunMeta meta = build_run_meta(args, opts);
+    meta.corpus = bench::corpus_manifest(*selection, agent::kVersion, meta.build.binary_sha256);
     const std::vector<bench::ScenarioReport> reports = bench::run_scenarios(scenarios, opts, meta);
     std::cout << bench::render_text(reports, meta);
     if (!args.out_file.empty()) {
@@ -579,14 +600,12 @@ int run_model_axis(const CliOptions& args) {
 // scenarios still reports the harness rather than failing.
 int run_both_axes(const CliOptions& args) {
     const bench::RunOptions opts = build_run_options(args);
-    std::string err;
-    auto scenarios = discover_expanded(args, opts, err);
-    if (!err.empty()) {
-        std::cerr << "error: " << err << "\n";
+    auto selection = select_release_corpus(args, opts, true);
+    if (!selection)
         return 1;
-    }
-    drop_journey_suites(scenarios, args.suite);
+    auto scenarios = scenarios_of(*selection);
     bench::RunMeta meta = build_run_meta(args, opts);
+    meta.corpus = bench::corpus_manifest(*selection, agent::kVersion, meta.build.binary_sha256);
     std::vector<bench::ScenarioReport> reports;
     if (scenarios.empty()) {
         std::cerr << "warning: no scenarios match; harness axis only\n";
@@ -878,6 +897,35 @@ int cmd_record(const CliOptions& args) {
         return 1;
     }
     return cmd_run(args);
+}
+
+// No-inference selection manifest: exactly what the model axis would run,
+// with per-scenario identity and input digests. A release gate compares the
+// candidate artifact against this independently generated file.
+int cmd_manifest(const CliOptions& args) {
+    if (!validate_run_options(args))
+        return 1;
+    const bench::RunOptions opts = build_run_options(args);
+    auto selection = select_release_corpus(args, opts, args.category != "harness");
+    if (!selection)
+        return 1;
+    if (selection->entries.empty()) {
+        std::cerr << "error: no scenarios match\n";
+        return 1;
+    }
+    bench::RunMeta meta = build_run_meta(args, opts);
+    agent::json manifest =
+        bench::corpus_manifest(*selection, agent::kVersion, meta.build.binary_sha256);
+    manifest["build"] = bench::build_provenance_json(meta.build);
+    if (!args.out_file.empty()) {
+        std::ofstream out(args.out_file);
+        out << manifest.dump(2) << "\n";
+        std::cout << "manifest: " << selection->entries.size() << " scenario(s) -> "
+                  << args.out_file << "\n";
+    } else {
+        std::cout << manifest.dump(2) << "\n";
+    }
+    return 0;
 }
 
 int cmd_list(const std::string& suite) {
@@ -1200,6 +1248,8 @@ int dispatch_command(const std::string& cmd, const char* argv0, CliOptions& o) {
         return cmd_reap_state(o);
     if (cmd == "list")
         return cmd_list(o.suite);
+    if (cmd == "manifest")
+        return cmd_manifest(o);
     if (cmd == "run") {
         if (!o.rest.empty())
             o.name = o.rest[0];

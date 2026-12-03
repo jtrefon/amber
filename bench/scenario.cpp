@@ -4,10 +4,13 @@
 #include <algorithm>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <regex>
 #include <set>
 
+#include "agent/sha256.h"
 #include "bench/policy.h"
+#include "bench/runner.h"
 
 namespace bench {
 
@@ -833,6 +836,327 @@ void materialize_setup_files(const std::string& workspace, const agent::json& se
                                          std::filesystem::perms::others_exec,
                                      std::filesystem::perm_options::add, ec);
     }
+}
+
+namespace {
+
+std::string stable_text(std::string text, const std::string& root) {
+    if (root.empty())
+        return text;
+    for (std::size_t at; (at = text.find(root)) != std::string::npos;)
+        text.replace(at, root.size(), "<ROOT>");
+    return text;
+}
+
+agent::json steps_json(const std::vector<ScenarioStep>& steps) {
+    agent::json out = agent::json::array();
+    for (const auto& step : steps)
+        out += {{"tool", step.tool},
+                {"args", step.args},
+                {"args_subset", step.args_subset},
+                {"unordered", step.unordered}};
+    return out;
+}
+
+agent::json checks_json(const Checks& c) {
+    return {{"must_contain", c.must_contain},
+            {"must_contain_any", c.must_contain_any},
+            {"must_not_contain", c.must_not_contain}};
+}
+
+agent::json turns_json(const std::vector<Turn>& turns) {
+    agent::json out = agent::json::array();
+    for (const auto& turn : turns)
+        out.push_back({{"prompt", turn.prompt},
+                       {"fake_replies", turn.fake_replies},
+                       {"oracle", steps_json(turn.oracle)},
+                       {"checks", checks_json(turn.checks)}});
+    return out;
+}
+
+agent::json scenario_identity_json(const Scenario& s) {
+    return {
+        {"name", s.name},
+        {"suite", s.suite},
+        {"description", s.description},
+        {"provider", s.provider},
+        {"flavor", s.flavor},
+        {"enable_plugins", s.enable_plugins},
+        {"platforms", s.platforms},
+        {"hermetic_only", s.hermetic_only},
+        {"model_profiles", s.model_profiles},
+    };
+}
+
+agent::json scenario_execution_json(const Scenario& s) {
+    agent::json variants = agent::json::object();
+    for (const auto& [key, values] : s.variants)
+        variants[key] = values;
+    return {
+        {"setup", s.setup},
+        {"prompt", s.prompt},
+        {"turns", turns_json(s.turns)},
+        {"fake_replies", s.fake_replies},
+        {"policy", s.policy},
+        {"expected_workspace", s.expected_workspace},
+        {"cli_expected_workspace", s.cli_expected_workspace},
+        {"request_contract", s.request_contract},
+        {"faults", s.faults},
+        {"subagent_replies", s.subagent_replies},
+        {"stream", s.stream},
+        {"allow_tools", s.allow_tools},
+        {"variants", std::move(variants)},
+        {"context_size", s.context_size},
+        {"session", s.session},
+        {"resume", s.resume},
+        {"cancel_marker", s.cancel_marker},
+        {"endpoint_replies", s.endpoint_replies},
+        {"compression_threshold", s.compression_threshold},
+        {"compression_min_turns", s.compression_min_turns},
+        {"compression_cooldown_turns", s.compression_cooldown_turns},
+        {"compression_target_pct", s.compression_target_pct},
+    };
+}
+
+agent::json scenario_scoring_json(const Scenario& s) {
+    return {
+        {"oracle", steps_json(s.oracle)},
+        {"forbidden_tools", s.forbidden_tools},
+        {"prompt_checks", checks_json(s.prompt_checks)},
+        {"checks", checks_json(s.checks)},
+        {"optimal_plan", s.optimal_plan},
+        {"template", s.template_dir},
+        {"checks_weight", s.checks_weight},
+        {"difficulty", s.difficulty},
+        {"expected_steps", s.expected_steps},
+        {"max_steps", s.max_steps},
+        {"max_wall_ms", s.max_wall_ms},
+        {"min_compactions", s.min_compactions},
+        {"max_compaction_ratio", s.max_compaction_ratio},
+        {"detection_loop", s.detection_loop},
+        {"detection_duplicate", s.detection_duplicate},
+        {"expected_exit_code", s.expected_exit_code},
+        {"min_prompt_tokens", s.min_prompt_tokens},
+        {"min_completion_tokens", s.min_completion_tokens},
+        {"request_log_contains", s.request_log_contains},
+        {"expected_tools", s.expected_tools},
+    };
+}
+
+// Every field that can change what the runner executes or how it scores.
+agent::json effective_scenario_json(const Scenario& s) {
+    agent::json out = scenario_identity_json(s);
+    out.merge_patch(scenario_execution_json(s));
+    out.merge_patch(scenario_scoring_json(s));
+    return out;
+}
+
+// Sorted relative path + file digest, so a template edit changes the inputs.
+std::string tree_digest(const std::filesystem::path& dir) {
+    if (!std::filesystem::is_directory(dir))
+        return "missing";
+    std::vector<std::filesystem::path> files;
+    for (const auto& e : std::filesystem::recursive_directory_iterator(dir))
+        if (e.is_regular_file())
+            files.push_back(e.path());
+    std::sort(files.begin(), files.end());
+    std::string material;
+    for (const auto& file : files) {
+        std::error_code ec;
+        const auto rel = std::filesystem::relative(file, dir, ec);
+        material += (ec ? file.filename() : rel).generic_string();
+        material += '\n';
+        material += sha256_file(file.string());
+        material += '\n';
+    }
+    return agent::sha256_hex(material);
+}
+
+std::string scenario_inputs_digest(const Scenario& s, const std::filesystem::path& scenarios_root,
+                                   const std::string& source_sha) {
+    std::string material = canonical_json(effective_scenario_json(s));
+    material += "\n--source--\n" + source_sha;
+    if (!s.template_dir.empty()) {
+        material += "\n--template--\n";
+        material += tree_digest(scenarios_root / s.template_dir);
+    }
+    return agent::sha256_hex(stable_text(material, std::filesystem::current_path().string()));
+}
+
+std::string variant_of(const std::string& base_name, const std::string& cell_name) {
+    if (cell_name.size() <= base_name.size() || cell_name[base_name.size()] != '@')
+        return "";
+    if (cell_name.compare(0, base_name.size(), base_name) != 0)
+        return "";
+    return cell_name.substr(base_name.size() + 1);
+}
+
+std::vector<std::filesystem::path> scenario_files(const std::filesystem::path& root) {
+    std::vector<std::filesystem::path> files;
+    if (!std::filesystem::is_directory(root))
+        return files;
+    for (const auto& e : std::filesystem::recursive_directory_iterator(root)) {
+        if (!e.is_regular_file() || e.path().extension() != ".json")
+            continue;
+        const auto rel = std::filesystem::relative(e.path(), root);
+        if (std::distance(rel.begin(), rel.end()) == 2)
+            files.push_back(e.path());
+    }
+    std::sort(files.begin(), files.end());
+    return files;
+}
+
+std::string relative_source(const std::filesystem::path& root, const std::filesystem::path& file) {
+    std::error_code ec;
+    const auto rel = std::filesystem::relative(file, root, ec);
+    return (ec ? file.filename() : rel).generic_string();
+}
+
+agent::json entries_json(const std::vector<CorpusEntry>& entries) {
+    agent::json out = agent::json::array();
+    for (const auto& e : entries)
+        out += {{"id", e.id},
+                {"source", e.source},
+                {"variant", e.variant},
+                {"source_sha256", e.source_sha256},
+                {"inputs_sha256", e.inputs_sha256}};
+    return out;
+}
+
+bench::RunOptions corpus_run_options(const CorpusOptions& opts) {
+    bench::RunOptions run;
+    run.live = opts.live;
+    run.matrix = opts.matrix;
+    run.variant = opts.variant;
+    run.profile = opts.profile;
+    run.policy_override = opts.policy_override;
+    run.policy_name = opts.policy_name;
+    run.policy_matrix = opts.policy_matrix;
+    return run;
+}
+
+bool passes_suite_name(const Scenario& s, const CorpusOptions& opts) {
+    if (!opts.suite.empty() && s.suite != opts.suite)
+        return false;
+    return opts.name.empty() || s.name == opts.name;
+}
+
+CorpusEntry corpus_entry(const Scenario& loaded, const Scenario& cell,
+                         const std::filesystem::path& root, const std::filesystem::path& file) {
+    CorpusEntry entry;
+    entry.id = cell.suite + "/" + cell.name;
+    entry.source = relative_source(root, file);
+    entry.variant = variant_of(loaded.name, cell.name);
+    entry.source_sha256 = sha256_file(file.string());
+    entry.inputs_sha256 = scenario_inputs_digest(cell, root, entry.source_sha256);
+    entry.scenario = cell;
+    entry.scenario.source_path = entry.source;
+    entry.scenario.variant_id = entry.variant;
+    entry.scenario.source_sha256 = entry.source_sha256;
+    entry.scenario.inputs_sha256 = entry.inputs_sha256;
+    return entry;
+}
+
+void add_cells(CorpusSelection& out, const Scenario& loaded, const std::filesystem::path& file,
+               const std::filesystem::path& root, const RunOptions& run,
+               std::set<std::string>& seen) {
+    std::string expand_error;
+    const std::vector<Scenario> cells =
+        expand_variants(loaded, run.matrix, run.variant, expand_error);
+    if (!expand_error.empty()) {
+        out.errors.push_back(loaded.name + ": " + expand_error);
+        return;
+    }
+    for (const auto& cell : cells) {
+        const std::string id = cell.suite + "/" + cell.name;
+        if (!seen.insert(id).second) {
+            out.errors.push_back("duplicate scenario identity: " + id);
+            continue;
+        }
+        std::string reason;
+        if (!scenario_runnable(cell, run, reason)) {
+            out.excluded.push_back({id, reason});
+            continue;
+        }
+        if (!cell.template_dir.empty() &&
+            !std::filesystem::is_directory(root / cell.template_dir)) {
+            out.errors.push_back(id + ": template directory missing: " + cell.template_dir);
+            continue;
+        }
+        out.entries.push_back(corpus_entry(loaded, cell, root, file));
+    }
+}
+
+} // namespace
+
+bool journey_suite(const std::string& suite) noexcept {
+    return suite == "e2e" || suite == "repo-long";
+}
+
+std::string canonical_json(const agent::json& j) {
+    return j.dump();
+}
+
+std::string sha256_file(const std::string& path) {
+    std::ifstream in(path, std::ios::binary);
+    if (!in)
+        return {};
+    const std::string bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    return agent::sha256_hex(bytes);
+}
+
+CorpusSelection select_corpus(const std::string& scenarios_root, const CorpusOptions& opts) {
+    CorpusSelection out;
+    out.options = opts;
+    const std::filesystem::path root(scenarios_root);
+    if (!std::filesystem::is_directory(root)) {
+        out.errors.push_back("no scenarios directory at " + scenarios_root);
+        return out;
+    }
+    const RunOptions run = corpus_run_options(opts);
+    std::set<std::string> seen;
+    for (const auto& file : scenario_files(root)) {
+        std::string err;
+        auto loaded = load_scenario(file.string(), err);
+        if (!loaded) {
+            out.errors.push_back(relative_source(root, file) + ": " + err);
+            continue;
+        }
+        if (!passes_suite_name(*loaded, opts))
+            continue;
+        if (opts.model_axis && opts.suite.empty() && journey_suite(loaded->suite)) {
+            out.excluded.push_back({loaded->suite + "/" + loaded->name,
+                                    "journey suite is not part of the live model corpus"});
+            continue;
+        }
+        add_cells(out, *loaded, file, root, run, seen);
+    }
+    out.corpus_sha256 = agent::sha256_hex(canonical_json(entries_json(out.entries)));
+    return out;
+}
+
+agent::json corpus_manifest(const CorpusSelection& selection, const std::string& engine_version,
+                            const std::string& binary_sha256) {
+    agent::json excluded = agent::json::array();
+    for (const auto& e : selection.excluded)
+        excluded += {{"id", e.id}, {"reason", e.reason}};
+    return {
+        {"manifest_version", 1},
+        {"kind", "bench-corpus-manifest"},
+        {"engine_version", engine_version},
+        {"binary_sha256", binary_sha256},
+        {"selection",
+         {{"suite", selection.options.suite},
+          {"scenario", selection.options.name},
+          {"matrix", selection.options.matrix},
+          {"variant", selection.options.variant},
+          {"live", selection.options.live},
+          {"profile", selection.options.profile},
+          {"model_axis", selection.options.model_axis}}},
+        {"corpus_sha256", selection.corpus_sha256},
+        {"entries", entries_json(selection.entries)},
+        {"excluded", std::move(excluded)},
+    };
 }
 
 bool checks_pass(const Checks& c, const std::string& text) noexcept {
