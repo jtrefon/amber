@@ -6265,8 +6265,13 @@ TEST(corpus_selection_expands_variants_into_distinct_ids) {
 TEST(corpus_selection_excludes_platform_profile_and_live_hermetic) {
     const std::string root = corpus_fixture("corpus_applicability");
     write_file(root + "/tools/ok.json", R"({"name":"ok","suite":"tools","prompt":"p"})");
-    write_file(root + "/tools/mac.json",
-               R"({"name":"mac","suite":"tools","prompt":"p","platforms":["darwin"]})");
+#ifdef __APPLE__
+    write_file(root + "/tools/other_plat.json",
+               R"({"name":"other_plat","suite":"tools","prompt":"p","platforms":["linux"]})");
+#else
+    write_file(root + "/tools/other_plat.json",
+               R"({"name":"other_plat","suite":"tools","prompt":"p","platforms":["darwin"]})");
+#endif
     write_file(root + "/tools/prof.json",
                R"({"name":"prof","suite":"tools","prompt":"p","model_profiles":["other"]})");
     write_file(root + "/tools/hermetic.json",
