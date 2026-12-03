@@ -1041,6 +1041,13 @@ std::string finish_trace(TraceRuntime& trace) {
     return error;
 }
 
+void stamp_scenario_identity(ScenarioReport& rep, const Scenario& s) {
+    rep.id = s.suite + "/" + s.name;
+    rep.variant = s.variant_id;
+    rep.source_sha256 = s.source_sha256;
+    rep.inputs_sha256 = s.inputs_sha256;
+}
+
 bool scenario_is_runnable(const Scenario& s, const RunOptions& opts, ScenarioReport& rep,
                           std::string& err) {
     // A platform skip is an exclusion, not a setup error: `err` stays empty so
@@ -1090,10 +1097,7 @@ ScenarioReport run_one_scenario(const Scenario& s, const RunOptions& opts, RunMe
     ScenarioReport rep;
     rep.name = s.name;
     rep.suite = s.suite;
-    rep.id = s.suite + "/" + s.name;
-    rep.variant = s.variant_id;
-    rep.source_sha256 = s.source_sha256;
-    rep.inputs_sha256 = s.inputs_sha256;
+    stamp_scenario_identity(rep, s);
     err.clear();
     if (!scenario_is_runnable(s, opts, rep, err))
         return rep;
