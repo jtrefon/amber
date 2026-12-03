@@ -933,7 +933,7 @@ bool start_scenario_host(const Scenario& s, const RunOptions& opts, RunHost& hos
         meta.api_base = redact_url_credentials(host.cfg.api_base);
     if (meta.temperature.empty()) {
         std::ostringstream value;
-        value << host.cfg.temperature;
+        (void)(value << host.cfg.temperature);
         meta.temperature = value.str();
     }
     // MCP servers connect off the host thread; a scenario that calls one must
@@ -1041,15 +1041,6 @@ std::string finish_trace(TraceRuntime& trace) {
     return error;
 }
 
-// The checks that can refuse a scenario before a workspace exists. They name
-// the scenario so a skipped cell cannot read as a measured zero.
-void fill_identity(ScenarioReport& rep, const Scenario& s) {
-    rep.id = s.suite + "/" + s.name;
-    rep.variant = s.variant_id;
-    rep.source_sha256 = s.source_sha256;
-    rep.inputs_sha256 = s.inputs_sha256;
-}
-
 bool scenario_is_runnable(const Scenario& s, const RunOptions& opts, ScenarioReport& rep,
                           std::string& err) {
     // A platform skip is an exclusion, not a setup error: `err` stays empty so
@@ -1099,7 +1090,10 @@ ScenarioReport run_one_scenario(const Scenario& s, const RunOptions& opts, RunMe
     ScenarioReport rep;
     rep.name = s.name;
     rep.suite = s.suite;
-    fill_identity(rep, s);
+    rep.id = s.suite + "/" + s.name;
+    rep.variant = s.variant_id;
+    rep.source_sha256 = s.source_sha256;
+    rep.inputs_sha256 = s.inputs_sha256;
     err.clear();
     if (!scenario_is_runnable(s, opts, rep, err))
         return rep;
