@@ -932,9 +932,11 @@ bool start_scenario_host(const Scenario& s, const RunOptions& opts, RunHost& hos
     if (meta.api_base.empty())
         meta.api_base = redact_url_credentials(host.cfg.api_base);
     if (meta.temperature.empty()) {
-        std::ostringstream value;
-        (void)(value << host.cfg.temperature);
-        meta.temperature = value.str();
+        meta.temperature = [&]() {
+            std::ostringstream value;
+            value << host.cfg.temperature;
+            return value.str();
+        }();
     }
     // MCP servers connect off the host thread; a scenario that calls one must
     // see the tool set before its first turn, so wait for the worker here.
@@ -1041,11 +1043,15 @@ std::string finish_trace(TraceRuntime& trace) {
     return error;
 }
 
-void stamp_scenario_identity(ScenarioReport& rep, const Scenario& s) {
+ScenarioReport initial_scenario_report(const Scenario& s) {
+    ScenarioReport rep;
+    rep.name = s.name;
+    rep.suite = s.suite;
     rep.id = s.suite + "/" + s.name;
     rep.variant = s.variant_id;
     rep.source_sha256 = s.source_sha256;
     rep.inputs_sha256 = s.inputs_sha256;
+    return rep;
 }
 
 bool scenario_is_runnable(const Scenario& s, const RunOptions& opts, ScenarioReport& rep,
@@ -1094,10 +1100,7 @@ bool scenario_runnable(const Scenario& s, const RunOptions& opts, std::string& r
 
 ScenarioReport run_one_scenario(const Scenario& s, const RunOptions& opts, RunMeta& meta,
                                 std::string& err) {
-    ScenarioReport rep;
-    rep.name = s.name;
-    rep.suite = s.suite;
-    stamp_scenario_identity(rep, s);
+    ScenarioReport rep = initial_scenario_report(s);
     err.clear();
     if (!scenario_is_runnable(s, opts, rep, err))
         return rep;

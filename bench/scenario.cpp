@@ -851,10 +851,10 @@ std::string stable_text(std::string text, const std::string& root) {
 agent::json steps_json(const std::vector<ScenarioStep>& steps) {
     agent::json out = agent::json::array();
     for (const auto& step : steps)
-        out.push_back({{"tool", step.tool},
-                       {"args", step.args},
-                       {"args_subset", step.args_subset},
-                       {"unordered", step.unordered}});
+        out += {{"tool", step.tool},
+                {"args", step.args},
+                {"args_subset", step.args_subset},
+                {"unordered", step.unordered}};
     return out;
 }
 
@@ -1015,11 +1015,11 @@ std::string relative_source(const std::filesystem::path& root, const std::filesy
 agent::json entries_json(const std::vector<CorpusEntry>& entries) {
     agent::json out = agent::json::array();
     for (const auto& e : entries)
-        out.push_back({{"id", e.id},
-                       {"source", e.source},
-                       {"variant", e.variant},
-                       {"source_sha256", e.source_sha256},
-                       {"inputs_sha256", e.inputs_sha256}});
+        out += {{"id", e.id},
+                {"source", e.source},
+                {"variant", e.variant},
+                {"source_sha256", e.source_sha256},
+                {"inputs_sha256", e.inputs_sha256}};
     return out;
 }
 
@@ -1139,7 +1139,7 @@ agent::json corpus_manifest(const CorpusSelection& selection, const std::string&
                             const std::string& binary_sha256) {
     agent::json excluded = agent::json::array();
     for (const auto& e : selection.excluded)
-        excluded.push_back({{"id", e.id}, {"reason", e.reason}});
+        excluded += {{"id", e.id}, {"reason", e.reason}};
     return {
         {"manifest_version", 1},
         {"kind", "bench-corpus-manifest"},
