@@ -3545,6 +3545,23 @@ static fs::path bench_state_fixture(const char* tag) {
     return root;
 }
 
+// macOS leaves a `-amber-bench-` slug segment in the state dir name; the reaper
+// must recognize it, not only the Linux `tmp-amber-bench-ws-` prefix.
+TEST(reaper_matches_var_folders_bench_slug) {
+    const fs::path root = tmp_dir("reaper_varfolders");
+    const fs::path old = root / "var-folders-xw-T-amber-bench-deadbeef";
+    fs::create_directories(old / "logs");
+    write_file((old / "experience.json").string(), "12345");
+    set_age_days(old, 30);
+    bench::ReapOptions opts;
+    opts.older_than_days = 7;
+    opts.apply = true;
+    const bench::ReapReport r = bench::reap_scenario_state(root, opts);
+    ASSERT_EQ(r.entries.size(), 1u);
+    ASSERT_TRUE(!fs::exists(old));
+    fs::remove_all(root);
+}
+
 TEST(reaper_dry_run_lists_only_old_bench_dirs) {
     const fs::path root = bench_state_fixture("reaper_dry");
     bench::ReapOptions opts;
@@ -3636,7 +3653,9 @@ TEST(reaper_reports_a_failed_removal) {
     const fs::path root = bench_state_fixture("reaper_remove_fail");
     const fs::path old = root / "tmp-amber-bench-ws-old";
     std::error_code ec;
-    fs::permissions(root, fs::perms::owner_read | fs::perms::owner_exec, fs::perm_options::replace,
+    // Deny delete on the candidate only: read-only projects root made teardown
+    // throw on macOS after a partial remove_all attempt.
+    fs::permissions(old, fs::perms::owner_read | fs::perms::owner_exec, fs::perm_options::replace,
                     ec);
     ASSERT_EQ(ec.value(), 0);
 
@@ -3648,8 +3667,9 @@ TEST(reaper_reports_a_failed_removal) {
     ASSERT_EQ(r.errors.size(), 1u);
     ASSERT_TRUE(fs::exists(old));
 
-    fs::permissions(root, fs::perms::owner_all, fs::perm_options::replace);
-    fs::remove_all(root);
+    fs::permissions(old, fs::perms::owner_all, fs::perm_options::replace, ec);
+    fs::remove_all(root, ec);
+    ASSERT_EQ(ec.value(), 0);
 }
 
 TEST(reaper_reports_a_size_error_but_still_removes) {

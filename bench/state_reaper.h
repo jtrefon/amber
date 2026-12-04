@@ -9,10 +9,14 @@
 
 namespace bench {
 
-// The project-state slug prefix a scenario workspace leaves behind:
-// /tmp/amber_bench_ws_<name>_<pid> -> workspace_state_slug -> this prefix.
-// Kept in one place so the reaper and the runner cannot drift apart.
+// The project-state slug a scenario workspace leaves behind:
+// `<tmpdir>/amber_bench_ws_<name>_<pid>` -> workspace_state_slug(path).
+// On Linux that is usually `tmp-amber-bench-ws-…`; on macOS the slug starts with
+// `var-folders-…-T-amber-bench-` because tmpdir lives under /var/folders. Both
+// forms must match or reap-state never runs on the host that needs it most.
 inline constexpr const char* kScenarioStatePrefix = "tmp-amber-bench-ws-";
+// macOS: `…/T/amber_bench_ws_…` slug becomes `var-folders-…-T-amber-bench-…`.
+inline constexpr const char* kScenarioStateVarFoldersMarker = "-T-amber-bench-";
 
 struct ReapOptions {
     int older_than_days = 7; // minimum 1; the CLI validates too
