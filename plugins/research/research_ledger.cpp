@@ -8,6 +8,7 @@
 #include <fcntl.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <fstream>
 #include <iterator>
 #include <optional>
@@ -246,6 +247,75 @@ bool selected(const EvidenceRecord& record, std::string_view leg_id, std::string
     return topic_hit(record, topic);
 }
 
+std::string flat(std::string_view text) {
+    std::string out;
+    out.reserve(text.size());
+    for (char c : text) {
+        if (c == '\n' || c == '\r' || c == '#')
+            out.push_back(' ');
+        else
+            out.push_back(c);
+    }
+    return out;
+}
+
+void append_line(std::string& out, std::string_view label, std::string_view value) {
+    if (value.empty())
+        return;
+    out += "- ";
+    out += label;
+    out += ": ";
+    out += flat(value);
+    out += '\n';
+}
+
+std::string cite(const EvidenceRecord& record, std::string_view copy_of) {
+    std::string out = "## ";
+    out += flat(record.id);
+    out += "\n\n";
+    append_line(out, "kind", kind_name(record.kind));
+    append_line(out, "provenance", record.provenance);
+    append_line(out, "locator", record.locator);
+    append_line(out, "digest", record.content_sha256);
+    if (!copy_of.empty())
+        append_line(out, "copy of", copy_of);
+    else
+        append_line(out, "independent", record.source_independent ? "yes" : "no");
+    append_line(out, "publisher", record.publisher);
+    append_line(out, "author", record.author);
+    append_line(out, "observed", record.observed_at);
+    append_line(out, "retrieved", record.retrieved_at);
+    for (const EvidenceClaim& claim : record.claims) {
+        out += "- claim ";
+        out += flat(claim.id);
+        out += " (";
+        out += stance_name(claim.stance);
+        out += "): ";
+        out += flat(claim.statement);
+        out += '\n';
+    }
+    if (!record.empirical.has_value())
+        return out + '\n';
+    const EmpiricalRecord& empirical = *record.empirical;
+    append_line(out, "evaluator", empirical.evaluator_id);
+    append_line(out, "baseline", empirical.baseline_revision);
+    append_line(out, "candidate", empirical.candidate_revision);
+    if (empirical.wall_seconds.has_value())
+        append_line(out, "wall seconds", std::to_string(*empirical.wall_seconds));
+    return out + '\n';
+}
+
+std::string earlier_copy(const std::vector<EvidenceRecord>& records, const EvidenceRecord& record) {
+    for (const EvidenceRecord& earlier : records) {
+        if (earlier.id == record.id)
+            return {};
+        if (earlier.content_sha256 == record.content_sha256 &&
+            earlier.provenance == record.provenance)
+            return earlier.id;
+    }
+    return {};
+}
+
 } // namespace
 
 EvidenceLedger::EvidenceLedger(fs::path root) : root_(std::move(root)) {}
@@ -312,8 +382,15 @@ std::vector<EvidenceRecord> EvidenceLedger::find(std::string_view research_id,
     return found;
 }
 
-std::string EvidenceLedger::bibliography(std::string_view) const {
-    return {};
+std::string EvidenceLedger::bibliography(std::string_view research_id) const {
+    std::vector<EvidenceRecord> records = find(research_id, "", "");
+    std::sort(
+        records.begin(), records.end(),
+        [](const EvidenceRecord& left, const EvidenceRecord& right) { return left.id < right.id; });
+    std::string out = "# Evidence\n\n";
+    for (const EvidenceRecord& record : records)
+        out += cite(record, earlier_copy(records, record));
+    return out;
 }
 
 } // namespace agent::plugins::research

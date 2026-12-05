@@ -524,3 +524,59 @@ TEST(research_evidence_bibliography_cites_a_record_without_its_excerpt) {
     ASSERT_TRUE(page.find("SECRET-EXCERPT-BODY") == std::string::npos);
     fs::remove_all(root);
 }
+
+TEST(research_evidence_bibliography_orders_copies_and_omits_an_unreported_counter) {
+    namespace fs = std::filesystem;
+    const fs::path root = fs::temp_directory_path() / "amber-evidence-ledger-bib-order";
+    fs::remove_all(root);
+    EvidenceLedger ledger(root);
+    EvidenceRecord later = valid_source();
+    later.id = "ev-b";
+    EvidenceRecord earlier = later;
+    earlier.id = "ev-a";
+    ASSERT_TRUE(ledger.put(later).ok());
+    ASSERT_TRUE(ledger.put(earlier).ok());
+    EvidenceRecord measured = valid_source();
+    measured.id = "ev-measure-1";
+    measured.kind = EvidenceKind::Measurement;
+    measured.empirical = valid_empirical();
+    measured.excerpt = "MEASURED-BODY";
+    ASSERT_TRUE(ledger.put(measured).ok());
+    const std::string page = ledger.bibliography(later.research_id);
+    const auto a = page.find("## ev-a");
+    const auto b = page.find("## ev-b");
+    ASSERT_TRUE(a != std::string::npos);
+    ASSERT_TRUE(b != std::string::npos);
+    ASSERT_TRUE(a < b);
+    ASSERT_TRUE(page.find("copy of: ev-a") != std::string::npos);
+    ASSERT_TRUE(page.find("wall seconds") == std::string::npos);
+    ASSERT_TRUE(page.find("MEASURED-BODY") == std::string::npos);
+    ASSERT_TRUE(page.find("eval-holdout") != std::string::npos);
+    fs::remove_all(root);
+}
+
+TEST(research_evidence_bibliography_records_a_reported_zero) {
+    namespace fs = std::filesystem;
+    const fs::path root = fs::temp_directory_path() / "amber-evidence-ledger-bib-zero";
+    fs::remove_all(root);
+    EvidenceLedger ledger(root);
+    EvidenceRecord measured = valid_source();
+    measured.id = "ev-measure-9";
+    measured.kind = EvidenceKind::Measurement;
+    measured.provenance = "notes/measured.md";
+    measured.content_sha256 = std::string(64, 'd');
+    measured.source_independent = false;
+    measured.empirical = valid_empirical();
+    measured.empirical->wall_seconds = 0;
+    EvidenceClaim claim;
+    claim.id = "claim-1";
+    claim.statement = "kept\n# next";
+    measured.claims.push_back(claim);
+    ASSERT_TRUE(ledger.put(measured).ok());
+    const std::string page = ledger.bibliography(measured.research_id);
+    ASSERT_TRUE(page.find("wall seconds: 0") != std::string::npos);
+    ASSERT_TRUE(page.find("independent: no") != std::string::npos);
+    ASSERT_TRUE(page.find("\n# next") == std::string::npos);
+    ASSERT_TRUE(page.find("kept   next") != std::string::npos);
+    fs::remove_all(root);
+}
