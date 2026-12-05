@@ -177,6 +177,46 @@ bool leg_settled(const fs::path& root, std::string_view research_id, std::string
     return false;
 }
 
+std::uint64_t directory_bytes(const fs::path& dir) {
+    std::uint64_t total = 0;
+    std::error_code ec;
+    if (!fs::is_directory(dir, ec))
+        return total;
+    for (fs::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
+        if (!it->is_regular_file())
+            continue;
+        std::error_code size_ec;
+        const auto size = fs::file_size(it->path(), size_ec);
+        if (size_ec)
+            continue;
+        const auto room = std::numeric_limits<std::uint64_t>::max() - total;
+        total = size > room ? std::numeric_limits<std::uint64_t>::max() : total + size;
+    }
+    return total;
+}
+
+bool fits_storage(const fs::path& root, std::string_view research_id, std::uint64_t budget,
+                  std::uint64_t extra) {
+    const std::uint64_t used = directory_bytes(root / std::string(research_id) / "attempts");
+    return extra <= budget && used <= budget - extra;
+}
+
+DomainResult commit_reservation(const fs::path& root, const fs::path& path,
+                                const AttemptIntent& intent, std::uint64_t budget) {
+    json payload;
+    payload["attempt_id"] = intent.attempt_id;
+    payload["charter_revision"] = intent.charter_revision;
+    payload["token_reserve"] = intent.token_reserve;
+    payload["leg_id"] = intent.leg_id;
+    payload["research_id"] = intent.research_id;
+    const std::string body = envelope(std::move(payload));
+    if (!fits_storage(root, intent.research_id, budget, body.size()))
+        return DomainResult::refused("research storage budget is exhausted");
+    if (!commit_exclusive(path, body))
+        return DomainResult::refused("research attempt cannot be reserved");
+    return DomainResult::accepted();
+}
+
 bool within_budget(std::uint64_t spent, std::uint64_t reserve, std::uint64_t budget) {
     return reserve <= budget && spent <= budget - reserve;
 }
@@ -235,15 +275,7 @@ DomainResult AttemptLedger::reserve(const ResearchSession& session, const Attemp
     const fs::path path = attempt_file(root_, intent.research_id, intent.attempt_id, false);
     if (fs::exists(path))
         return DomainResult::refused("research attempt is already reserved");
-    json payload;
-    payload["attempt_id"] = intent.attempt_id;
-    payload["charter_revision"] = intent.charter_revision;
-    payload["token_reserve"] = intent.token_reserve;
-    payload["leg_id"] = intent.leg_id;
-    payload["research_id"] = intent.research_id;
-    if (!commit_exclusive(path, envelope(std::move(payload))))
-        return DomainResult::refused("research attempt cannot be reserved");
-    return DomainResult::accepted();
+    return commit_reservation(root_, path, intent, session.charter().limits.storage_bytes);
 }
 
 DomainResult AttemptLedger::settle(std::string_view research_id, std::string_view attempt_id,
