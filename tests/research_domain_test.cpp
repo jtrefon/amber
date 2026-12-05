@@ -1219,3 +1219,38 @@ TEST(research_snapshot_requires_the_charter_protocol) {
     ASSERT_FALSE(loaded.session.has_value());
     fs::remove_all(root);
 }
+
+TEST(research_snapshot_binds_an_approval_with_sha256) {
+    const fs::path root = make_temp_root();
+    ResearchStore store(root);
+    ResearchSession session = active_session_with_plan();
+    ASSERT_TRUE(store.save(session).ok());
+    const fs::path file = root / session.charter().id / kSnapshotName;
+    const nlohmann::json envelope = read_snapshot(file);
+    const nlohmann::json& approval = envelope.at("payload").at("approval");
+    ASSERT_TRUE(approval.contains("content_sha256"));
+    const std::string binding = approval.at("content_sha256").get<std::string>();
+    ASSERT_TRUE(binding.size() == 64);
+    ASSERT_TRUE(binding != session.digest());
+
+    nlohmann::json stripped = envelope;
+    stripped["payload"]["approval"].erase("content_sha256");
+    write_snapshot(file, stripped);
+    ASSERT_EQ(store.load(session.charter().id).result.status, DomainStatus::Invalid);
+
+    nlohmann::json forged = envelope;
+    forged["payload"]["approval"]["content_sha256"] = session.digest();
+    write_snapshot(file, forged);
+    ASSERT_EQ(store.load(session.charter().id).result.status, DomainStatus::Invalid);
+
+    nlohmann::json rechartered = envelope;
+    rechartered["payload"]["charter"]["question"] = "A different approved question?";
+    write_snapshot(file, rechartered);
+    ASSERT_EQ(store.load(session.charter().id).result.status, DomainStatus::Invalid);
+
+    nlohmann::json lying = envelope;
+    lying["payload"]["approval"]["digest"] = std::string(16, 'a');
+    write_snapshot(file, lying);
+    ASSERT_EQ(store.load(session.charter().id).result.status, DomainStatus::Invalid);
+    fs::remove_all(root);
+}
