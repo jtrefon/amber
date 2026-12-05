@@ -5,6 +5,7 @@
 // private workspace root; the research id is the only path component. The
 // snapshot is checksummed, replaced atomically, and refused when another
 // writer already holds the lock. A missing snapshot is not a new session.
+// Evidence blobs stay out of this file; they are a separate store.
 
 #include "plugins/research/research_domain.h"
 
@@ -46,6 +47,7 @@ private:
     static bool fill_records(const nlohmann::json& payload, ResearchSession& session,
                              DomainResult& error);
     static bool fill_enums(const nlohmann::json& payload, ResearchSession& session);
+    static bool planless_execution(const ResearchSession& session) noexcept;
     static StoredResearch decode(const std::string& bytes);
 
     std::filesystem::path root_;

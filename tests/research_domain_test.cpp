@@ -1261,6 +1261,18 @@ void expect_load_invalid(const ResearchStore& store, std::string_view id) {
     ASSERT_FALSE(loaded.session.has_value());
 }
 
+void expect_planless_rejected(ResearchSession session) {
+    const fs::path root = make_temp_root();
+    ResearchStore store(root);
+    ASSERT_TRUE(store.save(session).ok());
+    const fs::path file = root / session.charter().id / kSnapshotName;
+    nlohmann::json envelope = read_snapshot(file);
+    envelope["payload"]["plan"] = nullptr;
+    write_snapshot(file, std::move(envelope));
+    expect_load_invalid(store, session.charter().id);
+    fs::remove_all(root);
+}
+
 TEST(research_snapshot_rejects_a_truncated_file) {
     const fs::path root = make_temp_root();
     ResearchStore store(root);
@@ -1335,6 +1347,24 @@ TEST(research_snapshot_rejects_execution_without_a_plan) {
     write_snapshot(file, envelope);
     expect_load_invalid(store, session.charter().id);
     fs::remove_all(root);
+}
+
+TEST(research_snapshot_rejects_planless_pause_interrupt_and_completion) {
+    ResearchSession paused = active_session_with_plan();
+    ASSERT_TRUE(paused.start_execution().ok());
+    ASSERT_TRUE(paused.pause().ok());
+    expect_planless_rejected(paused);
+
+    ResearchSession interrupted = active_session_with_plan();
+    ASSERT_TRUE(interrupted.start_execution().ok());
+    ASSERT_TRUE(interrupted.interrupt("lost during execute").ok());
+    expect_planless_rejected(interrupted);
+
+    ResearchSession completed = active_session_with_plan();
+    ASSERT_TRUE(completed.start_execution().ok());
+    ASSERT_TRUE(completed.begin_review().ok());
+    ASSERT_TRUE(completed.complete().ok());
+    expect_planless_rejected(completed);
 }
 
 TEST(research_snapshot_is_owner_private) {

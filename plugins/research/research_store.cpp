@@ -449,6 +449,10 @@ StoredResearch ResearchStore::decode(const std::string& bytes) {
             stored.result = DomainResult::invalid("research snapshot has an unknown state");
             return stored;
         }
+        if (planless_execution(session)) {
+            stored.result = DomainResult::invalid("research execution has no plan");
+            return stored;
+        }
         stored.result = check_shape(session);
         if (stored.result.ok())
             stored.session = std::move(session);
@@ -457,6 +461,22 @@ StoredResearch ResearchStore::decode(const std::string& bytes) {
         stored.result = DomainResult::invalid("research snapshot is malformed");
         return stored;
     }
+}
+
+bool ResearchStore::planless_execution(const ResearchSession& session) noexcept {
+    if (session.plan_.has_value())
+        return false;
+    if (session.state_ == ResearchState::Active)
+        return session.phase_ != ResearchPhase::Plan;
+    if (session.state_ == ResearchState::Paused)
+        return session.paused_phase_ != ResearchPhase::Plan;
+    if (session.state_ == ResearchState::Completed)
+        return true;
+    if (session.state_ != ResearchState::Interrupted)
+        return false;
+    if (session.resume_point_.kind == ResearchSession::ResumeKind::AwaitingDecision)
+        return false;
+    return session.resume_point_.phase != ResearchPhase::Plan;
 }
 
 ResearchStore::ResearchStore(fs::path root, SnapshotFault fault)
