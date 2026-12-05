@@ -28,6 +28,18 @@ const char* kind_name(EvidenceKind kind) noexcept {
     return kind == EvidenceKind::Measurement ? "measurement" : "source";
 }
 
+const char* access_name(EvidenceAccess access) noexcept {
+    return access == EvidenceAccess::Unavailable ? "unavailable" : "available";
+}
+
+bool named_access(const std::string& name, EvidenceAccess& access) {
+    if (name == "available")
+        return access = EvidenceAccess::Available, true;
+    if (name == "unavailable")
+        return access = EvidenceAccess::Unavailable, true;
+    return false;
+}
+
 const char* stance_name(ClaimStance stance) noexcept {
     if (stance == ClaimStance::Contradict)
         return "contradict";
@@ -105,6 +117,7 @@ json encode_record(const EvidenceRecord& record) {
     body["retrieved_at"] = record.retrieved_at;
     body["quality"] = record.quality;
     body["uncertainty"] = record.uncertainty;
+    body["access"] = access_name(record.access);
     body["source_independent"] = record.source_independent;
     body["claims"] = encode_claims(record.claims);
     body["empirical"] =
@@ -197,6 +210,8 @@ bool decode_record(const json& body, EvidenceRecord& out) {
     out.retrieved_at = body.at("retrieved_at").get<std::string>();
     out.quality = body.at("quality").get<std::string>();
     out.uncertainty = body.at("uncertainty").get<std::string>();
+    if (!named_access(body.at("access").get<std::string>(), out.access))
+        return false;
     out.source_independent = body.at("source_independent").get<bool>();
     if (!decode_claims(body.at("claims"), out.claims))
         return false;
@@ -281,6 +296,7 @@ std::string cite(const EvidenceRecord& record, std::string_view copy_of) {
         append_line(out, "copy of", copy_of);
     else
         append_line(out, "independent", record.source_independent ? "yes" : "no");
+    append_line(out, "access", access_name(record.access));
     append_line(out, "publisher", record.publisher);
     append_line(out, "author", record.author);
     append_line(out, "observed", record.observed_at);

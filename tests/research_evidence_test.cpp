@@ -650,5 +650,14 @@ TEST(research_evidence_keeps_an_unavailable_source) {
     const std::string page = ledger.bibliography(record.research_id);
     ASSERT_TRUE(page.find("access: unavailable") != std::string::npos);
     ASSERT_TRUE(page.find(record.excerpt) == std::string::npos);
+    const fs::path file = root / record.research_id / (record.id + ".json");
+    std::ifstream in(file, std::ios::binary);
+    nlohmann::json body =
+        nlohmann::json::parse(std::string(std::istreambuf_iterator<char>(in), {}));
+    in.close();
+    body["payload"]["access"] = "gone";
+    body["checksum"] = agent::sha256_hex(body["payload"].dump());
+    std::ofstream(file, std::ios::binary | std::ios::trunc) << body.dump();
+    ASSERT_TRUE(ledger.get(record.research_id, record.id, loaded).status == DomainStatus::Invalid);
     fs::remove_all(root);
 }

@@ -1,8 +1,8 @@
 #ifndef AGENT_PLUGINS_RESEARCH_EVIDENCE_H
 #define AGENT_PLUGINS_RESEARCH_EVIDENCE_H
 
-// Pure evidence record. It stores nothing, calls no model and admits no host.
-// Durable bytes and retrieval come later; this is the schema those layers check.
+// Pure evidence record. It calls no model and admits no host. The ledger stores
+// and cites records; this header is only the schema those layers check.
 
 #include "plugins/research/research_domain.h"
 
