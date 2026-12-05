@@ -80,6 +80,9 @@ BuildProvenance observe_build(const std::string& source_root);
 // Records compiled_revision beside the observed checkout. A match requires a
 // non-empty compiled revision, an observed clean checkout, and equal ids.
 void bind_binary_provenance(BuildProvenance& provenance, std::string_view compiled_revision);
+// An endpoint with a query, fragment, or userinfo is omitted. Those parts can
+// carry a credential, and a qualification report does not keep them.
+std::string public_endpoint(std::string_view url);
 
 // The non-secret build block a report and a corpus manifest both carry.
 agent::json build_provenance_json(const BuildProvenance& b);

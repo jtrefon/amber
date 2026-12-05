@@ -106,6 +106,10 @@ BuildProvenance observe_build(const std::string& source_root) {
     return b;
 }
 
+std::string public_endpoint(std::string_view url) {
+    return std::string(url);
+}
+
 void bind_binary_provenance(BuildProvenance& provenance, std::string_view compiled_revision) {
     provenance.compiled_revision = std::string(compiled_revision);
     const bool named =

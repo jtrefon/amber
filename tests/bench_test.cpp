@@ -6519,6 +6519,18 @@ TEST(compiled_source_revision_names_a_clean_build) {
     ASSERT_EQ(built.compiled_revision, revision);
 }
 
+TEST(bench_report_omits_an_endpoint_that_carries_a_secret) {
+    ASSERT_EQ(bench::public_endpoint("http://127.0.0.1:8081/v1"),
+              std::string("http://127.0.0.1:8081/v1"));
+    ASSERT(bench::public_endpoint("http://127.0.0.1:8081/v1?token=secret").empty());
+    ASSERT(bench::public_endpoint("http://127.0.0.1:8081/v1#token").empty());
+    ASSERT(bench::public_endpoint("http://token@127.0.0.1:8081/v1").empty());
+    bench::RunMeta meta;
+    meta.api_base = "http://127.0.0.1:8081/v1?token=secret";
+    const std::string json = bench::render_json({}, meta);
+    ASSERT(json.find("token=secret") == std::string::npos);
+}
+
 TEST(scenario_loader_rejects_an_invalid_policy) {
     const std::string dir = tmp_dir("invalid_policy");
     write_file(dir + "/s.json", R"({
