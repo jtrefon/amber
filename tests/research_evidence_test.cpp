@@ -1,6 +1,7 @@
 #include "plugins/research/research_evidence.h"
 #include "test_util.h"
 
+#include <cstddef>
 #include <string>
 
 using namespace agent::plugins::research;
@@ -26,6 +27,19 @@ void expect_invalid(EvidenceRecord record) {
     ASSERT_FALSE(result.reason.empty());
 }
 
+EmpiricalRecord valid_empirical() {
+    EmpiricalRecord empirical;
+    empirical.evaluator_id = "eval-holdout";
+    empirical.baseline_revision = "abc123";
+    empirical.candidate_revision = "def456";
+    empirical.config_digest = std::string(64, 'b');
+    empirical.dataset_split = "holdout";
+    empirical.dataset_fingerprint = std::string(64, 'c');
+    empirical.seed = "17";
+    empirical.environment = "fixture";
+    return empirical;
+}
+
 } // namespace
 
 TEST(research_evidence_accepts_a_source_and_a_measurement) {
@@ -35,7 +49,24 @@ TEST(research_evidence_accepts_a_source_and_a_measurement) {
     measured.kind = EvidenceKind::Measurement;
     measured.leg_id = "leg-baseline";
     measured.attempt_id = "attempt-1";
+    measured.empirical = valid_empirical();
+    measured.empirical->wall_seconds = 0;
     ASSERT_TRUE(validate_evidence(measured).ok());
+    ASSERT_TRUE(measured.empirical->wall_seconds.has_value());
+    ASSERT_TRUE(*measured.empirical->wall_seconds == 0);
+
+    EvidenceRecord claimed = valid_source();
+    EvidenceClaim claim;
+    claim.id = "claim-1";
+    claim.stance = ClaimStance::Qualify;
+    claim.statement = "The prefix was cached for this fixture.";
+    claimed.claims.push_back(claim);
+    EvidenceClaim other = claim;
+    other.id = "claim-2";
+    other.stance = ClaimStance::Support;
+    other.statement = "A second reading does not replace the first.";
+    claimed.claims.push_back(other);
+    ASSERT_TRUE(validate_evidence(claimed).ok());
 }
 
 TEST(research_evidence_rejects_escape_credentials_and_a_short_digest) {
@@ -150,19 +181,6 @@ TEST(research_evidence_rejects_a_path_or_secret_outside_the_excerpt) {
     expect_invalid(key);
 }
 
-EmpiricalRecord valid_empirical() {
-    EmpiricalRecord empirical;
-    empirical.evaluator_id = "eval-holdout";
-    empirical.baseline_revision = "abc123";
-    empirical.candidate_revision = "def456";
-    empirical.config_digest = std::string(64, 'b');
-    empirical.dataset_split = "holdout";
-    empirical.dataset_fingerprint = std::string(64, 'c');
-    empirical.seed = "17";
-    empirical.environment = "fixture";
-    return empirical;
-}
-
 TEST(research_evidence_keeps_an_unreported_counter_unset) {
     const EmpiricalRecord empirical = valid_empirical();
     ASSERT_FALSE(empirical.wall_seconds.has_value());
@@ -181,4 +199,86 @@ TEST(research_evidence_rejects_a_measurement_without_its_protocol) {
     claim.statement = "   ";
     blank_claim.claims.push_back(claim);
     expect_invalid(blank_claim);
+}
+
+TEST(research_evidence_rejects_a_source_measurement_or_duplicate_claim) {
+    EvidenceRecord sourced = valid_source();
+    sourced.empirical = valid_empirical();
+    expect_invalid(sourced);
+
+    EvidenceRecord duplicate = valid_source();
+    EvidenceClaim first;
+    first.id = "claim-1";
+    first.statement = "one reading";
+    EvidenceClaim second = first;
+    second.stance = ClaimStance::Support;
+    duplicate.claims.push_back(first);
+    duplicate.claims.push_back(second);
+    expect_invalid(duplicate);
+
+    EvidenceRecord bad_evaluator = valid_source();
+    bad_evaluator.kind = EvidenceKind::Measurement;
+    bad_evaluator.empirical = valid_empirical();
+    bad_evaluator.empirical->evaluator_id = "Eval";
+    expect_invalid(bad_evaluator);
+
+    EvidenceRecord bad_digest = valid_source();
+    bad_digest.kind = EvidenceKind::Measurement;
+    bad_digest.empirical = valid_empirical();
+    bad_digest.empirical->dataset_fingerprint = "abcd";
+    expect_invalid(bad_digest);
+
+    EvidenceRecord blank_seed = valid_source();
+    blank_seed.kind = EvidenceKind::Measurement;
+    blank_seed.empirical = valid_empirical();
+    blank_seed.empirical->seed.clear();
+    expect_invalid(blank_seed);
+
+    EvidenceRecord crowded = valid_source();
+    for (std::size_t i = 0; i < kMaxClaims + 1; ++i) {
+        EvidenceClaim extra;
+        extra.id = "claim-" + std::to_string(i);
+        extra.statement = "kept";
+        crowded.claims.push_back(extra);
+    }
+    expect_invalid(crowded);
+}
+
+TEST(research_evidence_rejects_each_broken_protocol_field) {
+    EvidenceRecord config = valid_source();
+    config.kind = EvidenceKind::Measurement;
+    config.empirical = valid_empirical();
+    config.empirical->config_digest = "abcd";
+    expect_invalid(config);
+
+    EvidenceRecord baseline = config;
+    baseline.empirical = valid_empirical();
+    baseline.empirical->baseline_revision.clear();
+    expect_invalid(baseline);
+
+    EvidenceRecord candidate = config;
+    candidate.empirical = valid_empirical();
+    candidate.empirical->candidate_revision = " ";
+    expect_invalid(candidate);
+
+    EvidenceRecord split = config;
+    split.empirical = valid_empirical();
+    split.empirical->dataset_split.clear();
+    expect_invalid(split);
+
+    EvidenceRecord environment = config;
+    environment.empirical = valid_empirical();
+    environment.empirical->environment.clear();
+    expect_invalid(environment);
+
+    EvidenceRecord claim = valid_source();
+    EvidenceClaim broken;
+    broken.id = "Claim";
+    broken.statement = "kept";
+    claim.claims.push_back(broken);
+    expect_invalid(claim);
+
+    EvidenceRecord author = valid_source();
+    author.author = "sk-author";
+    expect_invalid(author);
 }
