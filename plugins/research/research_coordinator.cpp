@@ -255,6 +255,11 @@ DomainResult AttemptLedger::reconcile(std::string_view research_id,
     return DomainResult::accepted();
 }
 
+DomainResult AttemptLedger::conclude(const ResearchSession& session) const {
+    (void)session;
+    return DomainResult::accepted();
+}
+
 std::vector<AttemptReservation> AttemptLedger::open(std::string_view research_id) const {
     std::vector<AttemptReservation> pending;
     if (!validate_research_id(research_id).ok())
