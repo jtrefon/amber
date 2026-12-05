@@ -41,12 +41,36 @@ bool executing(const ResearchSession& session) {
 
 } // namespace
 
+namespace {
+
+std::filesystem::path canonical_path(const std::filesystem::path& path) {
+    std::error_code ec;
+    const std::filesystem::path resolved = std::filesystem::weakly_canonical(path, ec);
+    if (ec)
+        return std::filesystem::absolute(path).lexically_normal();
+    return resolved;
+}
+
+bool inside_path(const std::filesystem::path& root, const std::filesystem::path& path) {
+    const std::filesystem::path relative =
+        canonical_path(path).lexically_relative(canonical_path(root));
+    if (relative.empty())
+        return false;
+    for (const std::filesystem::path& part : relative) {
+        if (part == "..")
+            return false;
+    }
+    return true;
+}
+
+} // namespace
+
 DomainResult confine_candidate(const std::filesystem::path& worktree,
                                const std::filesystem::path& evaluator,
                                const std::filesystem::path& candidate) {
-    (void)worktree;
-    (void)evaluator;
-    (void)candidate;
+    const bool contained = inside_path(worktree, candidate) && !inside_path(evaluator, candidate);
+    if (!contained)
+        return DomainResult::refused("research candidate leaves its worktree");
     return DomainResult::accepted();
 }
 
