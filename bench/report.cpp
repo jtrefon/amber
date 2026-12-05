@@ -82,21 +82,27 @@ BuildProvenance observe_build(const std::string& source_root) {
     b.attestation = b.binary_sha256.empty() ? "none" : "binary-digest";
     const std::filesystem::path root(source_root);
     // A linked worktree has a `.git` file, not a directory.
-    if (source_root.empty() || !std::filesystem::exists(root / ".git"))
+    if (source_root.empty() || !std::filesystem::exists(root / ".git")) {
+        bind_binary_provenance(b, agent::kSourceRevision);
         return b;
+    }
     const agent::GitResult head = agent::run_git(source_root, {"rev-parse", "HEAD"});
     const agent::GitResult status = agent::run_git(source_root, {"status", "--porcelain"});
-    if (head.status != 0)
+    if (head.status != 0) {
+        bind_binary_provenance(b, agent::kSourceRevision);
         return b;
+    }
     std::string revision = head.output;
     while (!revision.empty() && (revision.back() == '\n' || revision.back() == '\r'))
         revision.pop_back();
-    if (revision.empty())
+    if (revision.empty()) {
+        bind_binary_provenance(b, agent::kSourceRevision);
         return b;
+    }
     b.source_revision = revision;
     b.source_observed = true;
     b.source_dirty = status.status == 0 && !status.output.empty();
-    bind_binary_provenance(b, "");
+    bind_binary_provenance(b, agent::kSourceRevision);
     return b;
 }
 
