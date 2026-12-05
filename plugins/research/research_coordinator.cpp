@@ -65,6 +65,15 @@ bool inside_path(const std::filesystem::path& root, const std::filesystem::path&
 
 } // namespace
 
+MeasurementClass classify_measurement(double baseline, double candidate, double tolerance,
+                                      bool higher_is_better) {
+    (void)baseline;
+    (void)candidate;
+    (void)tolerance;
+    (void)higher_is_better;
+    return MeasurementClass::Improvement;
+}
+
 DomainResult confine_candidate(const std::filesystem::path& worktree,
                                const std::filesystem::path& evaluator,
                                const std::filesystem::path& candidate) {

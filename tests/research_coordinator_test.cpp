@@ -3,14 +3,17 @@
 #include "tests/test_util.h"
 
 #include <filesystem>
+#include <limits>
 #include <optional>
 #include <string>
 
 using agent::plugins::research::AttemptIntent;
 using agent::plugins::research::AttemptLedger;
 using agent::plugins::research::AttemptReservation;
+using agent::plugins::research::classify_measurement;
 using agent::plugins::research::confine_candidate;
 using agent::plugins::research::DomainStatus;
+using agent::plugins::research::MeasurementClass;
 using agent::plugins::research::ResearchCharter;
 using agent::plugins::research::ResearchCoordinator;
 using agent::plugins::research::ResearchLeg;
@@ -308,4 +311,15 @@ TEST(research_candidate_cannot_reach_the_evaluator_or_leave_the_worktree) {
     ASSERT_TRUE(confine_candidate(worktree, evaluator, worktree / "leak").status ==
                 DomainStatus::Refused);
     fs::remove_all(root);
+}
+
+TEST(research_measurement_classifies_a_matched_baseline) {
+    ASSERT_TRUE(classify_measurement(10, 8, 1, true) == MeasurementClass::Regression);
+    ASSERT_TRUE(classify_measurement(8, 10, 1, true) == MeasurementClass::Improvement);
+    ASSERT_TRUE(classify_measurement(8, 8.5, 1, true) == MeasurementClass::Inconclusive);
+    ASSERT_TRUE(classify_measurement(8, 5, 1, false) == MeasurementClass::Improvement);
+    ASSERT_TRUE(classify_measurement(5, 8, 1, false) == MeasurementClass::Regression);
+    ASSERT_TRUE(classify_measurement(0, 0, -1, true) == MeasurementClass::Invalid);
+    const double missing = std::numeric_limits<double>::quiet_NaN();
+    ASSERT_TRUE(classify_measurement(missing, 1, 1, true) == MeasurementClass::Invalid);
 }

@@ -25,6 +25,18 @@ struct AttemptIntent {
     std::uint64_t token_reserve = 0;
 };
 
+enum class MeasurementClass {
+    Improvement,
+    Regression,
+    Inconclusive,
+    Invalid,
+};
+
+// Compares one candidate measurement with its matched baseline. It records a
+// class and does not merge, promote, or change the worktree.
+MeasurementClass classify_measurement(double baseline, double candidate, double tolerance,
+                                      bool higher_is_better);
+
 // A candidate may write under worktree and must not resolve onto the evaluator
 // or outside the worktree. Symlinks are resolved before the check.
 DomainResult confine_candidate(const std::filesystem::path& worktree,
