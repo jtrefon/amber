@@ -55,3 +55,97 @@ TEST(research_evidence_rejects_escape_credentials_and_a_short_digest) {
     digest.content_sha256 = "abcd";
     expect_invalid(digest);
 }
+
+TEST(research_evidence_rejects_malformed_identity) {
+    EvidenceRecord bad_id = valid_source();
+    bad_id.id = "Not Canonical";
+    expect_invalid(bad_id);
+
+    EvidenceRecord bad_research = valid_source();
+    bad_research.research_id = "res/cache";
+    expect_invalid(bad_research);
+
+    EvidenceRecord revision = valid_source();
+    revision.charter_revision = 0;
+    expect_invalid(revision);
+
+    EvidenceRecord leg = valid_source();
+    leg.leg_id = "Leg";
+    expect_invalid(leg);
+
+    EvidenceRecord attempt = valid_source();
+    attempt.attempt_id = "attempt/1";
+    expect_invalid(attempt);
+}
+
+TEST(research_evidence_rejects_a_blank_or_oversized_body) {
+    EvidenceRecord upper = valid_source();
+    upper.content_sha256 = std::string(64, 'A');
+    expect_invalid(upper);
+
+    EvidenceRecord junk = valid_source();
+    junk.content_sha256 = std::string(64, 'g');
+    expect_invalid(junk);
+
+    EvidenceRecord blank_excerpt = valid_source();
+    blank_excerpt.excerpt = "   ";
+    expect_invalid(blank_excerpt);
+
+    EvidenceRecord blank_locator = valid_source();
+    blank_locator.locator.clear();
+    expect_invalid(blank_locator);
+
+    EvidenceRecord huge = valid_source();
+    huge.excerpt = std::string(kMaxExcerptBytes + 1, 'x');
+    expect_invalid(huge);
+
+    EvidenceRecord quality = valid_source();
+    quality.quality = std::string(kMaxObservedBytes + 1, 'q');
+    expect_invalid(quality);
+
+    EvidenceRecord observed = valid_source();
+    observed.observed_at = std::string(kMaxObservedBytes + 1, 't');
+    expect_invalid(observed);
+}
+
+TEST(research_evidence_rejects_a_path_or_secret_outside_the_excerpt) {
+    EvidenceRecord secret_path = valid_source();
+    secret_path.provenance = "notes/sk-token.txt";
+    expect_invalid(secret_path);
+
+    EvidenceRecord scheme = valid_source();
+    scheme.provenance = "https://example.test/a";
+    expect_invalid(scheme);
+
+    EvidenceRecord empty_path = valid_source();
+    empty_path.provenance.clear();
+    expect_invalid(empty_path);
+
+    EvidenceRecord dotted = valid_source();
+    dotted.provenance = "notes/../source.md";
+    expect_invalid(dotted);
+
+    EvidenceRecord slash_pair = valid_source();
+    slash_pair.provenance = "notes//source.md";
+    expect_invalid(slash_pair);
+
+    EvidenceRecord windows = valid_source();
+    windows.provenance = "notes\\source.md";
+    expect_invalid(windows);
+
+    EvidenceRecord long_path = valid_source();
+    long_path.provenance = std::string(kMaxProvenanceBytes + 1, 'p');
+    expect_invalid(long_path);
+
+    EvidenceRecord dot = valid_source();
+    dot.provenance = "notes/./source.md";
+    expect_invalid(dot);
+
+    EvidenceRecord publisher = valid_source();
+    publisher.publisher = "Bearer secret";
+    expect_invalid(publisher);
+
+    EvidenceRecord key = valid_source();
+    key.uncertainty = "api_key=hidden";
+    expect_invalid(key);
+}
