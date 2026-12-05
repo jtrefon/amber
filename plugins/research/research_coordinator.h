@@ -4,7 +4,9 @@
 #include "plugins/research/research_domain.h"
 
 #include <cstdint>
+#include <filesystem>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace agent::plugins::research {
@@ -23,6 +25,28 @@ public:
     DomainResult admit(const ResearchSession& session, const AttemptIntent& intent,
                        const std::vector<std::string>& completed_legs,
                        std::uint32_t admitted) const;
+};
+
+// A reservation written before any effect. Reloading a ledger that has no
+// result file reports the attempt open; it does not invent a success.
+struct AttemptReservation {
+    AttemptIntent intent;
+    bool settled = false;
+    bool succeeded = false;
+};
+
+class AttemptLedger {
+public:
+    explicit AttemptLedger(std::filesystem::path root);
+
+    DomainResult reserve(const ResearchSession& session, const AttemptIntent& intent,
+                         const std::vector<std::string>& completed_legs) const;
+    DomainResult settle(std::string_view research_id, std::string_view attempt_id,
+                        bool succeeded) const;
+    std::vector<AttemptReservation> open(std::string_view research_id) const;
+
+private:
+    std::filesystem::path root_;
 };
 
 } // namespace agent::plugins::research

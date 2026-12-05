@@ -2,10 +2,13 @@
 #include "plugins/research/research_domain.h"
 #include "tests/test_util.h"
 
+#include <filesystem>
 #include <optional>
 #include <string>
 
 using agent::plugins::research::AttemptIntent;
+using agent::plugins::research::AttemptLedger;
+using agent::plugins::research::AttemptReservation;
 using agent::plugins::research::DomainStatus;
 using agent::plugins::research::ResearchCharter;
 using agent::plugins::research::ResearchCoordinator;
@@ -105,4 +108,36 @@ TEST(research_coordinator_refuses_a_leg_until_its_dependency_is_done) {
     malformed.attempt_id = "Attempt";
     ASSERT_TRUE(coordinator.admit(*session, malformed, {"leg-baseline"}, 0).status ==
                 DomainStatus::Invalid);
+}
+
+TEST(research_attempt_stays_reserved_until_a_result_is_recorded) {
+    namespace fs = std::filesystem;
+    const fs::path root = fs::temp_directory_path() / "amber-research-attempts";
+    fs::remove_all(root);
+    const std::optional<ResearchSession> session = executing_session();
+    ASSERT_TRUE(session.has_value());
+    const AttemptIntent intent = candidate_intent(*session);
+    AttemptLedger ledger(root);
+    ASSERT_TRUE(ledger.reserve(*session, intent, {"leg-baseline"}).ok());
+
+    AttemptLedger restarted(root);
+    const std::vector<AttemptReservation> pending = restarted.open(session->charter().id);
+    ASSERT_TRUE(pending.size() == 1);
+    ASSERT_TRUE(pending[0].intent.attempt_id == intent.attempt_id);
+    ASSERT_TRUE(!pending[0].settled);
+
+    AttemptIntent second = intent;
+    second.attempt_id = "attempt-2";
+    second.leg_id = "leg-baseline";
+    ASSERT_TRUE(restarted.reserve(*session, second, {}).status == DomainStatus::Refused);
+    ASSERT_TRUE(restarted.reserve(*session, intent, {"leg-baseline"}).status ==
+                DomainStatus::Refused);
+
+    ASSERT_TRUE(restarted.settle(session->charter().id, intent.attempt_id, true).ok());
+    ASSERT_TRUE(restarted.open(session->charter().id).empty());
+    ASSERT_TRUE(restarted.settle(session->charter().id, intent.attempt_id, false).status ==
+                DomainStatus::Refused);
+    ASSERT_TRUE(restarted.settle(session->charter().id, "attempt-missing", false).status ==
+                DomainStatus::Invalid);
+    fs::remove_all(root);
 }
