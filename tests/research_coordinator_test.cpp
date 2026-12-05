@@ -165,3 +165,26 @@ TEST(research_attempt_does_not_refund_an_unknown_token_spend) {
     ASSERT_TRUE(ledger.reserve(*session, retry, {}).status == DomainStatus::Refused);
     fs::remove_all(root);
 }
+
+TEST(research_leg_stops_after_three_attempts) {
+    namespace fs = std::filesystem;
+    const fs::path root = fs::temp_directory_path() / "amber-research-attempt-retries";
+    fs::remove_all(root);
+    ResearchCharter charter = coordinator_charter();
+    charter.limits.max_concurrent_legs = 1;
+    const std::optional<ResearchSession> session = executing_session(charter);
+    ASSERT_TRUE(session.has_value());
+    AttemptLedger ledger(root);
+    for (int n = 1; n <= 3; ++n) {
+        AttemptIntent intent = candidate_intent(*session);
+        intent.leg_id = "leg-baseline";
+        intent.attempt_id = "attempt-" + std::to_string(n);
+        ASSERT_TRUE(ledger.reserve(*session, intent, {}).ok());
+        ASSERT_TRUE(ledger.settle(session->charter().id, intent.attempt_id, false).ok());
+    }
+    AttemptIntent fourth = candidate_intent(*session);
+    fourth.leg_id = "leg-baseline";
+    fourth.attempt_id = "attempt-4";
+    ASSERT_TRUE(ledger.reserve(*session, fourth, {}).status == DomainStatus::Refused);
+    fs::remove_all(root);
+}
