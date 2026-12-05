@@ -230,6 +230,22 @@ std::string read_regular(const fs::path& path) {
     return std::string(std::istreambuf_iterator<char>(in), {});
 }
 
+bool topic_hit(const EvidenceRecord& record, std::string_view topic) {
+    if (topic.empty() || record.excerpt.find(topic) != std::string::npos)
+        return true;
+    for (const EvidenceClaim& claim : record.claims) {
+        if (claim.statement.find(topic) != std::string::npos)
+            return true;
+    }
+    return false;
+}
+
+bool selected(const EvidenceRecord& record, std::string_view leg_id, std::string_view topic) {
+    if (!leg_id.empty() && record.leg_id != leg_id)
+        return false;
+    return topic_hit(record, topic);
+}
+
 } // namespace
 
 EvidenceLedger::EvidenceLedger(fs::path root) : root_(std::move(root)) {}
@@ -269,9 +285,31 @@ DomainResult EvidenceLedger::get(std::string_view research_id, std::string_view 
     return validate_evidence(out);
 }
 
-std::vector<EvidenceRecord> EvidenceLedger::find(std::string_view, std::string_view,
-                                                 std::string_view) const {
-    return {};
+std::vector<EvidenceRecord> EvidenceLedger::find(std::string_view research_id,
+                                                 std::string_view leg_id,
+                                                 std::string_view topic) const {
+    std::vector<EvidenceRecord> found;
+    if (!validate_research_id(research_id).ok())
+        return found;
+    const fs::path dir = root_ / std::string(research_id);
+    std::error_code ec;
+    if (!fs::is_directory(dir, ec))
+        return found;
+    for (fs::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
+        if (found.size() >= kMaxFind)
+            break;
+        const fs::file_status status = it->symlink_status(ec);
+        if (ec || status.type() != fs::file_type::regular)
+            continue;
+        if (it->path().extension() != ".json")
+            continue;
+        EvidenceRecord record;
+        if (!get(research_id, it->path().stem().string(), record).ok())
+            continue;
+        if (selected(record, leg_id, topic))
+            found.push_back(std::move(record));
+    }
+    return found;
 }
 
 } // namespace agent::plugins::research

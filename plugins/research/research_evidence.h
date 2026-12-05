@@ -18,6 +18,7 @@ inline constexpr std::size_t kMaxProvenanceBytes = 1024;
 inline constexpr std::size_t kMaxLocatorBytes = 1024;
 inline constexpr std::size_t kMaxObservedBytes = 1024;
 inline constexpr std::size_t kMaxClaims = 32;
+inline constexpr std::size_t kMaxFind = 32;
 
 enum class EvidenceKind { Source, Measurement };
 

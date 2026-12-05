@@ -465,5 +465,41 @@ TEST(research_evidence_finds_a_record_by_leg_and_topic) {
         ledger.find(cached.research_id, "leg-baseline", "cached");
     ASSERT_TRUE(found.size() == 1);
     ASSERT_TRUE(found[0].id == cached.id);
+    const std::vector<EvidenceRecord> all = ledger.find(cached.research_id, "", "");
+    ASSERT_TRUE(all.size() == 2);
+    ASSERT_TRUE(ledger.find("Nope", "", "").empty());
+    ASSERT_TRUE(ledger.find("res-absent", "", "").empty());
+
+    other.claims.push_back(EvidenceClaim{"claim-9", ClaimStance::Support, "unique-token"});
+    ASSERT_TRUE(ledger.put(other).status == DomainStatus::Refused);
+    EvidenceRecord claimed = other;
+    claimed.id = "ev-source-3";
+    ASSERT_TRUE(ledger.put(claimed).ok());
+    const std::vector<EvidenceRecord> by_claim =
+        ledger.find(cached.research_id, "", "unique-token");
+    ASSERT_TRUE(by_claim.size() == 1);
+    ASSERT_TRUE(by_claim[0].id == claimed.id);
+
+    std::ofstream(root / cached.research_id / "note.txt") << "cached";
+    std::ofstream(root / cached.research_id / "broken.json") << "{";
+    std::error_code ec;
+    fs::create_symlink(cached.id + ".json", root / cached.research_id / "ev-link.json", ec);
+    const std::vector<EvidenceRecord> still = ledger.find(cached.research_id, "", "");
+    ASSERT_TRUE(still.size() == 3);
+    fs::remove_all(root);
+}
+
+TEST(research_evidence_find_stops_at_the_result_cap) {
+    namespace fs = std::filesystem;
+    const fs::path root = fs::temp_directory_path() / "amber-evidence-ledger-cap";
+    fs::remove_all(root);
+    EvidenceLedger ledger(root);
+    const EvidenceRecord sample = valid_source();
+    for (std::size_t i = 0; i < kMaxFind + 1; ++i) {
+        EvidenceRecord record = sample;
+        record.id = "item-" + std::to_string(i);
+        ASSERT_TRUE(ledger.put(record).ok());
+    }
+    ASSERT_TRUE(ledger.find(sample.research_id, "", "").size() == kMaxFind);
     fs::remove_all(root);
 }
