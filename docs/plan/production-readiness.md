@@ -1,10 +1,12 @@
 # Plan: pre-1.0 production readiness
 
-Status: **production qualification**, per the 2026-11-30
-[strategic roadmap](strategic-roadmap.md) (#754). Research (#758, #770)
-is planned for 0.9; #759–#761 add mandatory reliability, security and
-independent validation work before #562 can close. Earlier release-execution
-status and cleanup history below are retained as historical evidence.
+Status: **production qualification**, per the 2026-12-01
+[strategic roadmap](strategic-roadmap.md) (#754). Research (#758, #763–#769)
+must be qualified before 1.0; release version allocation remains #755.
+#759–#761 are mandatory reliability, security and independent validation.
+Baseline assurance can proceed in parallel with research; final evidence
+must match the release candidate. #562 is the final acceptance gate.
+Earlier release-execution status and cleanup history below are historical.
 
 Previous status: **release execution**. The `pre-1.0 cleanup` milestone is empty
 (0 open / 12 closed) as of 2026-11-20. No version stamp and no tag until the
