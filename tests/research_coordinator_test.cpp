@@ -257,3 +257,28 @@ TEST(research_attempt_stops_when_wall_time_is_spent_or_unknown) {
     ASSERT_TRUE(ledger.reserve(*session, inside, {}, 10).ok());
     fs::remove_all(root);
 }
+
+TEST(research_attempt_stops_when_the_storage_budget_is_spent) {
+    namespace fs = std::filesystem;
+    const fs::path root = fs::temp_directory_path() / "amber-research-attempt-storage";
+    fs::remove_all(root);
+    ResearchCharter tight = coordinator_charter();
+    tight.limits.storage_bytes = 1;
+    const std::optional<ResearchSession> session = executing_session(tight);
+    ASSERT_TRUE(session.has_value());
+    AttemptIntent intent = candidate_intent(*session);
+    intent.leg_id = "leg-baseline";
+    intent.attempt_id = "attempt-store";
+    AttemptLedger ledger(root);
+    ASSERT_TRUE(ledger.reserve(*session, intent, {}).status == DomainStatus::Refused);
+
+    ResearchCharter roomy = coordinator_charter();
+    roomy.limits.storage_bytes = 64 * 1024;
+    const std::optional<ResearchSession> wide = executing_session(roomy);
+    ASSERT_TRUE(wide.has_value());
+    AttemptIntent fits = candidate_intent(*wide);
+    fits.leg_id = "leg-baseline";
+    fits.attempt_id = "attempt-fits";
+    ASSERT_TRUE(ledger.reserve(*wide, fits, {}).ok());
+    fs::remove_all(root);
+}
