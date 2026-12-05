@@ -1254,3 +1254,99 @@ TEST(research_snapshot_binds_an_approval_with_sha256) {
     ASSERT_EQ(store.load(session.charter().id).result.status, DomainStatus::Invalid);
     fs::remove_all(root);
 }
+
+void expect_load_invalid(const ResearchStore& store, std::string_view id) {
+    const StoredResearch loaded = store.load(id);
+    ASSERT_EQ(loaded.result.status, DomainStatus::Invalid);
+    ASSERT_FALSE(loaded.session.has_value());
+}
+
+TEST(research_snapshot_rejects_a_truncated_file) {
+    const fs::path root = make_temp_root();
+    ResearchStore store(root);
+    ResearchSession session = valid_session();
+    ASSERT_TRUE(store.save(session).ok());
+    const fs::path file = root / session.charter().id / kSnapshotName;
+    {
+        std::ofstream out(file, std::ios::trunc);
+        out << "{\"schema\":1";
+    }
+    expect_load_invalid(store, session.charter().id);
+    ASSERT_TRUE(fs::exists(file));
+    fs::remove_all(root);
+}
+
+TEST(research_snapshot_rejects_an_oversize_file) {
+    const fs::path root = make_temp_root();
+    ResearchStore store(root);
+    ResearchSession session = valid_session();
+    ASSERT_TRUE(store.save(session).ok());
+    const fs::path file = root / session.charter().id / kSnapshotName;
+    {
+        std::ofstream out(file, std::ios::trunc);
+        out << std::string(kMaxSnapshotBytes + 1, 'x');
+    }
+    expect_load_invalid(store, session.charter().id);
+    fs::remove_all(root);
+}
+
+TEST(research_snapshot_rejects_a_stale_persisted_revision) {
+    const fs::path root = make_temp_root();
+    ResearchStore store(root);
+    ResearchSession session = active_session_with_plan();
+    ASSERT_TRUE(store.save(session).ok());
+    const fs::path file = root / session.charter().id / kSnapshotName;
+    nlohmann::json envelope = read_snapshot(file);
+    envelope["payload"]["approval"]["revision"] = 9;
+    write_snapshot(file, envelope);
+    expect_load_invalid(store, session.charter().id);
+
+    ASSERT_TRUE(store.save(session).ok());
+    envelope = read_snapshot(file);
+    envelope["payload"]["plan"]["base_charter_revision"] = 9;
+    write_snapshot(file, envelope);
+    expect_load_invalid(store, session.charter().id);
+    fs::remove_all(root);
+}
+
+TEST(research_snapshot_does_not_invent_a_missing_approval) {
+    const fs::path root = make_temp_root();
+    ResearchStore store(root);
+    ResearchSession session = active_session_with_plan();
+    ASSERT_TRUE(store.save(session).ok());
+    const fs::path file = root / session.charter().id / kSnapshotName;
+    nlohmann::json envelope = read_snapshot(file);
+    envelope["payload"]["approval"] = nullptr;
+    write_snapshot(file, envelope);
+    expect_load_invalid(store, session.charter().id);
+    fs::remove_all(root);
+}
+
+TEST(research_snapshot_rejects_execution_without_a_plan) {
+    const fs::path root = make_temp_root();
+    ResearchStore store(root);
+    ResearchSession session = active_session_with_plan();
+    ASSERT_TRUE(session.start_execution().ok());
+    ASSERT_TRUE(store.save(session).ok());
+    const fs::path file = root / session.charter().id / kSnapshotName;
+    nlohmann::json envelope = read_snapshot(file);
+    envelope["payload"]["plan"] = nullptr;
+    envelope["payload"]["phase"] = "execute";
+    write_snapshot(file, envelope);
+    expect_load_invalid(store, session.charter().id);
+    fs::remove_all(root);
+}
+
+TEST(research_snapshot_is_owner_private) {
+    const fs::path root = make_temp_root();
+    ResearchStore store(root);
+    ResearchSession session = valid_session();
+    ASSERT_TRUE(store.save(session).ok());
+    const fs::path dir = root / session.charter().id;
+    const auto mask = fs::perms::owner_all | fs::perms::group_all | fs::perms::others_all;
+    const auto file_mode = fs::status(dir / kSnapshotName).permissions() & mask;
+    const auto dir_mode = fs::status(dir).permissions() & mask;
+    ASSERT_TRUE(file_mode == (fs::perms::owner_read | fs::perms::owner_write));
+    ASSERT_TRUE(dir_mode == fs::perms::owner_all);
+    fs::remove_all(root);
+}
