@@ -243,8 +243,15 @@ DomainResult AttemptLedger::settle(std::string_view research_id, std::string_vie
 
 DomainResult AttemptLedger::reconcile(std::string_view research_id,
                                       std::string_view attempt_id) const {
-    (void)research_id;
-    (void)attempt_id;
+    if (!identified(research_id, attempt_id))
+        return DomainResult::invalid("research attempt id is invalid");
+    const fs::path reserved = attempt_file(root_, research_id, attempt_id, false);
+    std::error_code ec;
+    if (!fs::is_regular_file(reserved, ec))
+        return DomainResult::invalid("research attempt is missing");
+    const fs::path result = attempt_file(root_, research_id, attempt_id, true);
+    if (!fs::is_regular_file(result, ec))
+        return DomainResult::refused("research attempt result is unknown");
     return DomainResult::accepted();
 }
 
