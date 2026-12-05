@@ -47,6 +47,9 @@ public:
                          const std::vector<std::string>& completed_legs) const;
     DomainResult settle(std::string_view research_id, std::string_view attempt_id,
                         bool succeeded) const;
+    // An attempt with no result stays open. Reconcile reports that gap and
+    // does not write a result or start another attempt.
+    DomainResult reconcile(std::string_view research_id, std::string_view attempt_id) const;
     std::vector<AttemptReservation> open(std::string_view research_id) const;
 
 private:

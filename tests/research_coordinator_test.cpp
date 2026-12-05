@@ -188,3 +188,24 @@ TEST(research_leg_stops_after_three_attempts) {
     ASSERT_TRUE(ledger.reserve(*session, fourth, {}).status == DomainStatus::Refused);
     fs::remove_all(root);
 }
+
+TEST(research_reconcile_does_not_replay_an_unknown_attempt) {
+    namespace fs = std::filesystem;
+    const fs::path root = fs::temp_directory_path() / "amber-research-attempt-reconcile";
+    fs::remove_all(root);
+    const std::optional<ResearchSession> session = executing_session();
+    ASSERT_TRUE(session.has_value());
+    const AttemptIntent intent = candidate_intent(*session);
+    AttemptLedger ledger(root);
+    ASSERT_TRUE(ledger.reserve(*session, intent, {"leg-baseline"}).ok());
+    ASSERT_TRUE(ledger.reconcile(session->charter().id, intent.attempt_id).status ==
+                DomainStatus::Refused);
+    const fs::path result =
+        root / session->charter().id / "attempts" / (intent.attempt_id + ".result.json");
+    ASSERT_TRUE(!fs::exists(result));
+    ASSERT_TRUE(ledger.open(session->charter().id).size() == 1);
+    ASSERT_TRUE(ledger.settle(session->charter().id, intent.attempt_id, false).ok());
+    ASSERT_TRUE(ledger.reconcile(session->charter().id, intent.attempt_id).ok());
+    ASSERT_TRUE(ledger.open(session->charter().id).empty());
+    fs::remove_all(root);
+}
