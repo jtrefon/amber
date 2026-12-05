@@ -3,9 +3,12 @@
 // every observation here is a caller input and every refusal must leave the
 // aggregate unchanged.
 
+#include "agent/sha256.h"
 #include "plugins/research/research_domain.h"
 #include "plugins/research/research_store.h"
 #include "test_util.h"
+
+#include <nlohmann/json.hpp>
 
 #include <cstdint>
 #include <limits>
@@ -1033,5 +1036,46 @@ TEST(research_snapshot_refuses_a_second_writer) {
     ASSERT_TRUE(WIFEXITED(status));
     ASSERT_EQ(WEXITSTATUS(status), 0);
     ASSERT_EQ(blocked.status, DomainStatus::Refused);
+    fs::remove_all(root);
+}
+
+namespace {
+
+const char* const kProtocolFields[] = {
+    "scope", "evidence_inclusion", "evidence_exclusion", "stopping_criteria", "evaluator",
+    "baseline",
+};
+
+nlohmann::json read_snapshot(const fs::path& file) {
+    std::ifstream in(file);
+    const std::string bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    return nlohmann::json::parse(bytes);
+}
+
+void write_snapshot(const fs::path& file, nlohmann::json envelope) {
+    envelope["checksum"] = agent::sha256_hex(envelope.at("payload").dump());
+    std::ofstream out(file);
+    out << envelope.dump();
+}
+
+} // namespace
+
+TEST(research_snapshot_requires_the_charter_protocol) {
+    const fs::path root = make_temp_root();
+    ResearchStore store(root);
+    ResearchSession session = valid_session();
+    ASSERT_TRUE(store.save(session).ok());
+    const fs::path file = root / session.charter().id / kSnapshotName;
+    nlohmann::json envelope = read_snapshot(file);
+    const nlohmann::json& charter = envelope.at("payload").at("charter");
+    for (const char* field : kProtocolFields)
+        ASSERT_TRUE(charter.contains(field));
+
+    for (const char* field : kProtocolFields)
+        envelope["payload"]["charter"].erase(field);
+    write_snapshot(file, std::move(envelope));
+    const StoredResearch loaded = store.load(session.charter().id);
+    ASSERT_EQ(loaded.result.status, DomainStatus::Invalid);
+    ASSERT_FALSE(loaded.session.has_value());
     fs::remove_all(root);
 }
