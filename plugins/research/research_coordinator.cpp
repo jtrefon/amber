@@ -210,7 +210,9 @@ void consider(const fs::directory_entry& entry, std::vector<AttemptReservation>&
 AttemptLedger::AttemptLedger(std::filesystem::path root) : root_(std::move(root)) {}
 
 DomainResult AttemptLedger::reserve(const ResearchSession& session, const AttemptIntent& intent,
-                                    const std::vector<std::string>& completed_legs) const {
+                                    const std::vector<std::string>& completed_legs,
+                                    std::optional<std::uint64_t> elapsed_seconds) const {
+    (void)elapsed_seconds;
     if (!identified(intent.research_id, intent.attempt_id))
         return DomainResult::invalid("research attempt id is invalid");
     const fs::path dir = root_ / intent.research_id / "attempts";

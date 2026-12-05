@@ -233,3 +233,27 @@ TEST(research_conclusion_waits_until_every_leg_is_settled) {
     ASSERT_TRUE(ledger.conclude(*session).ok());
     fs::remove_all(root);
 }
+
+TEST(research_attempt_stops_when_wall_time_is_spent_or_unknown) {
+    namespace fs = std::filesystem;
+    const fs::path root = fs::temp_directory_path() / "amber-research-attempt-wall";
+    fs::remove_all(root);
+    ResearchCharter charter = coordinator_charter();
+    charter.limits.wall_seconds = 10;
+    charter.limits.max_concurrent_legs = 2;
+    const std::optional<ResearchSession> session = executing_session(charter);
+    ASSERT_TRUE(session.has_value());
+    AttemptIntent over = candidate_intent(*session);
+    over.leg_id = "leg-baseline";
+    over.attempt_id = "attempt-over";
+    AttemptLedger ledger(root);
+    ASSERT_TRUE(ledger.reserve(*session, over, {}, 11).status == DomainStatus::Refused);
+    AttemptIntent unknown = over;
+    unknown.attempt_id = "attempt-unknown";
+    ASSERT_TRUE(ledger.reserve(*session, unknown, {}, std::nullopt).status ==
+                DomainStatus::Refused);
+    AttemptIntent inside = over;
+    inside.attempt_id = "attempt-inside";
+    ASSERT_TRUE(ledger.reserve(*session, inside, {}, 10).ok());
+    fs::remove_all(root);
+}

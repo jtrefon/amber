@@ -5,6 +5,7 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -43,8 +44,11 @@ class AttemptLedger {
 public:
     explicit AttemptLedger(std::filesystem::path root);
 
+    // elapsed_seconds is the caller's measured time. An empty value is unknown
+    // and is refused; the ledger does not read a clock and does not assume zero.
     DomainResult reserve(const ResearchSession& session, const AttemptIntent& intent,
-                         const std::vector<std::string>& completed_legs) const;
+                         const std::vector<std::string>& completed_legs,
+                         std::optional<std::uint64_t> elapsed_seconds = 0) const;
     DomainResult settle(std::string_view research_id, std::string_view attempt_id,
                         bool succeeded) const;
     // An attempt with no result stays open. Reconcile reports that gap and
