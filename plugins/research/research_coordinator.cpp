@@ -212,9 +212,12 @@ AttemptLedger::AttemptLedger(std::filesystem::path root) : root_(std::move(root)
 DomainResult AttemptLedger::reserve(const ResearchSession& session, const AttemptIntent& intent,
                                     const std::vector<std::string>& completed_legs,
                                     std::optional<std::uint64_t> elapsed_seconds) const {
-    (void)elapsed_seconds;
     if (!identified(intent.research_id, intent.attempt_id))
         return DomainResult::invalid("research attempt id is invalid");
+    if (!elapsed_seconds.has_value())
+        return DomainResult::refused("research wall time is unknown");
+    if (*elapsed_seconds > session.charter().limits.wall_seconds)
+        return DomainResult::refused("research wall time is exhausted");
     const fs::path dir = root_ / intent.research_id / "attempts";
     if (!agent::ensure_private_dir(dir.string()))
         return DomainResult::refused("research attempt directory cannot be created");
