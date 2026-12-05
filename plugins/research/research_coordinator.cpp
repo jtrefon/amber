@@ -8,16 +8,19 @@
 
 #include <cmath>
 
+#include <algorithm>
 #include <fstream>
 #include <iterator>
-#include <limits>
 #include <optional>
 
 namespace agent::plugins::research {
 namespace {
 
 const ResearchLeg* find_leg(const ResearchPlan& plan, std::string_view id) {
-    for (const ResearchLeg& leg : plan.legs) {
+    std::size_t index = 0;
+    while (index < plan.legs.size()) {
+        const ResearchLeg& leg = plan.legs[index];
+        ++index;
         if (leg.id == id)
             return &leg;
     }
@@ -25,20 +28,17 @@ const ResearchLeg* find_leg(const ResearchPlan& plan, std::string_view id) {
 }
 
 bool dependency_done(const ResearchLeg& leg, const std::vector<std::string>& completed) {
-    for (const std::string& needed : leg.depends_on) {
-        bool done = false;
-        for (const std::string& finished : completed)
-            done = done || finished == needed;
+    std::size_t index = 0;
+    while (index < leg.depends_on.size()) {
+        const std::string& needed = leg.depends_on[index];
+        ++index;
+        const bool done =
+            std::any_of(completed.begin(), completed.end(),
+                        [&](const std::string& finished) { return finished == needed; });
         if (!done)
             return false;
     }
     return true;
-}
-
-bool executing(const ResearchSession& session) {
-    const std::optional<ResearchPhase> phase = session.phase();
-    return session.state() == ResearchState::Active && phase == ResearchPhase::Execute &&
-           session.plan().has_value();
 }
 
 } // namespace
@@ -47,7 +47,7 @@ namespace {
 
 std::filesystem::path canonical_path(const std::filesystem::path& path) {
     std::error_code ec;
-    const std::filesystem::path resolved = std::filesystem::weakly_canonical(path, ec);
+    std::filesystem::path resolved = std::filesystem::weakly_canonical(path, ec);
     if (ec)
         return std::filesystem::absolute(path).lexically_normal();
     return resolved;
@@ -56,11 +56,17 @@ std::filesystem::path canonical_path(const std::filesystem::path& path) {
 bool inside_path(const std::filesystem::path& root, const std::filesystem::path& path) {
     const std::filesystem::path relative =
         canonical_path(path).lexically_relative(canonical_path(root));
-    if (relative.empty())
+    const bool comparable = !relative.empty();
+    if (!comparable)
         return false;
-    for (const std::filesystem::path& part : relative) {
-        if (part == "..")
+    auto part = relative.begin();
+    bool more = part != relative.end();
+    while (more) {
+        const bool escapes = *part == "..";
+        if (escapes)
             return false;
+        ++part;
+        more = part != relative.end();
     }
     return true;
 }
@@ -69,14 +75,21 @@ bool inside_path(const std::filesystem::path& root, const std::filesystem::path&
 
 MeasurementClass classify_measurement(double baseline, double candidate, double tolerance,
                                       bool higher_is_better) {
-    const bool usable = std::isfinite(baseline) && std::isfinite(candidate) &&
-                        std::isfinite(tolerance) && tolerance >= 0;
+    const bool baseline_ok = std::isfinite(baseline);
+    const bool candidate_ok = std::isfinite(candidate);
+    const bool tolerance_ok = std::isfinite(tolerance);
+    const bool tolerance_named = tolerance >= 0;
+    const bool usable = baseline_ok && candidate_ok && tolerance_ok && tolerance_named;
     if (!usable)
         return MeasurementClass::Invalid;
-    const double delta = higher_is_better ? candidate - baseline : baseline - candidate;
-    if (delta > tolerance)
+    const double improvement = candidate - baseline;
+    const double decline = baseline - candidate;
+    const double delta = higher_is_better ? improvement : decline;
+    const bool improved = delta > tolerance;
+    if (improved)
         return MeasurementClass::Improvement;
-    if (-delta > tolerance)
+    const bool regressed = -delta > tolerance;
+    if (regressed)
         return MeasurementClass::Regression;
     return MeasurementClass::Inconclusive;
 }
@@ -84,7 +97,9 @@ MeasurementClass classify_measurement(double baseline, double candidate, double 
 DomainResult confine_candidate(const std::filesystem::path& worktree,
                                const std::filesystem::path& evaluator,
                                const std::filesystem::path& candidate) {
-    const bool contained = inside_path(worktree, candidate) && !inside_path(evaluator, candidate);
+    const bool in_worktree = inside_path(worktree, candidate);
+    const bool on_evaluator = inside_path(evaluator, candidate);
+    const bool contained = in_worktree && !on_evaluator;
     if (!contained)
         return DomainResult::refused("research candidate leaves its worktree");
     return DomainResult::accepted();
@@ -93,19 +108,24 @@ DomainResult confine_candidate(const std::filesystem::path& worktree,
 DomainResult ResearchCoordinator::admit(const ResearchSession& session, const AttemptIntent& intent,
                                         const std::vector<std::string>& completed_legs,
                                         std::uint32_t admitted) const {
-    const DomainResult attempt = validate_research_id(intent.attempt_id);
+    DomainResult attempt = validate_research_id(intent.attempt_id);
     if (!attempt.ok())
         return attempt;
     if (intent.research_id != session.charter().id)
         return DomainResult::invalid("research id does not match the session");
     if (intent.charter_revision != session.charter().revision)
         return DomainResult::stale("charter revision does not match the session");
-    if (!executing(session))
+    const std::optional<ResearchPlan> plan = session.plan();
+    if (!plan.has_value())
         return DomainResult::refused("research is not executing");
-    const ResearchLeg* leg = find_leg(*session.plan(), intent.leg_id);
+    const bool executing_phase = session.phase() == ResearchPhase::Execute;
+    if (!executing_phase)
+        return DomainResult::refused("research is not executing");
+    const ResearchLeg* leg = find_leg(*plan, intent.leg_id);
     if (leg == nullptr)
         return DomainResult::invalid("research leg is not in the plan");
-    if (!dependency_done(*leg, completed_legs))
+    const bool ready = dependency_done(*leg, completed_legs);
+    if (!ready)
         return DomainResult::refused("research leg dependency is not done");
     if (admitted >= session.charter().limits.max_concurrent_legs)
         return DomainResult::refused("research concurrency limit is reached");
@@ -121,20 +141,25 @@ constexpr int kSchema = 1;
 
 bool result_name(std::string_view name) {
     constexpr std::string_view suffix = ".result.json";
-    return name.size() >= suffix.size() &&
-           name.compare(name.size() - suffix.size(), suffix.size(), suffix) == 0;
+    const bool long_enough = name.size() >= suffix.size();
+    if (!long_enough)
+        return false;
+    return name.compare(name.size() - suffix.size(), suffix.size(), suffix) == 0;
 }
 
 bool json_name(std::string_view name) {
     constexpr std::string_view suffix = ".json";
-    return name.size() > suffix.size() &&
-           name.compare(name.size() - suffix.size(), suffix.size(), suffix) == 0;
+    const bool long_enough = name.size() > suffix.size();
+    if (!long_enough)
+        return false;
+    return name.compare(name.size() - suffix.size(), suffix.size(), suffix) == 0;
 }
 
 fs::path attempt_file(const fs::path& root, std::string_view research_id,
                       std::string_view attempt_id, bool result) {
     std::string name(attempt_id);
-    name += result ? ".result.json" : ".json";
+    const char* suffix = result ? ".result.json" : ".json";
+    name += suffix;
     return root / std::string(research_id) / "attempts" / name;
 }
 
@@ -148,43 +173,101 @@ std::string envelope(json payload) {
 
 std::optional<json> payload_of(const fs::path& path) {
     std::ifstream in(path);
-    if (!in)
+    const bool opened = static_cast<bool>(in);
+    if (!opened)
         return std::nullopt;
     const std::string bytes((std::istreambuf_iterator<char>(in)), {});
     const json body = json::parse(bytes, nullptr, false);
-    const bool shaped = body.is_object() && body.value("schema", 0) == kSchema &&
-                        body.contains("checksum") && body["checksum"].is_string() &&
-                        body.contains("payload") && body["payload"].is_object();
-    if (!shaped)
+    const bool object = body.is_object();
+    if (!object)
         return std::nullopt;
-    if (body["checksum"].get<std::string>() != agent::sha256_hex(body["payload"].dump()))
+    const int schema = body.value("schema", 0);
+    if (schema != kSchema)
+        return std::nullopt;
+    const bool checksum_present = body.contains("checksum");
+    if (!checksum_present)
+        return std::nullopt;
+    const bool checksum_text = body["checksum"].is_string();
+    if (!checksum_text)
+        return std::nullopt;
+    const bool payload_present = body.contains("payload");
+    if (!payload_present)
+        return std::nullopt;
+    const bool payload_object = body["payload"].is_object();
+    if (!payload_object)
+        return std::nullopt;
+    const std::string checksum = body["checksum"].get<std::string>();
+    const std::string actual = agent::sha256_hex(body["payload"].dump());
+    if (checksum != actual)
         return std::nullopt;
     return body["payload"];
 }
 
 bool identified(std::string_view research_id, std::string_view attempt_id) {
-    return validate_research_id(research_id).ok() && validate_research_id(attempt_id).ok();
+    const DomainResult research = validate_research_id(research_id);
+    const DomainResult attempt = validate_research_id(attempt_id);
+    return research.ok() && attempt.ok();
+}
+
+struct ReservationFile {
+    fs::path path;
+    std::string name;
+    json payload;
+};
+
+std::vector<fs::directory_entry> entries_in(const fs::path& dir) {
+    std::vector<fs::directory_entry> entries;
+    const bool directory = fs::is_directory(dir);
+    if (!directory)
+        return entries;
+    fs::directory_iterator it(dir);
+    const fs::directory_iterator end;
+    bool more = it != end;
+    while (more) {
+        entries.push_back(*it);
+        ++it;
+        more = it != end;
+    }
+    return entries;
+}
+
+std::vector<ReservationFile> reservations(const fs::path& dir) {
+    std::vector<ReservationFile> found;
+    const std::vector<fs::directory_entry> entries = entries_in(dir);
+    std::size_t index = 0;
+    while (index < entries.size()) {
+        const fs::directory_entry& entry = entries[index];
+        ++index;
+        const bool regular = entry.is_regular_file();
+        const std::string name = entry.path().filename().string();
+        const bool result = result_name(name);
+        const bool json_file = json_name(name);
+        const bool reservation = regular && !result && json_file;
+        if (!reservation)
+            continue;
+        const std::optional<json> payload = payload_of(entry.path());
+        if (!payload)
+            continue;
+        found.push_back(ReservationFile{entry.path(), name, *payload});
+    }
+    return found;
 }
 
 std::uint64_t reserved_tokens(const fs::path& root, std::string_view research_id) {
     std::uint64_t spent = 0;
-    const fs::path dir = root / std::string(research_id) / "attempts";
-    std::error_code ec;
-    if (!fs::is_directory(dir, ec))
-        return spent;
-    for (fs::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
-        const std::string name = it->path().filename().string();
-        if (!it->is_regular_file() || result_name(name) || !json_name(name))
+    const std::vector<ReservationFile> files =
+        reservations(root / std::string(research_id) / "attempts");
+    std::size_t index = 0;
+    while (index < files.size()) {
+        const json& payload = files[index].payload;
+        ++index;
+        const bool present = payload.contains("token_reserve");
+        if (!present)
             continue;
-        const std::optional<json> payload = payload_of(it->path());
-        const bool counted = payload && payload->contains("token_reserve") &&
-                             (*payload)["token_reserve"].is_number_unsigned();
-        if (!counted)
+        const bool number = payload["token_reserve"].is_number_unsigned();
+        if (!number)
             continue;
-        const auto tokens = (*payload)["token_reserve"].get<std::uint64_t>();
-        spent = tokens > std::numeric_limits<std::uint64_t>::max() - spent
-                    ? std::numeric_limits<std::uint64_t>::max()
-                    : spent + tokens;
+        spent += payload["token_reserve"].get<std::uint64_t>();
     }
     return spent;
 }
@@ -192,16 +275,13 @@ std::uint64_t reserved_tokens(const fs::path& root, std::string_view research_id
 std::uint32_t attempts_for_leg(const fs::path& root, std::string_view research_id,
                                std::string_view leg_id) {
     std::uint32_t count = 0;
-    const fs::path dir = root / std::string(research_id) / "attempts";
-    std::error_code ec;
-    if (!fs::is_directory(dir, ec))
-        return count;
-    for (fs::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
-        const std::string name = it->path().filename().string();
-        if (!it->is_regular_file() || result_name(name) || !json_name(name))
-            continue;
-        const std::optional<json> payload = payload_of(it->path());
-        if (payload && payload->value("leg_id", std::string()) == leg_id)
+    const std::vector<ReservationFile> files =
+        reservations(root / std::string(research_id) / "attempts");
+    std::size_t index = 0;
+    while (index < files.size()) {
+        const bool same_leg = files[index].payload.value("leg_id", std::string()) == leg_id;
+        ++index;
+        if (same_leg)
             ++count;
     }
     return count;
@@ -209,37 +289,26 @@ std::uint32_t attempts_for_leg(const fs::path& root, std::string_view research_i
 
 bool leg_settled(const fs::path& root, std::string_view research_id, std::string_view leg_id) {
     const fs::path dir = root / std::string(research_id) / "attempts";
-    std::error_code ec;
-    if (!fs::is_directory(dir, ec))
-        return false;
-    for (fs::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
-        const std::string name = it->path().filename().string();
-        if (!it->is_regular_file() || result_name(name) || !json_name(name))
-            continue;
-        const std::optional<json> payload = payload_of(it->path());
-        if (!payload || payload->value("leg_id", std::string()) != leg_id)
-            continue;
-        const std::string result = name.substr(0, name.size() - 5) + ".result.json";
-        if (fs::is_regular_file(dir / result))
-            return true;
-    }
-    return false;
+    const std::vector<ReservationFile> files = reservations(dir);
+    return std::any_of(files.begin(), files.end(), [&](const ReservationFile& file) {
+        const bool same_leg = file.payload.value("leg_id", std::string()) == leg_id;
+        const std::string result = file.name.substr(0, file.name.size() - 5) + ".result.json";
+        const bool settled = fs::is_regular_file(dir / result);
+        return same_leg && settled;
+    });
 }
 
 std::uint64_t directory_bytes(const fs::path& dir) {
     std::uint64_t total = 0;
-    std::error_code ec;
-    if (!fs::is_directory(dir, ec))
-        return total;
-    for (fs::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
-        if (!it->is_regular_file())
+    const std::vector<fs::directory_entry> entries = entries_in(dir);
+    std::size_t index = 0;
+    while (index < entries.size()) {
+        const fs::directory_entry& entry = entries[index];
+        ++index;
+        const bool regular = entry.is_regular_file();
+        if (!regular)
             continue;
-        std::error_code size_ec;
-        const auto size = fs::file_size(it->path(), size_ec);
-        if (size_ec)
-            continue;
-        const auto room = std::numeric_limits<std::uint64_t>::max() - total;
-        total = size > room ? std::numeric_limits<std::uint64_t>::max() : total + size;
+        total += static_cast<std::uint64_t>(fs::file_size(entry.path()));
     }
     return total;
 }
@@ -259,9 +328,11 @@ DomainResult commit_reservation(const fs::path& root, const fs::path& path,
     payload["leg_id"] = intent.leg_id;
     payload["research_id"] = intent.research_id;
     const std::string body = envelope(std::move(payload));
-    if (!fits_storage(root, intent.research_id, budget, body.size()))
+    const bool room = fits_storage(root, intent.research_id, budget, body.size());
+    if (!room)
         return DomainResult::refused("research storage budget is exhausted");
-    if (!commit_exclusive(path, body))
+    const bool stored = commit_exclusive(path, body);
+    if (!stored)
         return DomainResult::refused("research attempt cannot be reserved");
     return DomainResult::accepted();
 }
@@ -270,28 +341,19 @@ bool within_budget(std::uint64_t spent, std::uint64_t reserve, std::uint64_t bud
     return reserve <= budget && spent <= budget - reserve;
 }
 
-void consider(const fs::directory_entry& entry, std::vector<AttemptReservation>& pending) {
-    if (!entry.is_regular_file())
-        return;
-    const std::string name = entry.path().filename().string();
-    if (result_name(name) || !json_name(name))
-        return;
-    const std::optional<json> payload = payload_of(entry.path());
-    if (!payload)
-        return;
-    const std::string settled = name.substr(0, name.size() - 5) + ".result.json";
-    if (fs::is_regular_file(entry.path().parent_path() / settled))
-        return;
-    try {
-        AttemptReservation row;
-        row.intent.research_id = payload->at("research_id").get<std::string>();
-        row.intent.leg_id = payload->at("leg_id").get<std::string>();
-        row.intent.attempt_id = payload->at("attempt_id").get<std::string>();
-        row.intent.charter_revision = payload->at("charter_revision").get<std::uint32_t>();
-        pending.push_back(std::move(row));
-    } catch (const json::exception&) {
-        return;
-    }
+AttemptReservation reservation_of(const ReservationFile& file) {
+    AttemptReservation row;
+    row.intent.research_id = file.payload.at("research_id").get<std::string>();
+    row.intent.leg_id = file.payload.at("leg_id").get<std::string>();
+    row.intent.attempt_id = file.payload.at("attempt_id").get<std::string>();
+    row.intent.charter_revision = file.payload.at("charter_revision").get<std::uint32_t>();
+    return row;
+}
+
+bool still_open(const fs::path& dir, const ReservationFile& file) {
+    const std::string result = file.name.substr(0, file.name.size() - 5) + ".result.json";
+    const bool settled = fs::is_regular_file(dir / result);
+    return !settled;
 }
 
 } // namespace
@@ -301,72 +363,85 @@ AttemptLedger::AttemptLedger(std::filesystem::path root) : root_(std::move(root)
 DomainResult AttemptLedger::reserve(const ResearchSession& session, const AttemptIntent& intent,
                                     const std::vector<std::string>& completed_legs,
                                     std::optional<std::uint64_t> elapsed_seconds) const {
-    if (!identified(intent.research_id, intent.attempt_id))
+    const bool named = identified(intent.research_id, intent.attempt_id);
+    if (!named)
         return DomainResult::invalid("research attempt id is invalid");
     if (!elapsed_seconds.has_value())
         return DomainResult::refused("research wall time is unknown");
-    if (*elapsed_seconds > session.charter().limits.wall_seconds)
+    const std::uint64_t elapsed = *elapsed_seconds;
+    if (elapsed > session.charter().limits.wall_seconds)
         return DomainResult::refused("research wall time is exhausted");
     const fs::path dir = root_ / intent.research_id / "attempts";
-    if (!agent::ensure_private_dir(dir.string()))
+    const bool directory = agent::ensure_private_dir(dir.string());
+    if (!directory)
         return DomainResult::refused("research attempt directory cannot be created");
     const auto admitted = static_cast<std::uint32_t>(open(intent.research_id).size());
-    const DomainResult decision =
-        ResearchCoordinator{}.admit(session, intent, completed_legs, admitted);
+    DomainResult decision = ResearchCoordinator{}.admit(session, intent, completed_legs, admitted);
     if (!decision.ok())
         return decision;
     const std::uint64_t spent = reserved_tokens(root_, intent.research_id);
-    if (!within_budget(spent, intent.token_reserve, session.charter().limits.token_budget))
+    const bool affordable =
+        within_budget(spent, intent.token_reserve, session.charter().limits.token_budget);
+    if (!affordable)
         return DomainResult::refused("research token budget is exhausted");
     const std::uint32_t used = attempts_for_leg(root_, intent.research_id, intent.leg_id);
     if (used >= kMaxAttemptsPerLeg)
         return DomainResult::refused("research leg retry limit is reached");
     const fs::path path = attempt_file(root_, intent.research_id, intent.attempt_id, false);
-    if (fs::exists(path))
-        return DomainResult::refused("research attempt is already reserved");
     return commit_reservation(root_, path, intent, session.charter().limits.storage_bytes);
 }
 
 DomainResult AttemptLedger::settle(std::string_view research_id, std::string_view attempt_id,
                                    bool succeeded) const {
-    if (!identified(research_id, attempt_id))
+    const bool named = identified(research_id, attempt_id);
+    if (!named)
         return DomainResult::invalid("research attempt id is invalid");
     const fs::path reserved = attempt_file(root_, research_id, attempt_id, false);
-    std::error_code ec;
-    if (!fs::is_regular_file(reserved, ec))
+    const bool stored = fs::is_regular_file(reserved);
+    if (!stored)
         return DomainResult::invalid("research attempt is missing");
     const fs::path result = attempt_file(root_, research_id, attempt_id, true);
-    if (fs::exists(result))
-        return DomainResult::refused("research attempt is already settled");
     json payload;
     payload["attempt_id"] = std::string(attempt_id);
     payload["succeeded"] = succeeded;
-    if (!commit_exclusive(result, envelope(std::move(payload))))
+    const bool written = commit_exclusive(result, envelope(std::move(payload)));
+    if (!written)
         return DomainResult::refused("research attempt result cannot be stored");
     return DomainResult::accepted();
 }
 
 DomainResult AttemptLedger::reconcile(std::string_view research_id,
                                       std::string_view attempt_id) const {
-    if (!identified(research_id, attempt_id))
+    const bool named = identified(research_id, attempt_id);
+    if (!named)
         return DomainResult::invalid("research attempt id is invalid");
     const fs::path reserved = attempt_file(root_, research_id, attempt_id, false);
-    std::error_code ec;
-    if (!fs::is_regular_file(reserved, ec))
+    const bool stored = fs::is_regular_file(reserved);
+    if (!stored)
         return DomainResult::invalid("research attempt is missing");
     const fs::path result = attempt_file(root_, research_id, attempt_id, true);
-    if (!fs::is_regular_file(result, ec))
+    const bool known = fs::is_regular_file(result);
+    if (!known)
         return DomainResult::refused("research attempt result is unknown");
     return DomainResult::accepted();
 }
 
 DomainResult AttemptLedger::conclude(const ResearchSession& session) const {
-    if (!executing(session))
+    const std::optional<ResearchPlan> plan = session.plan();
+    if (!plan.has_value())
         return DomainResult::refused("research is not executing");
-    if (!open(session.charter().id).empty())
+    const bool executing_phase = session.phase() == ResearchPhase::Execute;
+    if (!executing_phase)
+        return DomainResult::refused("research is not executing");
+    const bool pending = !open(session.charter().id).empty();
+    if (pending)
         return DomainResult::refused("research attempt is still open");
-    for (const ResearchLeg& leg : session.plan()->legs) {
-        if (!leg_settled(root_, session.charter().id, leg.id))
+    std::size_t index = 0;
+    while (index < plan->legs.size()) {
+        const ResearchLeg& leg = plan->legs[index];
+        ++index;
+        const bool settled = leg_settled(root_, session.charter().id, leg.id);
+        if (!settled)
             return DomainResult::refused("research leg is not settled");
     }
     return DomainResult::accepted();
@@ -374,14 +449,23 @@ DomainResult AttemptLedger::conclude(const ResearchSession& session) const {
 
 std::vector<AttemptReservation> AttemptLedger::open(std::string_view research_id) const {
     std::vector<AttemptReservation> pending;
-    if (!validate_research_id(research_id).ok())
+    const DomainResult id = validate_research_id(research_id);
+    if (!id.ok())
         return pending;
     const fs::path dir = root_ / std::string(research_id) / "attempts";
-    std::error_code ec;
-    if (!fs::is_directory(dir, ec))
-        return pending;
-    for (fs::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec))
-        consider(*it, pending);
+    const std::vector<ReservationFile> files = reservations(dir);
+    std::size_t index = 0;
+    while (index < files.size()) {
+        const ReservationFile& file = files[index];
+        ++index;
+        const bool open_attempt = still_open(dir, file);
+        if (!open_attempt)
+            continue;
+        const bool named = file.payload.contains("research_id");
+        if (!named)
+            continue;
+        pending.push_back(reservation_of(file));
+    }
     return pending;
 }
 

@@ -6477,6 +6477,60 @@ TEST(build_provenance_reads_the_running_binary) {
     ASSERT(!b.source_revision.empty());
 }
 
+TEST(build_provenance_keeps_a_stale_binary_distinct_from_a_clean_checkout) {
+    bench::BuildProvenance match;
+    match.source_observed = true;
+    match.source_dirty = false;
+    match.source_revision = "abc";
+    bench::bind_binary_provenance(match, "abc");
+    ASSERT(match.binary_matches_checkout);
+    ASSERT_EQ(match.compiled_revision, std::string("abc"));
+
+    bench::BuildProvenance stale;
+    stale.source_observed = true;
+    stale.source_dirty = false;
+    stale.source_revision = "def";
+    stale.attestation = "reproducible";
+    bench::bind_binary_provenance(stale, "abc");
+    ASSERT(!stale.binary_matches_checkout);
+    ASSERT_EQ(stale.source_revision, std::string("def"));
+    ASSERT_EQ(stale.compiled_revision, std::string("abc"));
+    ASSERT(stale.attestation != "reproducible");
+
+    bench::BuildProvenance dirty;
+    dirty.source_observed = true;
+    dirty.source_dirty = true;
+    dirty.source_revision = "abc";
+    bench::bind_binary_provenance(dirty, "abc");
+    ASSERT(!dirty.binary_matches_checkout);
+
+    bench::BuildProvenance unknown;
+    bench::bind_binary_provenance(unknown, "abc");
+    ASSERT(!unknown.binary_matches_checkout);
+    ASSERT_EQ(unknown.compiled_revision, std::string("abc"));
+}
+
+TEST(compiled_source_revision_names_a_clean_build) {
+    const std::string revision = agent::kSourceRevision;
+    ASSERT_EQ(revision.size(), 40u);
+    for (const char c : revision)
+        ASSERT((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'));
+    const bench::BuildProvenance built = bench::observe_build(fs::current_path().string());
+    ASSERT_EQ(built.compiled_revision, revision);
+}
+
+TEST(bench_report_omits_an_endpoint_that_carries_a_secret) {
+    ASSERT_EQ(bench::public_endpoint("http://127.0.0.1:8081/v1"),
+              std::string("http://127.0.0.1:8081/v1"));
+    ASSERT(bench::public_endpoint("http://127.0.0.1:8081/v1?token=secret").empty());
+    ASSERT(bench::public_endpoint("http://127.0.0.1:8081/v1#token").empty());
+    ASSERT(bench::public_endpoint("http://token@127.0.0.1:8081/v1").empty());
+    bench::RunMeta meta;
+    meta.api_base = "http://127.0.0.1:8081/v1?token=secret";
+    const std::string json = bench::render_json({}, meta);
+    ASSERT(json.find("token=secret") == std::string::npos);
+}
+
 TEST(scenario_loader_rejects_an_invalid_policy) {
     const std::string dir = tmp_dir("invalid_policy");
     write_file(dir + "/s.json", R"({

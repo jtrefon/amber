@@ -2,10 +2,16 @@
 #include "plugins/research/research_domain.h"
 #include "tests/test_util.h"
 
+#include "agent/sha256.h"
+
+#include <nlohmann/json.hpp>
+
 #include <filesystem>
+#include <fstream>
 #include <limits>
 #include <optional>
 #include <string>
+#include <sys/stat.h>
 
 using agent::plugins::research::AttemptIntent;
 using agent::plugins::research::AttemptLedger;
@@ -61,6 +67,17 @@ std::optional<ResearchSession> executing_session(ResearchCharter charter = coord
     return session;
 }
 
+std::optional<ResearchSession> planned_session() {
+    std::optional<ResearchSession> session = ResearchSession::create(coordinator_charter());
+    if (!session || !session->submit_for_approval().ok())
+        return std::nullopt;
+    if (!session->approve({session->charter().revision, session->digest()}).ok())
+        return std::nullopt;
+    if (!session->adopt_plan(two_leg_plan(), 0).ok())
+        return std::nullopt;
+    return session;
+}
+
 AttemptIntent candidate_intent(const ResearchSession& session) {
     AttemptIntent intent;
     intent.research_id = session.charter().id;
@@ -92,7 +109,13 @@ TEST(research_coordinator_refuses_a_leg_until_its_dependency_is_done) {
     stale.charter_revision = intent.charter_revision + 1;
     const auto behind = coordinator.admit(*session, stale, {"leg-baseline"}, 0);
     ASSERT_TRUE(behind.status == DomainStatus::Stale);
+}
 
+TEST(research_coordinator_refuses_a_leg_outside_the_plan) {
+    const std::optional<ResearchSession> session = executing_session();
+    ASSERT_TRUE(session.has_value());
+    ResearchCoordinator coordinator;
+    const AttemptIntent intent = candidate_intent(*session);
     AttemptIntent foreign = intent;
     foreign.research_id = "other-research";
     ASSERT_TRUE(coordinator.admit(*session, foreign, {"leg-baseline"}, 0).status ==
@@ -136,12 +159,23 @@ TEST(research_attempt_stays_reserved_until_a_result_is_recorded) {
     ASSERT_TRUE(restarted.reserve(*session, second, {}).status == DomainStatus::Refused);
     ASSERT_TRUE(restarted.reserve(*session, intent, {"leg-baseline"}).status ==
                 DomainStatus::Refused);
+    fs::remove_all(root);
+}
 
-    ASSERT_TRUE(restarted.settle(session->charter().id, intent.attempt_id, true).ok());
-    ASSERT_TRUE(restarted.open(session->charter().id).empty());
-    ASSERT_TRUE(restarted.settle(session->charter().id, intent.attempt_id, false).status ==
+TEST(research_attempt_settles_once) {
+    namespace fs = std::filesystem;
+    const fs::path root = fs::temp_directory_path() / "amber-research-attempt-settle";
+    fs::remove_all(root);
+    const std::optional<ResearchSession> session = executing_session();
+    ASSERT_TRUE(session.has_value());
+    const AttemptIntent intent = candidate_intent(*session);
+    AttemptLedger ledger(root);
+    ASSERT_TRUE(ledger.reserve(*session, intent, {"leg-baseline"}).ok());
+    ASSERT_TRUE(ledger.settle(session->charter().id, intent.attempt_id, true).ok());
+    ASSERT_TRUE(ledger.open(session->charter().id).empty());
+    ASSERT_TRUE(ledger.settle(session->charter().id, intent.attempt_id, false).status ==
                 DomainStatus::Refused);
-    ASSERT_TRUE(restarted.settle(session->charter().id, "attempt-missing", false).status ==
+    ASSERT_TRUE(ledger.settle(session->charter().id, "attempt-missing", false).status ==
                 DomainStatus::Invalid);
     fs::remove_all(root);
 }
@@ -229,7 +263,21 @@ TEST(research_conclusion_waits_until_every_leg_is_settled) {
     ASSERT_TRUE(ledger.reserve(*session, baseline, {}).ok());
     ASSERT_TRUE(ledger.settle(session->charter().id, baseline.attempt_id, true).ok());
     ASSERT_TRUE(ledger.conclude(*session).status == DomainStatus::Refused);
+    fs::remove_all(root);
+}
 
+TEST(research_conclusion_accepts_a_session_whose_legs_are_settled) {
+    namespace fs = std::filesystem;
+    const fs::path root = fs::temp_directory_path() / "amber-research-attempt-conclude-done";
+    fs::remove_all(root);
+    const std::optional<ResearchSession> session = executing_session();
+    ASSERT_TRUE(session.has_value());
+    AttemptLedger ledger(root);
+    AttemptIntent baseline = candidate_intent(*session);
+    baseline.leg_id = "leg-baseline";
+    baseline.attempt_id = "attempt-base";
+    ASSERT_TRUE(ledger.reserve(*session, baseline, {}).ok());
+    ASSERT_TRUE(ledger.settle(session->charter().id, baseline.attempt_id, true).ok());
     const AttemptIntent candidate = candidate_intent(*session);
     ASSERT_TRUE(ledger.reserve(*session, candidate, {"leg-baseline"}).ok());
     ASSERT_TRUE(ledger.conclude(*session).status == DomainStatus::Refused);
@@ -277,7 +325,7 @@ TEST(research_attempt_stops_when_the_storage_budget_is_spent) {
     ASSERT_TRUE(ledger.reserve(*session, intent, {}).status == DomainStatus::Refused);
 
     ResearchCharter roomy = coordinator_charter();
-    roomy.limits.storage_bytes = 64 * 1024;
+    roomy.limits.storage_bytes = 64ull * 1024;
     const std::optional<ResearchSession> wide = executing_session(roomy);
     ASSERT_TRUE(wide.has_value());
     AttemptIntent fits = candidate_intent(*wide);
@@ -299,6 +347,7 @@ TEST(research_candidate_cannot_reach_the_evaluator_or_leave_the_worktree) {
     fs::create_directories(candidate);
     fs::create_directories(outside);
     fs::create_symlink(outside, worktree / "leak");
+    fs::create_symlink(worktree / "loop", worktree / "loop");
 
     ASSERT_TRUE(confine_candidate(worktree, evaluator, candidate).ok());
     ASSERT_TRUE(confine_candidate(worktree, evaluator, evaluator).status == DomainStatus::Refused);
@@ -309,6 +358,8 @@ TEST(research_candidate_cannot_reach_the_evaluator_or_leave_the_worktree) {
         confine_candidate(worktree, evaluator, candidate / ".." / ".." / "outside").status ==
         DomainStatus::Refused);
     ASSERT_TRUE(confine_candidate(worktree, evaluator, worktree / "leak").status ==
+                DomainStatus::Refused);
+    ASSERT_TRUE(confine_candidate(worktree, evaluator, worktree / "loop").status ==
                 DomainStatus::Refused);
     fs::remove_all(root);
 }
@@ -322,4 +373,127 @@ TEST(research_measurement_classifies_a_matched_baseline) {
     ASSERT_TRUE(classify_measurement(0, 0, -1, true) == MeasurementClass::Invalid);
     const double missing = std::numeric_limits<double>::quiet_NaN();
     ASSERT_TRUE(classify_measurement(missing, 1, 1, true) == MeasurementClass::Invalid);
+}
+
+TEST(research_measurement_rejects_a_non_finite_candidate_or_tolerance) {
+    const double missing = std::numeric_limits<double>::quiet_NaN();
+    ASSERT_TRUE(classify_measurement(1, missing, 1, true) == MeasurementClass::Invalid);
+    ASSERT_TRUE(classify_measurement(1, 1, missing, true) == MeasurementClass::Invalid);
+}
+
+TEST(research_coordinator_refuses_work_before_execution) {
+    const std::optional<ResearchSession> drafted = ResearchSession::create(coordinator_charter());
+    ASSERT_TRUE(drafted.has_value());
+    ResearchCoordinator coordinator;
+    const AttemptIntent drafted_intent = candidate_intent(*drafted);
+    ASSERT_TRUE(coordinator.admit(*drafted, drafted_intent, {}, 0).status == DomainStatus::Refused);
+    AttemptLedger ledger(std::filesystem::temp_directory_path() /
+                         "amber-research-before-execution");
+    ASSERT_TRUE(ledger.conclude(*drafted).status == DomainStatus::Refused);
+
+    const std::optional<ResearchSession> planned = planned_session();
+    ASSERT_TRUE(planned.has_value());
+    const AttemptIntent intent = candidate_intent(*planned);
+    ASSERT_TRUE(coordinator.admit(*planned, intent, {"leg-baseline"}, 0).status ==
+                DomainStatus::Refused);
+    ASSERT_TRUE(ledger.conclude(*planned).status == DomainStatus::Refused);
+    std::filesystem::remove_all(std::filesystem::temp_directory_path() /
+                                "amber-research-before-execution");
+}
+
+TEST(research_attempt_rejects_a_malformed_id_and_an_oversized_reserve) {
+    namespace fs = std::filesystem;
+    const fs::path root = fs::temp_directory_path() / "amber-research-attempt-malformed";
+    fs::remove_all(root);
+    ResearchCharter charter = coordinator_charter();
+    charter.limits.token_budget = 10;
+    const std::optional<ResearchSession> session = executing_session(charter);
+    ASSERT_TRUE(session.has_value());
+    AttemptLedger ledger(root);
+    AttemptIntent foreign = candidate_intent(*session);
+    foreign.leg_id = "leg-baseline";
+    foreign.research_id = "Nope";
+    ASSERT_TRUE(ledger.reserve(*session, foreign, {}).status == DomainStatus::Invalid);
+    AttemptIntent malformed = candidate_intent(*session);
+    malformed.leg_id = "leg-baseline";
+    malformed.attempt_id = "Nope";
+    ASSERT_TRUE(ledger.reserve(*session, malformed, {}).status == DomainStatus::Invalid);
+    ASSERT_TRUE(ledger.settle(session->charter().id, "Nope", true).status == DomainStatus::Invalid);
+    ASSERT_TRUE(ledger.reconcile("Nope", "attempt-1").status == DomainStatus::Invalid);
+    ASSERT_TRUE(ledger.open("Nope").empty());
+    ASSERT_TRUE(ledger.reconcile(session->charter().id, "attempt-missing").status ==
+                DomainStatus::Invalid);
+    AttemptIntent oversized = candidate_intent(*session);
+    oversized.leg_id = "leg-baseline";
+    oversized.attempt_id = "attempt-huge";
+    oversized.token_reserve = 11;
+    ASSERT_TRUE(ledger.reserve(*session, oversized, {}).status == DomainStatus::Refused);
+    fs::remove_all(root);
+}
+
+TEST(research_attempt_ignores_a_file_that_is_not_a_reservation) {
+    namespace fs = std::filesystem;
+    const fs::path root = fs::temp_directory_path() / "amber-research-attempt-junk";
+    fs::remove_all(root);
+    ResearchCharter charter = coordinator_charter();
+    charter.limits.max_concurrent_legs = 2;
+    const std::optional<ResearchSession> session = executing_session(charter);
+    ASSERT_TRUE(session.has_value());
+    AttemptIntent intent = candidate_intent(*session);
+    intent.leg_id = "leg-baseline";
+    AttemptLedger ledger(root);
+    ASSERT_TRUE(ledger.reserve(*session, intent, {}).ok());
+
+    const fs::path dir = root / session->charter().id / "attempts";
+    std::ofstream(dir / "notes.txt") << "note";
+    std::ofstream(dir / "x") << "x";
+    fs::create_directory(dir / "nested");
+    std::ofstream(dir / "broken.json") << "{";
+    std::ofstream(dir / "schema.json") << R"({"schema":2})";
+    std::ofstream(dir / "nocheck.json") << R"({"schema":1})";
+    std::ofstream(dir / "badcheck.json") << R"({"schema":1,"checksum":1})";
+    std::ofstream(dir / "nopayload.json") << R"({"schema":1,"checksum":"abc"})";
+    std::ofstream(dir / "badpayload.json") << R"({"schema":1,"checksum":"abc","payload":1})";
+    nlohmann::json payload = {{"note", "kept"}};
+    nlohmann::json body;
+    body["schema"] = 1;
+    body["payload"] = payload;
+    body["checksum"] = agent::sha256_hex(payload.dump());
+    std::ofstream(dir / "notoken.json") << body.dump();
+    payload = {{"token_reserve", "many"}};
+    body["payload"] = payload;
+    body["checksum"] = agent::sha256_hex(payload.dump());
+    std::ofstream(dir / "texttoken.json") << body.dump();
+    body["checksum"] = std::string(64, '0');
+    std::ofstream(dir / "mismatch.json") << body.dump();
+    std::ofstream(dir / "locked.json") << "{}";
+    ::chmod((dir / "locked.json").c_str(), 0000);
+
+    ASSERT_TRUE(ledger.open(session->charter().id).size() == 1);
+    AttemptIntent second = intent;
+    second.attempt_id = "attempt-2";
+    ASSERT_TRUE(ledger.reserve(*session, second, {}).ok());
+    ASSERT_TRUE(ledger.settle(session->charter().id, intent.attempt_id, true).ok());
+    ASSERT_TRUE(ledger.reserve(*session, intent, {}).status == DomainStatus::Refused);
+    ASSERT_TRUE(ledger.settle(session->charter().id, intent.attempt_id, true).status ==
+                DomainStatus::Refused);
+    ASSERT_TRUE(ledger.settle(session->charter().id, "attempt-missing", false).status ==
+                DomainStatus::Invalid);
+    ::chmod((dir / "locked.json").c_str(), 0644);
+    fs::remove_all(root);
+}
+
+TEST(research_attempt_refuses_a_directory_it_cannot_create) {
+    namespace fs = std::filesystem;
+    const fs::path root = fs::temp_directory_path() / "amber-research-attempt-blocked";
+    fs::remove_all(root);
+    const std::optional<ResearchSession> session = executing_session();
+    ASSERT_TRUE(session.has_value());
+    fs::create_directories(root);
+    std::ofstream(root / session->charter().id) << "not a directory";
+    AttemptIntent intent = candidate_intent(*session);
+    intent.leg_id = "leg-baseline";
+    AttemptLedger ledger(root);
+    ASSERT_TRUE(ledger.reserve(*session, intent, {}).status == DomainStatus::Refused);
+    fs::remove_all(root);
 }

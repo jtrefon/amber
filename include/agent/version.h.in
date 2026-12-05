@@ -13,6 +13,11 @@ inline constexpr const char* kVersion = "@VERSION@";
 // Date this build was configured, e.g. "2026-07-17".
 inline constexpr const char* kBuildDate = "@BUILD_DATE@";
 
+// Git revision of a clean tree at configure time. Empty when the tree was
+// dirty or git could not name a commit. This is the binary's revision, not
+// the checkout observed later.
+inline constexpr const char* kSourceRevision = "@SOURCE_REVISION@";
+
 // Project home / source repository.
 inline constexpr const char* kRepo = "https://github.com/jtrefon/amber";
 
