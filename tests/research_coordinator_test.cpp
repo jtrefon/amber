@@ -46,8 +46,8 @@ ResearchPlan two_leg_plan() {
     return plan;
 }
 
-std::optional<ResearchSession> executing_session() {
-    std::optional<ResearchSession> session = ResearchSession::create(coordinator_charter());
+std::optional<ResearchSession> executing_session(ResearchCharter charter = coordinator_charter()) {
+    std::optional<ResearchSession> session = ResearchSession::create(std::move(charter));
     if (!session || !session->submit_for_approval().ok())
         return std::nullopt;
     if (!session->approve({session->charter().revision, session->digest()}).ok())
@@ -139,5 +139,29 @@ TEST(research_attempt_stays_reserved_until_a_result_is_recorded) {
                 DomainStatus::Refused);
     ASSERT_TRUE(restarted.settle(session->charter().id, "attempt-missing", false).status ==
                 DomainStatus::Invalid);
+    fs::remove_all(root);
+}
+
+TEST(research_attempt_does_not_refund_an_unknown_token_spend) {
+    namespace fs = std::filesystem;
+    const fs::path root = fs::temp_directory_path() / "amber-research-attempt-budget";
+    fs::remove_all(root);
+    ResearchCharter charter = coordinator_charter();
+    charter.limits.token_budget = 10;
+    charter.limits.max_concurrent_legs = 2;
+    const std::optional<ResearchSession> session = executing_session(charter);
+    ASSERT_TRUE(session.has_value());
+    AttemptIntent spent = candidate_intent(*session);
+    spent.leg_id = "leg-baseline";
+    spent.attempt_id = "attempt-spend";
+    spent.token_reserve = 10;
+    AttemptLedger ledger(root);
+    ASSERT_TRUE(ledger.reserve(*session, spent, {}).ok());
+    ASSERT_TRUE(ledger.settle(session->charter().id, spent.attempt_id, false).ok());
+
+    AttemptIntent retry = spent;
+    retry.attempt_id = "attempt-retry";
+    retry.token_reserve = 1;
+    ASSERT_TRUE(ledger.reserve(*session, retry, {}).status == DomainStatus::Refused);
     fs::remove_all(root);
 }

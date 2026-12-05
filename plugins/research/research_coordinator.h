@@ -18,6 +18,7 @@ struct AttemptIntent {
     std::string leg_id;
     std::string attempt_id;
     std::uint32_t charter_revision = 0;
+    std::uint64_t token_reserve = 0;
 };
 
 class ResearchCoordinator {
