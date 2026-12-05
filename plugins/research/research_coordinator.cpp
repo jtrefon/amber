@@ -158,6 +158,25 @@ std::uint32_t attempts_for_leg(const fs::path& root, std::string_view research_i
     return count;
 }
 
+bool leg_settled(const fs::path& root, std::string_view research_id, std::string_view leg_id) {
+    const fs::path dir = root / std::string(research_id) / "attempts";
+    std::error_code ec;
+    if (!fs::is_directory(dir, ec))
+        return false;
+    for (fs::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
+        const std::string name = it->path().filename().string();
+        if (!it->is_regular_file() || result_name(name) || !json_name(name))
+            continue;
+        const std::optional<json> payload = payload_of(it->path());
+        if (!payload || payload->value("leg_id", std::string()) != leg_id)
+            continue;
+        const std::string result = name.substr(0, name.size() - 5) + ".result.json";
+        if (fs::is_regular_file(dir / result))
+            return true;
+    }
+    return false;
+}
+
 bool within_budget(std::uint64_t spent, std::uint64_t reserve, std::uint64_t budget) {
     return reserve <= budget && spent <= budget - reserve;
 }
@@ -256,7 +275,14 @@ DomainResult AttemptLedger::reconcile(std::string_view research_id,
 }
 
 DomainResult AttemptLedger::conclude(const ResearchSession& session) const {
-    (void)session;
+    if (!executing(session))
+        return DomainResult::refused("research is not executing");
+    if (!open(session.charter().id).empty())
+        return DomainResult::refused("research attempt is still open");
+    for (const ResearchLeg& leg : session.plan()->legs) {
+        if (!leg_settled(root_, session.charter().id, leg.id))
+            return DomainResult::refused("research leg is not settled");
+    }
     return DomainResult::accepted();
 }
 
