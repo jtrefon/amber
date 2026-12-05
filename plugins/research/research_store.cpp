@@ -449,8 +449,6 @@ ResearchStore::ResearchStore(fs::path root, SnapshotFault fault)
     : root_(std::move(root)), fault_(fault) {}
 
 DomainResult ResearchStore::save(const ResearchSession& session) const {
-    if (fault_ != SnapshotFault::None)
-        return DomainResult::accepted();
     fs::path file;
     DomainResult located = snapshot_file(root_, session.charter().id, file);
     if (!located.ok())
@@ -464,8 +462,12 @@ DomainResult ResearchStore::save(const ResearchSession& session) const {
     if (!lock.held())
         return DomainResult::refused(lock.busy() ? "research snapshot is locked"
                                                  : "research snapshot lock failed");
+    if (fault_ == SnapshotFault::BeforeRename)
+        return DomainResult::refused("research snapshot failed before rename");
     if (!agent::write_private_file(file.string(), bytes))
         return DomainResult::refused("research snapshot cannot be written");
+    if (fault_ == SnapshotFault::AfterRename)
+        return DomainResult::refused("research snapshot failed after rename");
     if (!sync_directory(file.parent_path()))
         return DomainResult::refused("research directory could not be synced");
     return DomainResult::accepted();
