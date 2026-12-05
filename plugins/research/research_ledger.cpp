@@ -256,8 +256,11 @@ bool topic_hit(const EvidenceRecord& record, std::string_view topic) {
     return false;
 }
 
-bool selected(const EvidenceRecord& record, std::string_view leg_id, std::string_view topic) {
+bool selected(const EvidenceRecord& record, std::string_view leg_id, std::string_view topic,
+              std::string_view source) {
     if (!leg_id.empty() && record.leg_id != leg_id)
+        return false;
+    if (!source.empty() && record.provenance != source)
         return false;
     return topic_hit(record, topic);
 }
@@ -374,7 +377,6 @@ DomainResult EvidenceLedger::get(std::string_view research_id, std::string_view 
 std::vector<EvidenceRecord> EvidenceLedger::find(std::string_view research_id,
                                                  std::string_view leg_id, std::string_view topic,
                                                  std::string_view source) const {
-    (void)source;
     std::vector<EvidenceRecord> found;
     if (!validate_research_id(research_id).ok())
         return found;
@@ -393,7 +395,7 @@ std::vector<EvidenceRecord> EvidenceLedger::find(std::string_view research_id,
         EvidenceRecord record;
         if (!get(research_id, it->path().stem().string(), record).ok())
             continue;
-        if (selected(record, leg_id, topic))
+        if (selected(record, leg_id, topic, source))
             found.push_back(std::move(record));
     }
     return found;
