@@ -244,6 +244,24 @@ TEST(research_charter_validation_rejects_invalid_text) {
     charter.deliverables = {"ok", "  "};
     check(charter);
     charter = valid_charter();
+    charter.scope.clear();
+    check(charter);
+    charter = valid_charter();
+    charter.evidence_inclusion = " ";
+    check(charter);
+    charter = valid_charter();
+    charter.evidence_exclusion = "\t";
+    check(charter);
+    charter = valid_charter();
+    charter.stopping_criteria = "\n";
+    check(charter);
+    charter = valid_charter();
+    charter.evaluator.clear();
+    check(charter);
+    charter = valid_charter();
+    charter.baseline = "  ";
+    check(charter);
+    charter = valid_charter();
     charter.revision = 0;
     check(charter);
     charter = valid_charter();
@@ -1365,6 +1383,226 @@ TEST(research_snapshot_rejects_planless_pause_interrupt_and_completion) {
     ASSERT_TRUE(completed.begin_review().ok());
     ASSERT_TRUE(completed.complete().ok());
     expect_planless_rejected(completed);
+}
+
+void replace_payload_field(const fs::path& file, const char* field, nlohmann::json value) {
+    nlohmann::json envelope = read_snapshot(file);
+    envelope["payload"][field] = std::move(value);
+    write_snapshot(file, std::move(envelope));
+}
+
+TEST(research_snapshot_rejects_unknown_enums_and_a_broken_shape) {
+    const fs::path root = make_temp_root();
+    ResearchStore store(root);
+    ResearchSession session = active_session_with_plan();
+    ASSERT_TRUE(session.propose(proposal(1, 1, "A different approved question?")).ok());
+    ASSERT_TRUE(store.save(session).ok());
+    const fs::path file = root / session.charter().id / kSnapshotName;
+    const std::string id = session.charter().id;
+
+    const char* fields[] = {"state",       "phase",       "paused_phase", "proposal_return_phase",
+                            "resume_kind", "resume_phase"};
+    for (const char* field : fields) {
+        ASSERT_TRUE(store.save(session).ok());
+        replace_payload_field(file, field, "not-a-value");
+        expect_load_invalid(store, id);
+    }
+
+    ASSERT_TRUE(store.save(session).ok());
+    replace_payload_field(file, "proposal", nullptr);
+    expect_load_invalid(store, id);
+
+    ASSERT_TRUE(store.save(session).ok());
+    nlohmann::json envelope = read_snapshot(file);
+    envelope["payload"]["charter"]["question"] = "";
+    write_snapshot(file, envelope);
+    expect_load_invalid(store, id);
+
+    ASSERT_TRUE(store.save(session).ok());
+    envelope = read_snapshot(file);
+    envelope["payload"]["proposal"]["charter"]["question"] = "";
+    write_snapshot(file, envelope);
+    expect_load_invalid(store, id);
+
+    ASSERT_TRUE(store.save(session).ok());
+    envelope = read_snapshot(file);
+    envelope["payload"]["charter"]["limits"]["max_legs"] = 0;
+    write_snapshot(file, envelope);
+    expect_load_invalid(store, id);
+
+    ASSERT_TRUE(store.save(session).ok());
+    envelope = read_snapshot(file);
+    nlohmann::json decisions = nlohmann::json::array();
+    for (int i = 0; i < 257; ++i) {
+        decisions.push_back({{"accepted", false},
+                             {"base_charter_revision", 1},
+                             {"proposal_revision", 1},
+                             {"rationale", "no"},
+                             {"resulting_charter_revision", 1}});
+    }
+    envelope["payload"]["decisions"] = std::move(decisions);
+    write_snapshot(file, std::move(envelope));
+    expect_load_invalid(store, id);
+
+    ASSERT_TRUE(store.save(session).ok());
+    replace_payload_field(file, "outcome_reason", std::string(kMaxReasonBytes + 1, 'x'));
+    expect_load_invalid(store, id);
+
+    fs::remove_all(root);
+
+    const fs::path draft_root = make_temp_root();
+    ResearchStore drafts(draft_root);
+    ResearchSession draft = valid_session();
+    ASSERT_TRUE(drafts.save(draft).ok());
+    const fs::path draft_file = draft_root / draft.charter().id / kSnapshotName;
+    nlohmann::json moved = read_snapshot(draft_file);
+    moved["payload"]["charter"]["id"] = "other-research";
+    write_snapshot(draft_file, std::move(moved));
+    expect_load_invalid(drafts, draft.charter().id);
+    fs::remove_all(draft_root);
+}
+
+TEST(research_snapshot_accepts_an_interrupted_decision_without_a_plan) {
+    const fs::path root = make_temp_root();
+    ResearchStore store(root);
+    ResearchSession session = active_session_with_plan();
+    ASSERT_TRUE(session.propose(proposal(1, 1, "A different approved question?")).ok());
+    ASSERT_TRUE(session.interrupt("decision parked").ok());
+    ASSERT_TRUE(store.save(session).ok());
+    const fs::path file = root / session.charter().id / kSnapshotName;
+    replace_payload_field(file, "plan", nullptr);
+    const StoredResearch loaded = store.load(session.charter().id);
+    ASSERT_TRUE(loaded.result.ok());
+    ASSERT_TRUE(loaded.session.has_value());
+    ASSERT_EQ(loaded.session->state(), ResearchState::Interrupted);
+    fs::remove_all(root);
+}
+
+TEST(research_snapshot_rejects_a_missing_or_unreadable_file) {
+    const fs::path root = make_temp_root();
+    ResearchStore store(root);
+    const StoredResearch missing = store.load("missing-research");
+    ASSERT_EQ(missing.result.status, DomainStatus::Invalid);
+
+    ResearchSession session = valid_session();
+    ASSERT_TRUE(store.save(session).ok());
+    const fs::path dir = root / session.charter().id;
+    const fs::path file = dir / kSnapshotName;
+    const fs::path aside = dir / "kept.json";
+    fs::rename(file, aside);
+    fs::create_symlink(aside, file);
+    expect_load_invalid(store, session.charter().id);
+    fs::remove(file);
+    fs::rename(aside, file);
+
+    fs::remove(file);
+    fs::create_directory(file);
+    expect_load_invalid(store, session.charter().id);
+    fs::remove(file);
+    ASSERT_TRUE(store.save(session).ok());
+    fs::permissions(file, fs::perms::none);
+    expect_load_invalid(store, session.charter().id);
+    fs::permissions(file, fs::perms::owner_read | fs::perms::owner_write);
+    fs::remove_all(root);
+}
+
+TEST(research_snapshot_refuses_a_directory_it_cannot_search) {
+    const fs::path root = make_temp_root();
+    const fs::path blocked = root / "blocked";
+    fs::create_directory(blocked);
+    fs::permissions(blocked, fs::perms::owner_read);
+    ResearchStore store(blocked);
+    ASSERT_EQ(store.save(valid_session()).status, DomainStatus::Refused);
+    fs::permissions(blocked, fs::perms::owner_all);
+    fs::remove_all(root);
+}
+
+TEST(research_snapshot_refuses_a_root_that_is_not_a_directory) {
+    const fs::path root = make_temp_root();
+    const fs::path file_root = root / "not-a-directory";
+    {
+        std::ofstream out(file_root);
+        out << "x";
+    }
+    ResearchStore store(file_root);
+    ASSERT_EQ(store.save(valid_session()).status, DomainStatus::Refused);
+    ASSERT_EQ(store.load("res-cache-prefill").result.status, DomainStatus::Refused);
+
+    const fs::path missing = root / "missing-root";
+    ResearchStore absent(missing);
+    ASSERT_EQ(absent.save(valid_session()).status, DomainStatus::Refused);
+    fs::remove_all(root);
+}
+
+TEST(research_snapshot_refuses_when_the_directory_or_the_lock_cannot_be_used) {
+    const fs::path root = make_temp_root();
+    ResearchSession session = valid_session();
+    const fs::path dir = root / session.charter().id;
+    {
+        std::ofstream out(dir);
+        out << "x";
+    }
+    ResearchStore blocked_dir(root);
+    ASSERT_EQ(blocked_dir.save(session).status, DomainStatus::Refused);
+    fs::remove(dir);
+
+    fs::create_directories(dir);
+    fs::create_directory(dir / kSnapshotName);
+    ResearchStore blocked_write(root);
+    ASSERT_EQ(blocked_write.save(session).status, DomainStatus::Refused);
+    fs::remove_all(dir);
+
+    fs::create_directories(dir);
+    {
+        std::ofstream out(dir / kSnapshotName);
+        out << "{}";
+    }
+    fs::create_directory(dir / kWriterLockName);
+    ResearchStore blocked_lock(root);
+    ASSERT_EQ(blocked_lock.save(session).status, DomainStatus::Refused);
+    ASSERT_EQ(blocked_lock.load(session.charter().id).result.status, DomainStatus::Refused);
+    fs::remove_all(root);
+}
+
+TEST(research_snapshot_refuses_a_load_while_the_lock_is_held) {
+    const fs::path root = make_temp_root();
+    ResearchSession session = valid_session();
+    ResearchStore store(root);
+    ASSERT_TRUE(store.save(session).ok());
+    const fs::path lock_path = root / session.charter().id / kWriterLockName;
+    int parent_ready[2] = {};
+    ASSERT_EQ(::pipe(parent_ready), 0);
+    int child_ready[2] = {};
+    ASSERT_EQ(::pipe(child_ready), 0);
+    const pid_t child = ::fork();
+    ASSERT_TRUE(child >= 0);
+    if (child == 0) {
+        ::close(child_ready[0]);
+        ::close(parent_ready[1]);
+        const int fd = ::open(lock_path.c_str(), O_RDWR | O_CREAT, 0600);
+        if (fd < 0 || ::flock(fd, LOCK_EX) != 0)
+            _exit(2);
+        const char go = '1';
+        if (::write(child_ready[1], &go, 1) != 1)
+            _exit(3);
+        char done = 0;
+        if (::read(parent_ready[0], &done, 1) != 1)
+            _exit(4);
+        _exit(0);
+    }
+    ::close(child_ready[1]);
+    ::close(parent_ready[0]);
+    char go = 0;
+    ASSERT_EQ(::read(child_ready[0], &go, 1), 1);
+    const StoredResearch blocked = store.load(session.charter().id);
+    const char done = '1';
+    ASSERT_EQ(::write(parent_ready[1], &done, 1), 1);
+    int status = 0;
+    ASSERT_EQ(::waitpid(child, &status, 0), child);
+    ASSERT_TRUE(WIFEXITED(status));
+    ASSERT_EQ(WEXITSTATUS(status), 0);
+    ASSERT_EQ(blocked.result.status, DomainStatus::Refused);
+    fs::remove_all(root);
 }
 
 TEST(research_snapshot_is_owner_private) {

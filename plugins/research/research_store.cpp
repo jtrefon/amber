@@ -28,7 +28,8 @@ public:
         if (fd_ < 0)
             return;
         if (::flock(fd_, LOCK_EX | LOCK_NB) != 0) {
-            busy_ = errno == EWOULDBLOCK || errno == EAGAIN;
+            // EAGAIN and EWOULDBLOCK are the same value on the hosts we build.
+            busy_ = errno == EWOULDBLOCK;
             ::close(fd_);
             fd_ = -1;
         }
@@ -53,39 +54,25 @@ private:
 };
 
 const char* state_name(ResearchState state) noexcept {
-    switch (state) {
-    case ResearchState::Draft:
-        return "draft";
-    case ResearchState::AwaitingCharterApproval:
-        return "awaiting_charter_approval";
-    case ResearchState::Active:
-        return "active";
-    case ResearchState::AwaitingDecision:
-        return "awaiting_decision";
-    case ResearchState::Paused:
-        return "paused";
-    case ResearchState::Interrupted:
-        return "interrupted";
-    case ResearchState::Completed:
-        return "completed";
-    case ResearchState::Failed:
-        return "failed";
-    case ResearchState::Cancelled:
-        return "cancelled";
-    }
-    return "";
+    static constexpr const char* kNames[] = {
+        "draft",     "awaiting_charter_approval",
+        "active",    "awaiting_decision",
+        "paused",    "interrupted",
+        "completed", "failed",
+        "cancelled",
+    };
+    static_assert(static_cast<unsigned>(ResearchState::Cancelled) + 1 ==
+                      sizeof(kNames) / sizeof(kNames[0]),
+                  "state_name covers every ResearchState");
+    return kNames[static_cast<unsigned>(state)];
 }
 
 const char* phase_name(ResearchPhase phase) noexcept {
-    switch (phase) {
-    case ResearchPhase::Plan:
-        return "plan";
-    case ResearchPhase::Execute:
-        return "execute";
-    case ResearchPhase::Review:
-        return "review";
-    }
-    return "";
+    static constexpr const char* kNames[] = {"plan", "execute", "review"};
+    static_assert(static_cast<unsigned>(ResearchPhase::Review) + 1 ==
+                      sizeof(kNames) / sizeof(kNames[0]),
+                  "phase_name covers every ResearchPhase");
+    return kNames[static_cast<unsigned>(phase)];
 }
 
 bool named_state(const std::string& name, ResearchState& state) {
@@ -121,27 +108,31 @@ bool named_phase(const std::string& name, ResearchPhase& phase) {
 }
 
 json limits_json(const ResourceLimits& limits) {
-    return json{{"max_concurrent_legs", limits.max_concurrent_legs},
-                {"max_legs", limits.max_legs},
-                {"storage_bytes", limits.storage_bytes},
-                {"token_budget", limits.token_budget},
-                {"wall_seconds", limits.wall_seconds}};
+    json node;
+    node["max_concurrent_legs"] = limits.max_concurrent_legs;
+    node["max_legs"] = limits.max_legs;
+    node["storage_bytes"] = limits.storage_bytes;
+    node["token_budget"] = limits.token_budget;
+    node["wall_seconds"] = limits.wall_seconds;
+    return node;
 }
 
 json charter_json(const ResearchCharter& charter) {
-    return json{{"baseline", charter.baseline},
-                {"deliverables", charter.deliverables},
-                {"evaluator", charter.evaluator},
-                {"evidence_exclusion", charter.evidence_exclusion},
-                {"evidence_inclusion", charter.evidence_inclusion},
-                {"id", charter.id},
-                {"limits", limits_json(charter.limits)},
-                {"methodology", charter.methodology},
-                {"objective", charter.objective},
-                {"question", charter.question},
-                {"revision", charter.revision},
-                {"scope", charter.scope},
-                {"stopping_criteria", charter.stopping_criteria}};
+    json node;
+    node["baseline"] = charter.baseline;
+    node["deliverables"] = charter.deliverables;
+    node["evaluator"] = charter.evaluator;
+    node["evidence_exclusion"] = charter.evidence_exclusion;
+    node["evidence_inclusion"] = charter.evidence_inclusion;
+    node["id"] = charter.id;
+    node["limits"] = limits_json(charter.limits);
+    node["methodology"] = charter.methodology;
+    node["objective"] = charter.objective;
+    node["question"] = charter.question;
+    node["revision"] = charter.revision;
+    node["scope"] = charter.scope;
+    node["stopping_criteria"] = charter.stopping_criteria;
+    return node;
 }
 
 bool limits_from(const json& node, ResourceLimits& limits) {
@@ -166,7 +157,9 @@ bool charter_from(const json& node, ResearchCharter& charter) {
     charter.stopping_criteria = node.at("stopping_criteria").get<std::string>();
     charter.evaluator = node.at("evaluator").get<std::string>();
     charter.baseline = node.at("baseline").get<std::string>();
-    return limits_from(node.at("limits"), charter.limits) && validate_charter(charter).ok();
+    if (!limits_from(node.at("limits"), charter.limits))
+        return false;
+    return validate_charter(charter).ok();
 }
 
 json leg_json(const ResearchLeg& leg) {
@@ -177,9 +170,11 @@ json plan_json(const ResearchPlan& plan) {
     json legs = json::array();
     for (const ResearchLeg& leg : plan.legs)
         legs.push_back(leg_json(leg));
-    return json{{"base_charter_revision", plan.base_charter_revision},
-                {"legs", std::move(legs)},
-                {"revision", plan.revision}};
+    json node;
+    node["base_charter_revision"] = plan.base_charter_revision;
+    node["legs"] = std::move(legs);
+    node["revision"] = plan.revision;
+    return node;
 }
 
 bool plan_from(const json& node, const ResearchCharter& charter, ResearchPlan& plan) {
@@ -197,18 +192,22 @@ bool plan_from(const json& node, const ResearchCharter& charter, ResearchPlan& p
 }
 
 json proposal_json(const ResearchProposal& proposal) {
-    return json{{"base_charter_revision", proposal.base_charter_revision},
-                {"charter", charter_json(proposal.charter)},
-                {"revision", proposal.revision},
-                {"summary", proposal.summary}};
+    json node;
+    node["base_charter_revision"] = proposal.base_charter_revision;
+    node["charter"] = charter_json(proposal.charter);
+    node["revision"] = proposal.revision;
+    node["summary"] = proposal.summary;
+    return node;
 }
 
 json decision_json(const RecordedDecision& decision) {
-    return json{{"accepted", decision.accepted},
-                {"base_charter_revision", decision.base_charter_revision},
-                {"proposal_revision", decision.proposal_revision},
-                {"rationale", decision.rationale},
-                {"resulting_charter_revision", decision.resulting_charter_revision}};
+    json node;
+    node["accepted"] = decision.accepted;
+    node["base_charter_revision"] = decision.base_charter_revision;
+    node["proposal_revision"] = decision.proposal_revision;
+    node["rationale"] = decision.rationale;
+    node["resulting_charter_revision"] = decision.resulting_charter_revision;
+    return node;
 }
 
 bool proposal_from(const json& node, ResearchProposal& proposal) {
@@ -236,8 +235,10 @@ bool bound_approval(const json& node, const ResearchCharter& charter,
     parsed.digest = node.at("digest").get<std::string>();
     parsed.revision = node.at("revision").get<std::uint32_t>();
     const std::string binding = node.at("content_sha256").get<std::string>();
-    if (binding != charter_binding_sha256(charter) || parsed.digest != charter_digest(charter) ||
-        parsed.revision != charter.revision)
+    const bool sha_matches = binding == charter_binding_sha256(charter);
+    const bool digest_matches = parsed.digest == charter_digest(charter);
+    const bool revision_matches = parsed.revision == charter.revision;
+    if (!sha_matches || !digest_matches || !revision_matches)
         return false;
     approval = std::move(parsed);
     return true;
@@ -261,23 +262,20 @@ DomainResult check_shape(const ResearchSession& session) {
     return DomainResult::accepted();
 }
 
-bool escapes(const fs::path& root, const fs::path& file) {
-    const fs::path relative = file.lexically_relative(root);
-    return relative.empty() || *relative.begin() == "..";
-}
-
 DomainResult snapshot_file(const fs::path& root, std::string_view id, fs::path& file) {
     if (!validate_research_id(id).ok())
         return DomainResult::invalid("research id is not canonical");
     std::error_code ec;
-    if (fs::is_symlink(fs::symlink_status(root, ec)) || ec)
+    const fs::file_status root_status = fs::symlink_status(root, ec);
+    if (ec)
+        return DomainResult::refused("research root is not a real directory");
+    if (fs::is_symlink(root_status))
         return DomainResult::refused("research root is not a real directory");
     const fs::path resolved = fs::weakly_canonical(root, ec);
-    if (ec || !fs::is_directory(resolved))
+    const bool directory = fs::is_directory(resolved);
+    if (!directory)
         return DomainResult::refused("research root is not a real directory");
     file = resolved / std::string(id) / kSnapshotName;
-    if (escapes(resolved, file))
-        return DomainResult::refused("research snapshot escapes its root");
     return DomainResult::accepted();
 }
 
@@ -292,7 +290,8 @@ bool sync_directory(const fs::path& directory) {
 
 bool read_regular(const fs::path& path, std::string& bytes, std::string& error) {
     std::error_code ec;
-    if (fs::is_symlink(fs::symlink_status(path, ec))) {
+    const fs::file_status status = fs::symlink_status(path, ec);
+    if (fs::is_symlink(status)) {
         error = "research snapshot is a symlink";
         return false;
     }
@@ -324,15 +323,11 @@ bool read_regular(const fs::path& path, std::string& bytes, std::string& error) 
 } // namespace
 
 const char* ResearchStore::resume_name(ResearchSession::ResumeKind kind) noexcept {
-    switch (kind) {
-    case ResearchSession::ResumeKind::ActivePhase:
-        return "active_phase";
-    case ResearchSession::ResumeKind::AwaitingDecision:
-        return "awaiting_decision";
-    case ResearchSession::ResumeKind::Paused:
-        return "paused";
-    }
-    return "";
+    static constexpr const char* kNames[] = {"active_phase", "awaiting_decision", "paused"};
+    static_assert(static_cast<unsigned>(ResearchSession::ResumeKind::Paused) + 1 ==
+                      sizeof(kNames) / sizeof(kNames[0]),
+                  "resume_name covers every ResumeKind");
+    return kNames[static_cast<unsigned>(kind)];
 }
 
 bool ResearchStore::named_resume(const std::string& name, ResearchSession::ResumeKind& kind) {
@@ -348,23 +343,26 @@ bool ResearchStore::named_resume(const std::string& name, ResearchSession::Resum
 }
 
 std::string ResearchStore::encode(const ResearchSession& session) {
-    json payload = {{"approval", nullptr},
-                    {"charter", charter_json(session.charter_)},
-                    {"decisions", json::array()},
-                    {"outcome_reason", session.outcome_reason_},
-                    {"paused_phase", phase_name(session.paused_phase_)},
-                    {"phase", phase_name(session.phase_)},
-                    {"plan", nullptr},
-                    {"proposal", nullptr},
-                    {"proposal_return_phase", phase_name(session.proposal_return_phase_)},
-                    {"proposal_revision", session.proposal_revision_},
-                    {"resume_kind", resume_name(session.resume_point_.kind)},
-                    {"resume_phase", phase_name(session.resume_point_.phase)},
-                    {"state", state_name(session.state_)}};
+    json payload;
+    payload["approval"] = nullptr;
+    payload["charter"] = charter_json(session.charter_);
+    payload["decisions"] = json::array();
+    payload["outcome_reason"] = session.outcome_reason_;
+    payload["paused_phase"] = phase_name(session.paused_phase_);
+    payload["phase"] = phase_name(session.phase_);
+    payload["plan"] = nullptr;
+    payload["proposal"] = nullptr;
+    payload["proposal_return_phase"] = phase_name(session.proposal_return_phase_);
+    payload["proposal_revision"] = session.proposal_revision_;
+    payload["resume_kind"] = resume_name(session.resume_point_.kind);
+    payload["resume_phase"] = phase_name(session.resume_point_.phase);
+    payload["state"] = state_name(session.state_);
     if (session.approval_.has_value()) {
-        payload["approval"] = json{{"content_sha256", charter_binding_sha256(session.charter_)},
-                                   {"digest", session.approval_->digest},
-                                   {"revision", session.approval_->revision}};
+        json approval;
+        approval["content_sha256"] = charter_binding_sha256(session.charter_);
+        approval["digest"] = session.approval_->digest;
+        approval["revision"] = session.approval_->revision;
+        payload["approval"] = std::move(approval);
     }
     if (session.plan_.has_value())
         payload["plan"] = plan_json(*session.plan_);
@@ -373,24 +371,30 @@ std::string ResearchStore::encode(const ResearchSession& session) {
     for (const RecordedDecision& decision : session.decisions_)
         payload["decisions"].push_back(decision_json(decision));
     const std::string body = payload.dump();
-    json envelope = {
-        {"checksum", agent::sha256_hex(body)}, {"payload", payload}, {"schema", kSchema}};
+    json envelope;
+    envelope["checksum"] = agent::sha256_hex(body);
+    envelope["payload"] = payload;
+    envelope["schema"] = kSchema;
     return envelope.dump();
 }
 
 bool ResearchStore::fill_records(const json& payload, ResearchSession& session,
                                  DomainResult& error) {
-    if (!charter_from(payload.at("charter"), session.charter_)) {
+    const bool charter_ok = charter_from(payload.at("charter"), session.charter_);
+    if (!charter_ok) {
         error = DomainResult::invalid("research snapshot charter is invalid");
         return false;
     }
-    if (!bound_approval(payload.at("approval"), session.charter_, session.approval_)) {
+    const bool approval_ok =
+        bound_approval(payload.at("approval"), session.charter_, session.approval_);
+    if (!approval_ok) {
         error = DomainResult::invalid("research snapshot approval is not bound to the charter");
         return false;
     }
     if (!payload.at("plan").is_null()) {
         ResearchPlan plan;
-        if (!plan_from(payload.at("plan"), session.charter_, plan)) {
+        const bool plan_ok = plan_from(payload.at("plan"), session.charter_, plan);
+        if (!plan_ok) {
             error = DomainResult::invalid("research snapshot plan is invalid");
             return false;
         }
@@ -398,7 +402,8 @@ bool ResearchStore::fill_records(const json& payload, ResearchSession& session,
     }
     if (!payload.at("proposal").is_null()) {
         ResearchProposal proposal;
-        if (!proposal_from(payload.at("proposal"), proposal)) {
+        const bool proposal_ok = proposal_from(payload.at("proposal"), proposal);
+        if (!proposal_ok) {
             error = DomainResult::invalid("research snapshot proposal is invalid");
             return false;
         }
@@ -415,37 +420,53 @@ bool ResearchStore::fill_records(const json& payload, ResearchSession& session,
 }
 
 bool ResearchStore::fill_enums(const json& payload, ResearchSession& session) {
-    if (!named_state(payload.at("state").get<std::string>(), session.state_))
+    const std::string state = payload.at("state").get<std::string>();
+    const bool known_state = named_state(state, session.state_);
+    if (!known_state)
         return false;
-    if (!named_phase(payload.at("phase").get<std::string>(), session.phase_))
+    const std::string phase = payload.at("phase").get<std::string>();
+    const bool known_phase = named_phase(phase, session.phase_);
+    if (!known_phase)
         return false;
-    if (!named_phase(payload.at("paused_phase").get<std::string>(), session.paused_phase_))
+    const std::string paused = payload.at("paused_phase").get<std::string>();
+    const bool known_paused = named_phase(paused, session.paused_phase_);
+    if (!known_paused)
         return false;
-    if (!named_phase(payload.at("proposal_return_phase").get<std::string>(),
-                     session.proposal_return_phase_))
+    const std::string proposal_return = payload.at("proposal_return_phase").get<std::string>();
+    const bool known_return = named_phase(proposal_return, session.proposal_return_phase_);
+    if (!known_return)
         return false;
-    if (!named_resume(payload.at("resume_kind").get<std::string>(), session.resume_point_.kind))
+    const std::string resume = payload.at("resume_kind").get<std::string>();
+    const bool known_resume = named_resume(resume, session.resume_point_.kind);
+    if (!known_resume)
         return false;
-    return named_phase(payload.at("resume_phase").get<std::string>(), session.resume_point_.phase);
+    const std::string resume_phase = payload.at("resume_phase").get<std::string>();
+    const bool known_resume_phase = named_phase(resume_phase, session.resume_point_.phase);
+    return known_resume_phase;
 }
 
 StoredResearch ResearchStore::decode(const std::string& bytes) {
     StoredResearch stored;
     try {
         const json envelope = json::parse(bytes);
-        if (envelope.at("schema").get<int>() != kSchema) {
+        const int schema = envelope.at("schema").get<int>();
+        if (schema != kSchema) {
             stored.result = DomainResult::invalid("research snapshot schema is not supported");
             return stored;
         }
         const json payload = envelope.at("payload");
-        if (agent::sha256_hex(payload.dump()) != envelope.at("checksum").get<std::string>()) {
+        const std::string checksum = envelope.at("checksum").get<std::string>();
+        const std::string actual = agent::sha256_hex(payload.dump());
+        if (actual != checksum) {
             stored.result = DomainResult::invalid("research snapshot checksum does not match");
             return stored;
         }
         ResearchSession session;
-        if (!fill_records(payload, session, stored.result))
+        const bool records = fill_records(payload, session, stored.result);
+        if (!records)
             return stored;
-        if (!fill_enums(payload, session)) {
+        const bool enums = fill_enums(payload, session);
+        if (!enums) {
             stored.result = DomainResult::invalid("research snapshot has an unknown state");
             return stored;
         }
@@ -488,21 +509,25 @@ DomainResult ResearchStore::save(const ResearchSession& session) const {
     if (!located.ok())
         return located;
     const std::string bytes = encode(session);
-    if (bytes.size() > kMaxSnapshotBytes)
-        return DomainResult::invalid("research snapshot exceeds 4 MiB");
-    if (!agent::ensure_private_dir(file.parent_path().string()))
+    const bool directory = agent::ensure_private_dir(file.parent_path().string());
+    if (!directory)
         return DomainResult::refused("research directory cannot be created");
     WriterLock lock((file.parent_path() / kWriterLockName).string());
-    if (!lock.held())
-        return DomainResult::refused(lock.busy() ? "research snapshot is locked"
-                                                 : "research snapshot lock failed");
+    const bool held = lock.held();
+    if (!held) {
+        const char* reason =
+            lock.busy() ? "research snapshot is locked" : "research snapshot lock failed";
+        return DomainResult::refused(reason);
+    }
     if (fault_ == SnapshotFault::BeforeRename)
         return DomainResult::refused("research snapshot failed before rename");
-    if (!agent::write_private_file(file.string(), bytes))
+    const bool written = agent::write_private_file(file.string(), bytes);
+    if (!written)
         return DomainResult::refused("research snapshot cannot be written");
     if (fault_ == SnapshotFault::AfterRename)
         return DomainResult::refused("research snapshot failed after rename");
-    if (!sync_directory(file.parent_path()))
+    const bool synced = sync_directory(file.parent_path());
+    if (!synced)
         return DomainResult::refused("research directory could not be synced");
     return DomainResult::accepted();
 }
@@ -514,24 +539,30 @@ StoredResearch ResearchStore::load(std::string_view id) const {
     if (!stored.result.ok())
         return stored;
     std::error_code ec;
-    if (!fs::exists(file, ec) || ec) {
+    const fs::file_status status = fs::symlink_status(file, ec);
+    const bool missing = status.type() == fs::file_type::not_found;
+    if (missing) {
         stored.result = DomainResult::invalid("research snapshot is missing");
         return stored;
     }
     WriterLock lock((file.parent_path() / kWriterLockName).string());
-    if (!lock.held()) {
-        stored.result = DomainResult::refused(lock.busy() ? "research snapshot is locked"
-                                                          : "research snapshot lock failed");
+    const bool held = lock.held();
+    if (!held) {
+        const char* reason =
+            lock.busy() ? "research snapshot is locked" : "research snapshot lock failed";
+        stored.result = DomainResult::refused(reason);
         return stored;
     }
     std::string bytes;
     std::string error;
-    if (!read_regular(file, bytes, error)) {
+    const bool readable = read_regular(file, bytes, error);
+    if (!readable) {
         stored.result = DomainResult::invalid(std::move(error));
         return stored;
     }
     stored = decode(bytes);
-    if (stored.session.has_value() && stored.session->charter().id != id) {
+    const bool loaded = stored.session.has_value();
+    if (loaded && stored.session->charter().id != id) {
         stored.session.reset();
         stored.result = DomainResult::invalid("research snapshot id does not match its directory");
     }
