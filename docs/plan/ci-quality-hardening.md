@@ -78,8 +78,10 @@ in the body (see AGENTS.md, Development workflow).
 2. Branch from `main`: `<type>/<short-issue-name>`.
 3. Write the failing test first (red commit), then the implementation. Keep
    task/red/green/refactor steps as commits on the same branch.
-4. Run `make verify-quick` before each push, `make verify` before review, and
-   the coverage recipe when production lines change.
+4. Run the tests that cover the change before pushing a green commit. Run
+   `make verify` once, before review, and the coverage recipe when production
+   lines change. A signed task list continues through the next red and green
+   commit without waiting for CI or for another confirmation.
 5. Perform the manual end-to-end check. Record steps, environment and
    expected/observed in the PR body.
 6. Open the PR only when the issue's acceptance criteria are all met. Link the
@@ -90,6 +92,12 @@ in the body (see AGENTS.md, Development workflow).
 
 - **Unit of delivery:** one completed feature or bug fix.
 - **Unit of progress:** a commit (red test, green fix, refactor, docs).
+- **Continuous execution:** one sign-off covers the feature. The signed task
+  list then runs red, green, next task, through to the last green commit.
+  Affected tests run at each green commit. `make verify` runs once before the
+  pull request. The work stops for a contradictory spec, a gate that cannot be
+  made green, or a decision the spec does not contain: a tag, a paid call, an
+  inference-service change, or a merge.
 - **PR timing:** only when the feature/bug is complete, `make verify` is clean,
   and the manual end-to-end test can be run and recorded. No per-task PRs, no
   draft PRs used as status boards.
