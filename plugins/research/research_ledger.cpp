@@ -312,4 +312,8 @@ std::vector<EvidenceRecord> EvidenceLedger::find(std::string_view research_id,
     return found;
 }
 
+std::string EvidenceLedger::bibliography(std::string_view) const {
+    return {};
+}
+
 } // namespace agent::plugins::research

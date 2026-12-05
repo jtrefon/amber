@@ -23,6 +23,7 @@ public:
                      EvidenceRecord& out) const;
     std::vector<EvidenceRecord> find(std::string_view research_id, std::string_view leg_id,
                                      std::string_view topic) const;
+    std::string bibliography(std::string_view research_id) const;
 
 private:
     std::filesystem::path root_;

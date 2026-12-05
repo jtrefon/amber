@@ -503,3 +503,24 @@ TEST(research_evidence_find_stops_at_the_result_cap) {
     ASSERT_TRUE(ledger.find(sample.research_id, "", "").size() == kMaxFind);
     fs::remove_all(root);
 }
+
+TEST(research_evidence_bibliography_cites_a_record_without_its_excerpt) {
+    namespace fs = std::filesystem;
+    const fs::path root = fs::temp_directory_path() / "amber-evidence-ledger-bib";
+    fs::remove_all(root);
+    EvidenceLedger ledger(root);
+    EvidenceRecord record = valid_source();
+    record.excerpt = "SECRET-EXCERPT-BODY";
+    EvidenceClaim claim;
+    claim.id = "claim-1";
+    claim.stance = ClaimStance::Support;
+    claim.statement = "The prefix was cached.";
+    record.claims.push_back(claim);
+    ASSERT_TRUE(ledger.put(record).ok());
+    const std::string page = ledger.bibliography(record.research_id);
+    ASSERT_TRUE(page.find(record.id) != std::string::npos);
+    ASSERT_TRUE(page.find(record.provenance) != std::string::npos);
+    ASSERT_TRUE(page.find(claim.statement) != std::string::npos);
+    ASSERT_TRUE(page.find("SECRET-EXCERPT-BODY") == std::string::npos);
+    fs::remove_all(root);
+}
