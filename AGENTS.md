@@ -1097,11 +1097,12 @@ you scan later: `<area>: <imperative summary>`, one area per commit. The
   recorded in the body. A unit test is not manual E2E. The remote branch,
   commits and issue/tracker are the progress signal; a draft PR is not.
 - **Commit freely.** Push every completed step. A red commit followed by its
-  green fix is the expected shape and survives in the PR's commit list.
+  green fix is the expected shape and survives in the PR's commit list. The
+  next signed step starts as soon as that commit exists.
 - **CI is a merge gate, not a checkpoint.** A push starts the workflow; keep
   working while it runs. A red run mid-feature is normal — the run that matters
-  is the one on the completed feature. Use `make test` / `make lint` for the
-  fast local loop; do not wait hours to learn whether one commit is fine.
+  is the one on the completed feature. Use the tests that cover the change for
+  the fast local loop. `make verify` runs once, before the pull request.
 - **One proposal, one sign-off, one review** per feature/bug. The proposal is
   the `docs/plan/` entry or the issue description; do not re-propose per task.
 - **A PR is a review request, not a progress board.** `pr-readiness`
@@ -1240,8 +1241,8 @@ task; steps 2, 3 and 5 happen once per feature.
 ┌───────────────────────────────────────────────────────────────┐
 │  1. RED, per task. Write a failing test that reproduces the   │
 │     bug or specifies the behaviour, and commit it on the      │
-│     feature branch. The commit list is the proof; CI will     │
-│     show the red run, but do not wait for it.                 │
+│     feature branch. Start the green commit for that test      │
+│     immediately. CI will show the red run; do not wait for it.│
 │                                                               │
 │  2. PROPOSAL, per feature/bug. Draft the architecture in      │
 │     the issue or a docs/plan entry (there is no PR yet),      │
@@ -1252,17 +1253,16 @@ task; steps 2, 3 and 5 happen once per feature.
 │                                                               │
 │  4. GREEN, per task. Implement the fix, make the test pass,   │
 │     refactor to meet the Engineering Principles, and commit.  │
-│     Run local linting and static analysis every few edits     │
-│     (do not batch all issues to the end). Address every       │
-│     clang-tidy and cppcheck finding; zero warnings is the     │
-│     threshold. Keep clangd/LSP diagnostics clean as you type. │
+│     Keep the edit inside the gates as you go: zero warnings,  │
+│     zero new debt, complexity and size caps held. Then start  │
+│     the next signed task.                                     │
 │                                                               │
 │  5. OPEN + MERGE, per feature/bug. When every task is green,  │
-│     run make verify-quick before each push and make verify    │
-│     once, then perform the manual end-to-end test. Only now   │
-│     open the PR with the E2E steps/result, let the gates go   │
-│     green, and squash-merge. The reviewer checks the commits  │
-│     against the proposal and the whole diff as one change.    │
+│     run make verify once and perform the manual end-to-end    │
+│     test. Only now open the PR with the E2E steps/result,     │
+│     let the gates go green, and squash-merge. The reviewer    │
+│     checks the commits against the proposal and the whole     │
+│     diff as one change.                                       │
 └───────────────────────────────────────────────────────────────┘
 ```
 
@@ -1275,6 +1275,38 @@ task; steps 2, 3 and 5 happen once per feature.
   See the `make lint` / `make analyze` targets in the Build & verify section.
 - Do not open a PR before the feature/bug is complete; do not open a second PR
   for the next task. Add the commit.
+
+### Continuous execution
+
+One sign-off covers the feature. The signed task list then runs through to the
+last green commit. Each red commit is followed by its green commit, and each
+green task is followed by the next signed task. CI runs in the background. The
+work does not pause for another confirmation, and a status report is not a
+checkpoint.
+
+The shape of the work stays:
+
+- **Spec first.** The issue or `docs/plan/` entry is the contract. A task that
+  is not in that contract is not started.
+- **Test first.** The failing test is committed before the production change
+  that makes it pass. When the behaviour is already present, the new test is
+  committed as the lock and production code stays untouched. Production code
+  is not broken in order to manufacture a red run.
+- **Green is gated.** The new test passes, and the edit stays inside the
+  existing gates: warnings, debt, complexity, size, hygiene. The tests that
+  cover the change run before that commit is pushed.
+- **`make verify` is once per feature.** It runs when every signed task is
+  green and the manual end-to-end check is next. It is not a pause between
+  tasks. `make preflight` remains the pre-push mirror for the commit that
+  opens the pull request.
+- **The pull request opens when the feature is complete** and that check is
+  recorded. A merge, a tag, a live-model spend and any change to the inference
+  service still wait for an explicit decision.
+
+Work stops when the signed spec cannot be carried out: it contradicts itself,
+a gate cannot be made green, or the next action is a tag, a paid call, an
+inference-service change, or a merge. Those are decisions. Every other signed
+step continues.
 
 ### Code review checklist
 
