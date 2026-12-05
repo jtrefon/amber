@@ -140,6 +140,24 @@ std::uint64_t reserved_tokens(const fs::path& root, std::string_view research_id
     return spent;
 }
 
+std::uint32_t attempts_for_leg(const fs::path& root, std::string_view research_id,
+                               std::string_view leg_id) {
+    std::uint32_t count = 0;
+    const fs::path dir = root / std::string(research_id) / "attempts";
+    std::error_code ec;
+    if (!fs::is_directory(dir, ec))
+        return count;
+    for (fs::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
+        const std::string name = it->path().filename().string();
+        if (!it->is_regular_file() || result_name(name) || !json_name(name))
+            continue;
+        const std::optional<json> payload = payload_of(it->path());
+        if (payload && payload->value("leg_id", std::string()) == leg_id)
+            ++count;
+    }
+    return count;
+}
+
 bool within_budget(std::uint64_t spent, std::uint64_t reserve, std::uint64_t budget) {
     return reserve <= budget && spent <= budget - reserve;
 }
@@ -187,6 +205,9 @@ DomainResult AttemptLedger::reserve(const ResearchSession& session, const Attemp
     const std::uint64_t spent = reserved_tokens(root_, intent.research_id);
     if (!within_budget(spent, intent.token_reserve, session.charter().limits.token_budget))
         return DomainResult::refused("research token budget is exhausted");
+    const std::uint32_t used = attempts_for_leg(root_, intent.research_id, intent.leg_id);
+    if (used >= kMaxAttemptsPerLeg)
+        return DomainResult::refused("research leg retry limit is reached");
     const fs::path path = attempt_file(root_, intent.research_id, intent.attempt_id, false);
     if (fs::exists(path))
         return DomainResult::refused("research attempt is already reserved");

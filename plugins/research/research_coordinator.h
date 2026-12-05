@@ -13,6 +13,9 @@ namespace agent::plugins::research {
 
 // A request to start one attempt of one plan leg. The coordinator decides
 // whether the domain allows it. It does not call a model, a shell, or a host.
+// A leg may be reserved at most this many times; a failure does not raise it.
+constexpr std::uint32_t kMaxAttemptsPerLeg = 3;
+
 struct AttemptIntent {
     std::string research_id;
     std::string leg_id;
