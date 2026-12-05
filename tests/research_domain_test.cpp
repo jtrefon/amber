@@ -1082,7 +1082,82 @@ void write_snapshot(const fs::path& file, nlohmann::json envelope) {
     out << envelope.dump();
 }
 
+void expect_snapshot_roundtrip(const ResearchSession& session) {
+    const fs::path root = make_temp_root();
+    ResearchStore store(root);
+    ASSERT_TRUE(store.save(session).ok());
+    const StoredResearch loaded = store.load(session.charter().id);
+    ASSERT_TRUE(loaded.result.ok());
+    ASSERT_TRUE(loaded.session.has_value());
+    ASSERT_TRUE(*loaded.session == session);
+    fs::remove_all(root);
+}
+
 } // namespace
+
+TEST(research_snapshot_roundtrips_every_open_state) {
+    expect_snapshot_roundtrip(valid_session());
+
+    ResearchSession awaiting = valid_session();
+    ASSERT_TRUE(awaiting.submit_for_approval().ok());
+    expect_snapshot_roundtrip(awaiting);
+
+    expect_snapshot_roundtrip(active_session_with_plan());
+
+    ResearchSession executing = active_session_with_plan();
+    ASSERT_TRUE(executing.start_execution().ok());
+    expect_snapshot_roundtrip(executing);
+
+    ResearchSession review = executing;
+    ASSERT_TRUE(review.begin_review().ok());
+    expect_snapshot_roundtrip(review);
+
+    ResearchSession waiting = executing;
+    ASSERT_TRUE(waiting.propose(proposal(1, 1, "Change the question?")).ok());
+    expect_snapshot_roundtrip(waiting);
+
+    ResearchSession rejected = waiting;
+    ASSERT_TRUE(rejected.decide({1, false, "Keep the current charter."}).ok());
+    expect_snapshot_roundtrip(rejected);
+
+    ResearchSession accepted = waiting;
+    ASSERT_TRUE(accepted.decide({1, true, "Approved scope change."}).ok());
+    expect_snapshot_roundtrip(accepted);
+}
+
+TEST(research_snapshot_roundtrips_pause_interrupt_and_terminal_states) {
+    ResearchSession executing = active_session_with_plan();
+    ASSERT_TRUE(executing.start_execution().ok());
+
+    ResearchSession paused = executing;
+    ASSERT_TRUE(paused.pause().ok());
+    expect_snapshot_roundtrip(paused);
+
+    ResearchSession interrupted_active = executing;
+    ASSERT_TRUE(interrupted_active.interrupt("lost during execute").ok());
+    expect_snapshot_roundtrip(interrupted_active);
+
+    ResearchSession waiting = executing;
+    ASSERT_TRUE(waiting.propose(proposal(1, 1, "Change the question?")).ok());
+    ASSERT_TRUE(waiting.interrupt("lost during decision").ok());
+    expect_snapshot_roundtrip(waiting);
+
+    ASSERT_TRUE(paused.interrupt("lost while paused").ok());
+    expect_snapshot_roundtrip(paused);
+
+    ResearchSession review = executing;
+    ASSERT_TRUE(review.begin_review().ok());
+    ASSERT_TRUE(review.complete().ok());
+    expect_snapshot_roundtrip(review);
+
+    ResearchSession failed = executing;
+    ASSERT_TRUE(failed.fail("measurement missing").ok());
+    expect_snapshot_roundtrip(failed);
+
+    ResearchSession cancelled = executing;
+    ASSERT_TRUE(cancelled.cancel("owner stopped").ok());
+    expect_snapshot_roundtrip(cancelled);
+}
 
 TEST(research_snapshot_requires_the_charter_protocol) {
     const fs::path root = make_temp_root();
