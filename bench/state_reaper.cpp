@@ -9,7 +9,10 @@ namespace {
 namespace fs = std::filesystem;
 
 bool has_scenario_prefix(const fs::path& p) {
-    return p.filename().string().rfind(kScenarioStatePrefix, 0) == 0;
+    const std::string name = p.filename().string();
+    if (name.rfind(kScenarioStatePrefix, 0) == 0)
+        return true;
+    return name.find(kScenarioStateVarFoldersMarker) != std::string::npos;
 }
 
 bool is_scenario_dir(const fs::path& p, std::error_code& ec) {

@@ -46,6 +46,10 @@
 #include <sstream>
 #include <sys/socket.h>
 #include <system_error>
+#ifdef __APPLE__
+#include <cerrno>
+#include <sys/stat.h>
+#endif
 #include <unistd.h>
 
 namespace fs = std::filesystem;
@@ -60,11 +64,40 @@ using bench::ScenarioStep;
 using bench::TemplateResult;
 using bench::ToolCallEvent;
 
+static void clear_immutable_flags(const fs::path& root, std::error_code& ec) {
+    ec.clear();
+#ifdef __APPLE__
+    if (!fs::exists(root, ec) || ec)
+        return;
+    std::error_code walk_ec;
+    for (fs::recursive_directory_iterator it(root, walk_ec), end; !walk_ec && it != end;
+         it.increment(walk_ec)) {
+        chflags(it->path().c_str(), 0);
+    }
+    chflags(root.c_str(), 0);
+#else
+    (void)root;
+#endif
+}
+
+static void remove_tmp_tree(const fs::path& d) {
+    std::error_code ec;
+    if (fs::exists(d, ec)) {
+        clear_immutable_flags(d, ec);
+        fs::permissions(d, fs::perms::owner_all, fs::perm_options::replace, ec);
+        for (fs::recursive_directory_iterator it(d, ec), end; !ec && it != end; it.increment(ec)) {
+            fs::permissions(it->path(), fs::perms::owner_all, fs::perm_options::replace, ec);
+        }
+        ec.clear();
+        fs::remove_all(d, ec);
+    }
+    fs::create_directories(d);
+}
+
 static std::string tmp_dir(const std::string& tag) {
     static int n = 0;
     std::string d = "/tmp/bench_" + tag + "_" + std::to_string(++n);
-    fs::remove_all(d);
-    fs::create_directories(d);
+    remove_tmp_tree(d);
     return d;
 }
 
@@ -3532,6 +3565,27 @@ static void set_age_days(const fs::path& p, int days) {
 
 // One old bench dir, one young bench dir, a normal project, a no-dash directory
 // that must not match, and a prefixed regular file.
+static void make_path_undeletable(const fs::path& path, std::error_code& ec) {
+    ec.clear();
+#ifdef __APPLE__
+    if (chflags(path.c_str(), UF_IMMUTABLE) != 0)
+        ec.assign(errno, std::generic_category());
+#else
+    fs::permissions(path, fs::perms::owner_read | fs::perms::owner_exec, fs::perm_options::replace,
+                    ec);
+#endif
+}
+
+static void restore_path_removable(const fs::path& path, std::error_code& ec) {
+    ec.clear();
+#ifdef __APPLE__
+    if (chflags(path.c_str(), 0) != 0)
+        ec.assign(errno, std::generic_category());
+#endif
+    if (!ec)
+        fs::permissions(path, fs::perms::owner_all, fs::perm_options::replace, ec);
+}
+
 static fs::path bench_state_fixture(const char* tag) {
     const fs::path root = tmp_dir(tag);
     fs::create_directories(root / "tmp-amber-bench-ws-old" / "logs");
@@ -3543,6 +3597,23 @@ static fs::path bench_state_fixture(const char* tag) {
     set_age_days(root / "tmp-amber-bench-ws-old", 30);
     set_age_days(root / "tmp-amber-bench-ws", 30);
     return root;
+}
+
+// macOS leaves a `-amber-bench-` slug segment in the state dir name; the reaper
+// must recognize it, not only the Linux `tmp-amber-bench-ws-` prefix.
+TEST(reaper_matches_var_folders_bench_slug) {
+    const fs::path root = tmp_dir("reaper_varfolders");
+    const fs::path old = root / "var-folders-xw-T-amber-bench-deadbeef";
+    fs::create_directories(old / "logs");
+    write_file((old / "experience.json").string(), "12345");
+    set_age_days(old, 30);
+    bench::ReapOptions opts;
+    opts.older_than_days = 7;
+    opts.apply = true;
+    const bench::ReapReport r = bench::reap_scenario_state(root, opts);
+    ASSERT_EQ(r.entries.size(), 1u);
+    ASSERT_TRUE(!fs::exists(old));
+    fs::remove_all(root);
 }
 
 TEST(reaper_dry_run_lists_only_old_bench_dirs) {
@@ -3636,8 +3707,7 @@ TEST(reaper_reports_a_failed_removal) {
     const fs::path root = bench_state_fixture("reaper_remove_fail");
     const fs::path old = root / "tmp-amber-bench-ws-old";
     std::error_code ec;
-    fs::permissions(root, fs::perms::owner_read | fs::perms::owner_exec, fs::perm_options::replace,
-                    ec);
+    make_path_undeletable(old, ec);
     ASSERT_EQ(ec.value(), 0);
 
     bench::ReapOptions opts;
@@ -3648,8 +3718,10 @@ TEST(reaper_reports_a_failed_removal) {
     ASSERT_EQ(r.errors.size(), 1u);
     ASSERT_TRUE(fs::exists(old));
 
-    fs::permissions(root, fs::perms::owner_all, fs::perm_options::replace);
-    fs::remove_all(root);
+    restore_path_removable(old, ec);
+    ASSERT_EQ(ec.value(), 0);
+    fs::remove_all(root, ec);
+    ASSERT_EQ(ec.value(), 0);
 }
 
 TEST(reaper_reports_a_size_error_but_still_removes) {
