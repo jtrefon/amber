@@ -269,4 +269,9 @@ DomainResult EvidenceLedger::get(std::string_view research_id, std::string_view 
     return validate_evidence(out);
 }
 
+std::vector<EvidenceRecord> EvidenceLedger::find(std::string_view, std::string_view,
+                                                 std::string_view) const {
+    return {};
+}
+
 } // namespace agent::plugins::research

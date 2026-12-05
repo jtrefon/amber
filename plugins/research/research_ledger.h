@@ -7,7 +7,10 @@
 #include "plugins/research/research_evidence.h"
 
 #include <filesystem>
+#include <optional>
+#include <string>
 #include <string_view>
+#include <vector>
 
 namespace agent::plugins::research {
 
@@ -18,6 +21,8 @@ public:
     DomainResult put(const EvidenceRecord& record) const;
     DomainResult get(std::string_view research_id, std::string_view evidence_id,
                      EvidenceRecord& out) const;
+    std::vector<EvidenceRecord> find(std::string_view research_id, std::string_view leg_id,
+                                     std::string_view topic) const;
 
 private:
     std::filesystem::path root_;

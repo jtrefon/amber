@@ -447,3 +447,23 @@ TEST(research_evidence_rejects_an_unknown_stance_and_a_bad_lookup) {
     ASSERT_TRUE(ledger.get("Nope", record.id, loaded).status == DomainStatus::Invalid);
     fs::remove_all(root);
 }
+
+TEST(research_evidence_finds_a_record_by_leg_and_topic) {
+    namespace fs = std::filesystem;
+    const fs::path root = fs::temp_directory_path() / "amber-evidence-ledger-find";
+    fs::remove_all(root);
+    EvidenceLedger ledger(root);
+    EvidenceRecord cached = valid_source();
+    cached.leg_id = "leg-baseline";
+    EvidenceRecord other = valid_source();
+    other.id = "ev-source-2";
+    other.leg_id = "leg-other";
+    other.excerpt = "A different observation.";
+    ASSERT_TRUE(ledger.put(cached).ok());
+    ASSERT_TRUE(ledger.put(other).ok());
+    const std::vector<EvidenceRecord> found =
+        ledger.find(cached.research_id, "leg-baseline", "cached");
+    ASSERT_TRUE(found.size() == 1);
+    ASSERT_TRUE(found[0].id == cached.id);
+    fs::remove_all(root);
+}
