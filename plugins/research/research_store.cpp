@@ -501,7 +501,7 @@ StoredResearch ResearchStore::load(std::string_view id) const {
     WriterLock lock((file.parent_path() / kWriterLockName).string());
     if (!lock.held()) {
         stored.result = DomainResult::refused(lock.busy() ? "research snapshot is locked"
-                                                         : "research snapshot lock failed");
+                                                          : "research snapshot lock failed");
         return stored;
     }
     std::string bytes;

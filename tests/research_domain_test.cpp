@@ -1066,8 +1066,8 @@ TEST(research_snapshot_refuses_a_second_writer) {
 namespace {
 
 const char* const kProtocolFields[] = {
-    "scope", "evidence_inclusion", "evidence_exclusion", "stopping_criteria", "evaluator",
-    "baseline",
+    "scope",     "evidence_inclusion", "evidence_exclusion", "stopping_criteria",
+    "evaluator", "baseline",
 };
 
 nlohmann::json read_snapshot(const fs::path& file) {
@@ -1174,8 +1174,7 @@ TEST(research_snapshot_keeps_the_previous_commit_when_rename_does_not_happen) {
     ASSERT_TRUE(loaded.result.ok());
     ASSERT_TRUE(loaded.session.has_value());
     ASSERT_TRUE(*loaded.session == original);
-    for (const fs::directory_entry& entry :
-         fs::directory_iterator(root / original.charter().id)) {
+    for (const fs::directory_entry& entry : fs::directory_iterator(root / original.charter().id)) {
         const std::string name = entry.path().filename().string();
         ASSERT_TRUE(name == kSnapshotName || name == kWriterLockName);
     }
