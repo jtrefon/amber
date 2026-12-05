@@ -75,6 +75,8 @@ static void clear_immutable_flags(const fs::path& root, std::error_code& ec) {
         chflags(it->path().c_str(), 0);
     }
     chflags(root.c_str(), 0);
+#else
+    (void)root;
 #endif
 }
 
