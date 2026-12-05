@@ -20,21 +20,32 @@ substantial maturity, architectural evolution or compatibility-breaking
 changes. Document compatibility changes explicitly. This is Amber's product
 version policy, including the pre-1.0 line.
 
-| Target | Scope | Tracker |
+| Phase | Scope | Tracker |
 | --- | --- | --- |
-| Next 0.8 patch | Existing feature-line maintenance and release integrity; audit the diff from v0.8.9 first | #755, #756, #757 |
-| 0.9 | Persistent, steerable research: empirical engineering first, observational/scholarly research on the same engine | #758, #763–#770 |
-| 0.9 patches | Defect fixes and hardening, not unrelated features | #689, #732 |
-| 1.0 | Production assurance for the shipped workflows | #562, #759–#761 |
+| A | Trustworthy release baseline: exact benchmark evidence, package integrity, rehearsal | #774, #755, #791 |
+| B | Persistent research: empirical first, observational on the same engine | #758, #763–#769, #790 |
+| C | Production assurance: resilience, security, live validation, compatibility | #759–#761, #562 |
+| Minor release | Exact version and scope approval, release execution | #755, #732 |
 | Post-1.0 | Defensive event-driven operations discovery, not a delivery commitment | #762 |
 
-The current unpublished 0.9 stamp and prior live evidence are historical
-candidate work, not evidence for the future research release. Do not relabel
-measurements or push a tag until the release gate is satisfied and the
-maintainer approves. If the diff from v0.8.9 includes new functionality,
-agree a branch/release split before stamping the patch. If research scope
-exceeds the 0.9 budget, phase it through feature releases; never hide a new
-feature in a patch. No dates promised.
+The audit of v0.8.9..main found meaningful features, so main is not eligible
+for a patch. An urgent maintenance patch would branch from v0.8.9. The
+original research-enabled 0.9 target remains until a different sequence is
+approved; an alternative is to ship the existing feature batch as 0.9 and
+research as 0.10. Engineering phases do not depend on this version decision.
+No stamp, tag, publication or relabelled historical measurements without
+explicit maintainer approval. #754 is the canonical dependency/assignment
+register, not a session log. #756, #689 and #770 are historical superseded
+trackers; outstanding requirements moved to the active issues.
+
+Independent lanes: benchmark #774 after #789; durable state #764 after #790;
+evidence #765; package rehearsal #791/#755; resilience #759; security #760;
+qualification #761. R3 #766 depends on R1/R2 and reviewed host admission;
+R4 #767 and R5 #768 precede R6 #769. Baseline assurance can proceed in
+parallel; final acceptance is on the exact candidate. Keep one stable issue
+per deliverable, claim branch and file ownership in comments, and create
+new issues only for genuinely distinct work. Merge verified features through
+the train; do not block independent lanes on unrelated PRs.
 
 ## Product architecture
 
@@ -86,7 +97,7 @@ separate, avoid repeated tuning against it, and record metric changes as
 approved revisions. No automatic merges, deployments, publication, paid
 compute or privilege escalation. The engine does not rewrite itself or
 expand its mandate. Exact limits and interfaces are subject to R0 review
-(#763, #770).
+(#763, #766).
 
 ### Human steering
 
@@ -97,7 +108,7 @@ a revisioned proposal with evidence-based objections, alternatives and
 impact. The user approves or rejects the proposal; the coordinator applies
 it at a safe boundary and preserves superseded evidence. Pause/cancel are
 direct controls. Endpoint serialization may queue consultation; do not claim
-simultaneous inference on every provider. No daemon is required in 0.9.
+simultaneous inference on every provider. No daemon is required in the initial research release.
 
 ### Evaluation and production
 
