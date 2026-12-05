@@ -149,3 +149,36 @@ TEST(research_evidence_rejects_a_path_or_secret_outside_the_excerpt) {
     key.uncertainty = "api_key=hidden";
     expect_invalid(key);
 }
+
+EmpiricalRecord valid_empirical() {
+    EmpiricalRecord empirical;
+    empirical.evaluator_id = "eval-holdout";
+    empirical.baseline_revision = "abc123";
+    empirical.candidate_revision = "def456";
+    empirical.config_digest = std::string(64, 'b');
+    empirical.dataset_split = "holdout";
+    empirical.dataset_fingerprint = std::string(64, 'c');
+    empirical.seed = "17";
+    empirical.environment = "fixture";
+    return empirical;
+}
+
+TEST(research_evidence_keeps_an_unreported_counter_unset) {
+    const EmpiricalRecord empirical = valid_empirical();
+    ASSERT_FALSE(empirical.wall_seconds.has_value());
+    ASSERT_FALSE(empirical.token_count.has_value());
+}
+
+TEST(research_evidence_rejects_a_measurement_without_its_protocol) {
+    EvidenceRecord measured = valid_source();
+    measured.kind = EvidenceKind::Measurement;
+    expect_invalid(measured);
+
+    EvidenceRecord blank_claim = valid_source();
+    EvidenceClaim claim;
+    claim.id = "claim-1";
+    claim.stance = ClaimStance::Contradict;
+    claim.statement = "   ";
+    blank_claim.claims.push_back(claim);
+    expect_invalid(blank_claim);
+}

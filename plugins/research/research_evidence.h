@@ -7,7 +7,9 @@
 #include "plugins/research/research_domain.h"
 
 #include <cstdint>
+#include <optional>
 #include <string>
+#include <vector>
 
 namespace agent::plugins::research {
 
@@ -17,6 +19,29 @@ inline constexpr std::size_t kMaxLocatorBytes = 1024;
 inline constexpr std::size_t kMaxObservedBytes = 1024;
 
 enum class EvidenceKind { Source, Measurement };
+
+enum class ClaimStance { Support, Contradict, Qualify };
+
+struct EvidenceClaim {
+    std::string id;
+    ClaimStance stance = ClaimStance::Support;
+    std::string statement;
+};
+
+// Counters stay unset when the evaluator did not report them. Zero is a
+// reported value; an empty optional is not a zero.
+struct EmpiricalRecord {
+    std::string evaluator_id;
+    std::string baseline_revision;
+    std::string candidate_revision;
+    std::string config_digest;
+    std::string dataset_split;
+    std::string dataset_fingerprint;
+    std::string seed;
+    std::string environment;
+    std::optional<std::uint64_t> wall_seconds;
+    std::optional<std::uint64_t> token_count;
+};
 
 struct EvidenceRecord {
     std::string id;
@@ -30,9 +55,14 @@ struct EvidenceRecord {
     std::string locator;
     std::string excerpt;
     std::string publisher;
+    std::string author;
     std::string observed_at;
+    std::string retrieved_at;
     std::string quality;
     std::string uncertainty;
+    bool source_independent = true;
+    std::vector<EvidenceClaim> claims;
+    std::optional<EmpiricalRecord> empirical;
 };
 
 DomainResult validate_evidence(const EvidenceRecord& record);
