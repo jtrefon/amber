@@ -22,6 +22,8 @@ inline constexpr std::size_t kMaxFind = 32;
 
 enum class EvidenceKind { Source, Measurement };
 
+enum class EvidenceAccess { Available, Unavailable };
+
 enum class ClaimStance { Support, Contradict, Qualify };
 
 struct EvidenceClaim {
@@ -62,6 +64,7 @@ struct EvidenceRecord {
     std::string retrieved_at;
     std::string quality;
     std::string uncertainty;
+    EvidenceAccess access = EvidenceAccess::Available;
     bool source_independent = true;
     std::vector<EvidenceClaim> claims;
     std::optional<EmpiricalRecord> empirical;

@@ -634,3 +634,21 @@ TEST(research_evidence_files_are_owner_private) {
     ASSERT_TRUE((dir_info.st_mode & 0777) == 0700);
     fs::remove_all(root);
 }
+
+TEST(research_evidence_keeps_an_unavailable_source) {
+    namespace fs = std::filesystem;
+    const fs::path root = fs::temp_directory_path() / "amber-evidence-ledger-access";
+    fs::remove_all(root);
+    EvidenceLedger ledger(root);
+    EvidenceRecord record = valid_source();
+    record.access = EvidenceAccess::Unavailable;
+    record.excerpt = "the source could not be read";
+    ASSERT_TRUE(ledger.put(record).ok());
+    EvidenceRecord loaded;
+    ASSERT_TRUE(ledger.get(record.research_id, record.id, loaded).ok());
+    ASSERT_TRUE(loaded.access == EvidenceAccess::Unavailable);
+    const std::string page = ledger.bibliography(record.research_id);
+    ASSERT_TRUE(page.find("access: unavailable") != std::string::npos);
+    ASSERT_TRUE(page.find(record.excerpt) == std::string::npos);
+    fs::remove_all(root);
+}
