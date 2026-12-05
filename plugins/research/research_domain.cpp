@@ -1,5 +1,7 @@
 #include "plugins/research/research_domain.h"
 
+#include "agent/sha256.h"
+
 #include <algorithm>
 #include <limits>
 #include <tuple>
@@ -355,6 +357,10 @@ DomainResult validate_charter(const ResearchCharter& charter) {
 
 std::string charter_digest(const ResearchCharter& charter) {
     return hex16(fnv1a(canonical_charter_bytes(charter)));
+}
+
+std::string charter_binding_sha256(const ResearchCharter& charter) {
+    return agent::sha256_hex(canonical_charter_bytes(charter));
 }
 
 DomainResult validate_plan(const ResearchPlan& plan, const ResearchCharter& charter) {

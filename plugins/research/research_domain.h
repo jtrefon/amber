@@ -89,6 +89,9 @@ DomainResult validate_charter(const ResearchCharter& charter);
 // the revision. It binds an approval to exactly one charter; it is not a
 // signature and grants no authority of its own.
 std::string charter_digest(const ResearchCharter& charter);
+// SHA-256 over the same canonical charter bytes. A persisted approval is
+// checked against this binding. charter_digest remains the in-memory fingerprint.
+std::string charter_binding_sha256(const ResearchCharter& charter);
 
 struct ResearchLeg {
     std::string id;

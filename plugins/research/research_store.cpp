@@ -228,6 +228,21 @@ bool decision_from(const json& node, RecordedDecision& decision) {
     return true;
 }
 
+bool bound_approval(const json& node, const ResearchCharter& charter,
+                    std::optional<CharterApproval>& approval) {
+    if (node.is_null())
+        return true;
+    CharterApproval parsed;
+    parsed.digest = node.at("digest").get<std::string>();
+    parsed.revision = node.at("revision").get<std::uint32_t>();
+    const std::string binding = node.at("content_sha256").get<std::string>();
+    if (binding != charter_binding_sha256(charter) || parsed.digest != charter_digest(charter) ||
+        parsed.revision != charter.revision)
+        return false;
+    approval = std::move(parsed);
+    return true;
+}
+
 bool needs_approval(ResearchState state) noexcept {
     return state == ResearchState::Active || state == ResearchState::Paused ||
            state == ResearchState::Interrupted || state == ResearchState::AwaitingDecision ||
@@ -347,7 +362,8 @@ std::string ResearchStore::encode(const ResearchSession& session) {
                     {"resume_phase", phase_name(session.resume_point_.phase)},
                     {"state", state_name(session.state_)}};
     if (session.approval_.has_value()) {
-        payload["approval"] = json{{"digest", session.approval_->digest},
+        payload["approval"] = json{{"content_sha256", charter_binding_sha256(session.charter_)},
+                                   {"digest", session.approval_->digest},
                                    {"revision", session.approval_->revision}};
     }
     if (session.plan_.has_value())
@@ -368,11 +384,9 @@ bool ResearchStore::fill_records(const json& payload, ResearchSession& session,
         error = DomainResult::invalid("research snapshot charter is invalid");
         return false;
     }
-    if (!payload.at("approval").is_null()) {
-        CharterApproval approval;
-        approval.digest = payload.at("approval").at("digest").get<std::string>();
-        approval.revision = payload.at("approval").at("revision").get<std::uint32_t>();
-        session.approval_ = std::move(approval);
+    if (!bound_approval(payload.at("approval"), session.charter_, session.approval_)) {
+        error = DomainResult::invalid("research snapshot approval is not bound to the charter");
+        return false;
     }
     if (!payload.at("plan").is_null()) {
         ResearchPlan plan;

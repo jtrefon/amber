@@ -1230,6 +1230,7 @@ TEST(research_snapshot_binds_an_approval_with_sha256) {
     const nlohmann::json& approval = envelope.at("payload").at("approval");
     ASSERT_TRUE(approval.contains("content_sha256"));
     const std::string binding = approval.at("content_sha256").get<std::string>();
+    ASSERT_EQ(binding, charter_binding_sha256(session.charter()));
     ASSERT_TRUE(binding.size() == 64);
     ASSERT_TRUE(binding != session.digest());
 
