@@ -26,9 +26,15 @@ struct StoredResearch {
     std::optional<ResearchSession> session;
 };
 
+// Deterministic crash points around the atomic rename. None is the only
+// production path. BeforeRename reports failure with the previous snapshot
+// untouched. AfterRename reports failure after the new snapshot is in place,
+// because the rename is the commit and the directory sync is the acknowledgement.
+enum class SnapshotFault { None, BeforeRename, AfterRename };
+
 class ResearchStore {
 public:
-    explicit ResearchStore(std::filesystem::path root);
+    explicit ResearchStore(std::filesystem::path root, SnapshotFault fault = SnapshotFault::None);
 
     DomainResult save(const ResearchSession& session) const;
     StoredResearch load(std::string_view id) const;
@@ -43,6 +49,7 @@ private:
     static StoredResearch decode(const std::string& bytes);
 
     std::filesystem::path root_;
+    SnapshotFault fault_ = SnapshotFault::None;
 };
 
 } // namespace agent::plugins::research

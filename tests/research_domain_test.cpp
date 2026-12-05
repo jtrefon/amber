@@ -1159,6 +1159,47 @@ TEST(research_snapshot_roundtrips_pause_interrupt_and_terminal_states) {
     expect_snapshot_roundtrip(cancelled);
 }
 
+TEST(research_snapshot_keeps_the_previous_commit_when_rename_does_not_happen) {
+    const fs::path root = make_temp_root();
+    ResearchSession original = valid_session();
+    ResearchStore store(root);
+    ASSERT_TRUE(store.save(original).ok());
+
+    ResearchSession updated = original;
+    ASSERT_TRUE(updated.submit_for_approval().ok());
+    ResearchStore failing(root, SnapshotFault::BeforeRename);
+    ASSERT_EQ(failing.save(updated).status, DomainStatus::Refused);
+
+    const StoredResearch loaded = store.load(original.charter().id);
+    ASSERT_TRUE(loaded.result.ok());
+    ASSERT_TRUE(loaded.session.has_value());
+    ASSERT_TRUE(*loaded.session == original);
+    for (const fs::directory_entry& entry :
+         fs::directory_iterator(root / original.charter().id)) {
+        const std::string name = entry.path().filename().string();
+        ASSERT_TRUE(name == kSnapshotName || name == kWriterLockName);
+    }
+    fs::remove_all(root);
+}
+
+TEST(research_snapshot_commits_at_rename_before_directory_sync) {
+    const fs::path root = make_temp_root();
+    ResearchSession original = valid_session();
+    ResearchStore store(root);
+    ASSERT_TRUE(store.save(original).ok());
+
+    ResearchSession updated = original;
+    ASSERT_TRUE(updated.submit_for_approval().ok());
+    ResearchStore failing(root, SnapshotFault::AfterRename);
+    ASSERT_EQ(failing.save(updated).status, DomainStatus::Refused);
+
+    const StoredResearch loaded = store.load(original.charter().id);
+    ASSERT_TRUE(loaded.result.ok());
+    ASSERT_TRUE(loaded.session.has_value());
+    ASSERT_TRUE(*loaded.session == updated);
+    fs::remove_all(root);
+}
+
 TEST(research_snapshot_requires_the_charter_protocol) {
     const fs::path root = make_temp_root();
     ResearchStore store(root);

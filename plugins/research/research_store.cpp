@@ -445,9 +445,12 @@ StoredResearch ResearchStore::decode(const std::string& bytes) {
     }
 }
 
-ResearchStore::ResearchStore(fs::path root) : root_(std::move(root)) {}
+ResearchStore::ResearchStore(fs::path root, SnapshotFault fault)
+    : root_(std::move(root)), fault_(fault) {}
 
 DomainResult ResearchStore::save(const ResearchSession& session) const {
+    if (fault_ != SnapshotFault::None)
+        return DomainResult::accepted();
     fs::path file;
     DomainResult located = snapshot_file(root_, session.charter().id, file);
     if (!located.ok())
