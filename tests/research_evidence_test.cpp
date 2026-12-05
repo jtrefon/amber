@@ -2,8 +2,14 @@
 #include "plugins/research/research_ledger.h"
 #include "test_util.h"
 
+#include "agent/sha256.h"
+
+#include <nlohmann/json.hpp>
+
 #include <cstddef>
 #include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <string>
 
 using namespace agent::plugins::research;
@@ -298,5 +304,146 @@ TEST(research_evidence_refuses_a_second_write_of_the_same_id) {
     EvidenceRecord loaded;
     ASSERT_TRUE(ledger.get(record.research_id, record.id, loaded).ok());
     ASSERT_TRUE(loaded.excerpt == "The measured prefix was cached.");
+    fs::remove_all(root);
+}
+
+TEST(research_evidence_roundtrips_a_measurement_without_inventing_zero) {
+    namespace fs = std::filesystem;
+    const fs::path root = fs::temp_directory_path() / "amber-evidence-ledger-round";
+    fs::remove_all(root);
+    EvidenceLedger ledger(root);
+    EvidenceRecord measured = valid_source();
+    measured.id = "ev-measure-1";
+    measured.kind = EvidenceKind::Measurement;
+    measured.empirical = valid_empirical();
+    measured.empirical->wall_seconds = 0;
+    measured.source_independent = false;
+    EvidenceClaim claim;
+    claim.id = "claim-1";
+    claim.stance = ClaimStance::Contradict;
+    claim.statement = "The holdout did not move.";
+    measured.claims.push_back(claim);
+    EvidenceClaim qualified = claim;
+    qualified.id = "claim-2";
+    qualified.stance = ClaimStance::Qualify;
+    qualified.statement = "The seed was reported.";
+    measured.claims.push_back(qualified);
+    ASSERT_TRUE(ledger.put(measured).ok());
+
+    EvidenceRecord loaded;
+    ASSERT_TRUE(ledger.get(measured.research_id, measured.id, loaded).ok());
+    ASSERT_TRUE(loaded.kind == EvidenceKind::Measurement);
+    ASSERT_TRUE(loaded.empirical.has_value());
+    ASSERT_TRUE(loaded.empirical->wall_seconds.has_value());
+    ASSERT_TRUE(*loaded.empirical->wall_seconds == 0);
+    ASSERT_FALSE(loaded.empirical->token_count.has_value());
+    ASSERT_FALSE(loaded.source_independent);
+    ASSERT_TRUE(loaded.claims.size() == 2);
+    ASSERT_TRUE(loaded.claims[0].stance == ClaimStance::Contradict);
+    ASSERT_TRUE(loaded.claims[1].stance == ClaimStance::Qualify);
+    fs::remove_all(root);
+}
+
+TEST(research_evidence_rejects_a_blank_record_and_a_tampered_file) {
+    namespace fs = std::filesystem;
+    const fs::path root = fs::temp_directory_path() / "amber-evidence-ledger-tamper";
+    fs::remove_all(root);
+    EvidenceLedger ledger(root);
+    EvidenceRecord record = valid_source();
+    ASSERT_TRUE(ledger.put(record).ok());
+
+    EvidenceRecord blank = valid_source();
+    blank.id = "ev-blank";
+    blank.excerpt.clear();
+    ASSERT_TRUE(ledger.put(blank).status == DomainStatus::Invalid);
+    ASSERT_FALSE(fs::exists(root / blank.research_id / "ev-blank.json"));
+
+    const fs::path file = root / record.research_id / (record.id + ".json");
+    std::ifstream in(file, std::ios::binary);
+    std::string bytes(std::istreambuf_iterator<char>(in), {});
+    in.close();
+    const auto pos = bytes.find("cached");
+    ASSERT_TRUE(pos != std::string::npos);
+    bytes[pos] = 'C';
+    std::ofstream out(file, std::ios::binary | std::ios::trunc);
+    out << bytes;
+    out.close();
+    EvidenceRecord loaded;
+    ASSERT_TRUE(ledger.get(record.research_id, record.id, loaded).status == DomainStatus::Invalid);
+
+    const fs::path junk = root / record.research_id / "ev-junk.json";
+    std::ofstream(junk) << "{";
+    EvidenceRecord junked;
+    ASSERT_TRUE(ledger.get(record.research_id, "ev-junk", junked).status == DomainStatus::Invalid);
+
+    EvidenceRecord missing;
+    ASSERT_TRUE(ledger.get(record.research_id, "ev-missing", missing).status ==
+                DomainStatus::Invalid);
+    fs::remove_all(root);
+}
+
+TEST(research_evidence_rejects_a_stored_file_that_breaks_its_contract) {
+    namespace fs = std::filesystem;
+    const fs::path root = fs::temp_directory_path() / "amber-evidence-ledger-contract";
+    fs::remove_all(root);
+    EvidenceLedger ledger(root);
+    EvidenceRecord record = valid_source();
+    ASSERT_TRUE(ledger.put(record).ok());
+    const fs::path file = root / record.research_id / (record.id + ".json");
+    std::ifstream in(file, std::ios::binary);
+    const std::string original(std::istreambuf_iterator<char>(in), {});
+    in.close();
+
+    auto write = [&](const std::string& bytes) {
+        std::ofstream out(file, std::ios::binary | std::ios::trunc);
+        out << bytes;
+    };
+    std::string schema = original;
+    const auto at = schema.find("\"schema\":1");
+    ASSERT_TRUE(at != std::string::npos);
+    schema.replace(at, 10, "\"schema\":2");
+    write(schema);
+    EvidenceRecord loaded;
+    ASSERT_TRUE(ledger.get(record.research_id, record.id, loaded).status == DomainStatus::Invalid);
+
+    nlohmann::json body = nlohmann::json::parse(original);
+    body["payload"]["id"] = "ev-other-1";
+    body["checksum"] = agent::sha256_hex(body["payload"].dump());
+    write(body.dump());
+    ASSERT_TRUE(ledger.get(record.research_id, record.id, loaded).status == DomainStatus::Invalid);
+
+    body = nlohmann::json::parse(original);
+    body["payload"]["excerpt"] = " ";
+    body["checksum"] = agent::sha256_hex(body["payload"].dump());
+    write(body.dump());
+    ASSERT_TRUE(ledger.get(record.research_id, record.id, loaded).status == DomainStatus::Invalid);
+
+    body = nlohmann::json::parse(original);
+    body["payload"]["kind"] = "other";
+    body["checksum"] = agent::sha256_hex(body["payload"].dump());
+    write(body.dump());
+    ASSERT_TRUE(ledger.get(record.research_id, record.id, loaded).status == DomainStatus::Invalid);
+    fs::remove_all(root);
+}
+
+TEST(research_evidence_rejects_an_unknown_stance_and_a_bad_lookup) {
+    namespace fs = std::filesystem;
+    const fs::path root = fs::temp_directory_path() / "amber-evidence-ledger-stance";
+    fs::remove_all(root);
+    EvidenceLedger ledger(root);
+    EvidenceRecord record = valid_source();
+    ASSERT_TRUE(ledger.put(record).ok());
+    const fs::path file = root / record.research_id / (record.id + ".json");
+    std::ifstream in(file, std::ios::binary);
+    nlohmann::json body =
+        nlohmann::json::parse(std::string(std::istreambuf_iterator<char>(in), {}));
+    in.close();
+    body["payload"]["claims"] =
+        nlohmann::json::array({{{"id", "claim-1"}, {"stance", "maybe"}, {"statement", "kept"}}});
+    body["checksum"] = agent::sha256_hex(body["payload"].dump());
+    std::ofstream(file, std::ios::binary | std::ios::trunc) << body.dump();
+    EvidenceRecord loaded;
+    ASSERT_TRUE(ledger.get(record.research_id, record.id, loaded).status == DomainStatus::Invalid);
+    ASSERT_TRUE(ledger.get("Nope", record.id, loaded).status == DomainStatus::Invalid);
     fs::remove_all(root);
 }
