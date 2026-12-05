@@ -491,6 +491,25 @@ TEST(research_evidence_finds_a_record_by_leg_and_topic) {
     fs::remove_all(root);
 }
 
+TEST(research_evidence_finds_a_record_by_its_source) {
+    namespace fs = std::filesystem;
+    const fs::path root = fs::temp_directory_path() / "amber-evidence-ledger-source";
+    fs::remove_all(root);
+    EvidenceLedger ledger(root);
+    EvidenceRecord notes = valid_source();
+    EvidenceRecord other = valid_source();
+    other.id = "ev-source-2";
+    other.provenance = "notes/other.md";
+    other.content_sha256 = std::string(64, 'b');
+    ASSERT_TRUE(ledger.put(notes).ok());
+    ASSERT_TRUE(ledger.put(other).ok());
+    const std::vector<EvidenceRecord> found =
+        ledger.find(notes.research_id, "", "", notes.provenance);
+    ASSERT_TRUE(found.size() == 1);
+    ASSERT_TRUE(found[0].id == notes.id);
+    fs::remove_all(root);
+}
+
 TEST(research_evidence_find_stops_at_the_result_cap) {
     namespace fs = std::filesystem;
     const fs::path root = fs::temp_directory_path() / "amber-evidence-ledger-cap";
