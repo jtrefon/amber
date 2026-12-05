@@ -6510,6 +6510,15 @@ TEST(build_provenance_keeps_a_stale_binary_distinct_from_a_clean_checkout) {
     ASSERT_EQ(unknown.compiled_revision, std::string("abc"));
 }
 
+TEST(compiled_source_revision_names_a_clean_build) {
+    const std::string revision = agent::kSourceRevision;
+    ASSERT_EQ(revision.size(), 40u);
+    for (const char c : revision)
+        ASSERT((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'));
+    const bench::BuildProvenance built = bench::observe_build(fs::current_path().string());
+    ASSERT_EQ(built.compiled_revision, revision);
+}
+
 TEST(scenario_loader_rejects_an_invalid_policy) {
     const std::string dir = tmp_dir("invalid_policy");
     write_file(dir + "/s.json", R"({
