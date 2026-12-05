@@ -107,6 +107,11 @@ BuildProvenance observe_build(const std::string& source_root) {
 }
 
 std::string public_endpoint(std::string_view url) {
+    const bool secret = url.find('?') != std::string_view::npos ||
+                        url.find('#') != std::string_view::npos ||
+                        url.find('@') != std::string_view::npos;
+    if (secret)
+        return {};
     return std::string(url);
 }
 
@@ -509,7 +514,7 @@ agent::json json_meta(const RunMeta& meta) {
     out["reasoning"] = meta.reasoning;
     out["task_policy"] = meta.task_policy;
     out["provider"] = meta.provider;
-    out["api_base"] = meta.api_base;
+    out["api_base"] = public_endpoint(meta.api_base);
     out["temperature"] = meta.temperature;
     out["build"] = json_build(meta.build);
     agent::json plugs = agent::json::array();
