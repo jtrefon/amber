@@ -1,5 +1,6 @@
 #include "plugins/research/research_evidence.h"
 #include "plugins/research/research_ledger.h"
+#include "plugins/research/research_store.h"
 #include "test_util.h"
 
 #include "agent/sha256.h"
@@ -678,5 +679,58 @@ TEST(research_evidence_keeps_an_unavailable_source) {
     body["checksum"] = agent::sha256_hex(body["payload"].dump());
     std::ofstream(file, std::ios::binary | std::ios::trunc) << body.dump();
     ASSERT_TRUE(ledger.get(record.research_id, record.id, loaded).status == DomainStatus::Invalid);
+    fs::remove_all(root);
+}
+
+ResearchCharter evidence_charter() {
+    ResearchCharter charter;
+    charter.id = "res-cache-prefill";
+    charter.revision = 1;
+    charter.question = "Does prefix caching reduce prefill cost?";
+    charter.objective = "Compare cached and uncached prefill.";
+    charter.methodology = "Run a deterministic fake endpoint against both configurations.";
+    charter.scope = "Read the fixture project. No shell.";
+    charter.evidence_inclusion = "Measured token counters from the fake endpoint.";
+    charter.evidence_exclusion = "Unobserved provider usage.";
+    charter.stopping_criteria = "Stop after one matched comparison.";
+    charter.evaluator = "fixture-evaluator";
+    charter.baseline = "fixture-baseline";
+    charter.deliverables = {"A comparison report with measured token counters."};
+    return charter;
+}
+
+TEST(research_evidence_stays_beside_the_session_snapshot) {
+    namespace fs = std::filesystem;
+    const fs::path root = fs::temp_directory_path() / "amber-evidence-beside-snapshot";
+    fs::remove_all(root);
+    fs::create_directories(root);
+    const ResearchCharter charter = evidence_charter();
+    const std::optional<ResearchSession> session = ResearchSession::create(charter);
+    ASSERT_TRUE(session.has_value());
+    ResearchStore store(root);
+    ASSERT_TRUE(store.save(*session).ok());
+
+    EvidenceLedger ledger(root);
+    EvidenceRecord record = valid_source();
+    record.research_id = charter.id;
+    record.charter_revision = charter.revision;
+    ASSERT_TRUE(ledger.put(record).ok());
+
+    ResearchStore restarted_store(root);
+    const StoredResearch loaded = restarted_store.load(charter.id);
+    ASSERT_TRUE(loaded.result.ok());
+    ASSERT_TRUE(loaded.session.has_value());
+    ASSERT_TRUE(loaded.session->charter().id == charter.id);
+    ASSERT_TRUE(loaded.session->charter().revision == charter.revision);
+
+    EvidenceLedger restarted(root);
+    EvidenceRecord got;
+    ASSERT_TRUE(restarted.get(record.research_id, record.id, got).ok());
+    ASSERT_TRUE(got.charter_revision == charter.revision);
+    const std::vector<EvidenceRecord> found = restarted.find(charter.id, "", "");
+    ASSERT_TRUE(found.size() == 1);
+    ASSERT_TRUE(found[0].id == record.id);
+    ASSERT_TRUE(fs::is_regular_file(root / charter.id / kSnapshotName));
+    ASSERT_TRUE(fs::is_regular_file(root / charter.id / (record.id + ".json")));
     fs::remove_all(root);
 }
