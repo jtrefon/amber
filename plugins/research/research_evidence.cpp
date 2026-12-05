@@ -1,5 +1,6 @@
 #include "plugins/research/research_evidence.h"
 
+#include <algorithm>
 #include <cctype>
 #include <string>
 #include <string_view>
@@ -7,14 +8,14 @@
 namespace agent::plugins::research {
 namespace {
 
+bool lower_hex(unsigned char c) {
+    return std::isxdigit(c) != 0 && std::isupper(c) == 0;
+}
+
 bool sha256_hex(std::string_view value) {
     if (value.size() != 64)
         return false;
-    for (unsigned char c : value) {
-        if (std::isxdigit(c) == 0 || std::isupper(c) != 0)
-            return false;
-    }
-    return true;
+    return std::all_of(value.begin(), value.end(), lower_hex);
 }
 
 bool credential_marker(std::string_view text) {
@@ -50,9 +51,13 @@ DomainResult check_identity(const EvidenceRecord& record) {
         return DomainResult::invalid("research id is not canonical");
     if (record.charter_revision == 0)
         return DomainResult::invalid("charter revision must be at least 1");
-    if (!record.leg_id.empty() && !validate_research_id(record.leg_id).ok())
+    const bool leg_named = !record.leg_id.empty();
+    const DomainResult leg = validate_research_id(record.leg_id);
+    if (leg_named && !leg.ok())
         return DomainResult::invalid("leg id is not canonical");
-    if (!record.attempt_id.empty() && !validate_research_id(record.attempt_id).ok())
+    const bool attempt_named = !record.attempt_id.empty();
+    const DomainResult attempt = validate_research_id(record.attempt_id);
+    if (attempt_named && !attempt.ok())
         return DomainResult::invalid("attempt id is not canonical");
     return DomainResult::accepted();
 }
@@ -86,12 +91,12 @@ DomainResult check_text(const EvidenceRecord& record) {
             bounded_field(record.observed_at, kMaxObservedBytes, "observed time", false);
         !observed.ok())
         return observed;
-    if (DomainResult retrieved =
-            bounded_field(record.retrieved_at, kMaxObservedBytes, "retrieval time", false);
-        !retrieved.ok())
+    DomainResult retrieved =
+        bounded_field(record.retrieved_at, kMaxObservedBytes, "retrieval time", false);
+    if (!retrieved.ok())
         return retrieved;
-    if (DomainResult quality = bounded_field(record.quality, kMaxObservedBytes, "quality", false);
-        !quality.ok())
+    DomainResult quality = bounded_field(record.quality, kMaxObservedBytes, "quality", false);
+    if (!quality.ok())
         return quality;
     return bounded_field(record.uncertainty, kMaxObservedBytes, "uncertainty", false);
 }
@@ -99,17 +104,22 @@ DomainResult check_text(const EvidenceRecord& record) {
 DomainResult check_claims(const std::vector<EvidenceClaim>& claims) {
     if (claims.size() > kMaxClaims)
         return DomainResult::invalid("evidence has too many claims");
-    for (std::size_t i = 0; i < claims.size(); ++i) {
-        if (!validate_research_id(claims[i].id).ok())
+    std::size_t i = 0;
+    while (i < claims.size()) {
+        const DomainResult id = validate_research_id(claims[i].id);
+        if (!id.ok())
             return DomainResult::invalid("claim id is not canonical");
         if (DomainResult statement =
                 bounded_field(claims[i].statement, kMaxExcerptBytes, "claim", true);
             !statement.ok())
             return statement;
-        for (std::size_t earlier = 0; earlier < i; ++earlier) {
+        std::size_t earlier = 0;
+        while (earlier < i) {
             if (claims[earlier].id == claims[i].id)
                 return DomainResult::invalid("claim id is duplicated");
+            ++earlier;
         }
+        ++i;
     }
     return DomainResult::accepted();
 }

@@ -120,8 +120,10 @@ json encode_record(const EvidenceRecord& record) {
     body["access"] = access_name(record.access);
     body["source_independent"] = record.source_independent;
     body["claims"] = encode_claims(record.claims);
-    body["empirical"] =
-        record.empirical.has_value() ? encode_empirical(*record.empirical) : json(nullptr);
+    json empirical = nullptr;
+    if (record.empirical.has_value())
+        empirical = encode_empirical(*record.empirical);
+    body["empirical"] = std::move(empirical);
     return body;
 }
 
@@ -136,7 +138,9 @@ std::string envelope(const EvidenceRecord& record) {
 
 bool evidence_path(const fs::path& root, std::string_view research_id, std::string_view evidence_id,
                    fs::path& out) {
-    if (!validate_research_id(research_id).ok() || !validate_research_id(evidence_id).ok())
+    const DomainResult research = validate_research_id(research_id);
+    const DomainResult evidence = validate_research_id(evidence_id);
+    if (!research.ok() || !evidence.ok())
         return false;
     out = root / std::string(research_id) / (std::string(evidence_id) + ".json");
     return true;
@@ -144,15 +148,18 @@ bool evidence_path(const fs::path& root, std::string_view research_id, std::stri
 
 bool commit_exclusive(const fs::path& path, const std::string& bytes) {
     const fs::path temporary = fs::path(path.string() + ".tmp");
-    if (!agent::write_private_file(temporary.string(), bytes))
+    const bool wrote = agent::write_private_file(temporary.string(), bytes);
+    if (!wrote)
         return false;
-    if (::link(temporary.c_str(), path.c_str()) != 0) {
+    const bool linked = ::link(temporary.c_str(), path.c_str()) == 0;
+    if (!linked) {
         ::unlink(temporary.c_str());
         return false;
     }
     ::unlink(temporary.c_str());
     const int fd = ::open(path.parent_path().c_str(), O_RDONLY);
-    if (fd < 0)
+    const bool opened = fd >= 0;
+    if (!opened)
         return false;
     const int synced = ::fsync(fd);
     ::close(fd);
@@ -167,18 +174,23 @@ std::optional<std::uint64_t> counter_of(const json& node) {
 
 bool decode_claims(const json& node, std::vector<EvidenceClaim>& claims) {
     claims.clear();
-    for (const json& item : node) {
+    std::size_t index = 0;
+    while (index < node.size()) {
+        const json& item = node.at(index);
         EvidenceClaim claim;
         claim.id = item.at("id").get<std::string>();
-        if (!named_stance(item.at("stance").get<std::string>(), claim.stance))
+        const std::string stance = item.at("stance").get<std::string>();
+        const bool known = named_stance(stance, claim.stance);
+        if (!known)
             return false;
         claim.statement = item.at("statement").get<std::string>();
         claims.push_back(std::move(claim));
+        ++index;
     }
     return true;
 }
 
-bool decode_empirical(const json& node, EmpiricalRecord& empirical) {
+void decode_empirical(const json& node, EmpiricalRecord& empirical) {
     empirical.evaluator_id = node.at("evaluator_id").get<std::string>();
     empirical.baseline_revision = node.at("baseline_revision").get<std::string>();
     empirical.candidate_revision = node.at("candidate_revision").get<std::string>();
@@ -189,12 +201,13 @@ bool decode_empirical(const json& node, EmpiricalRecord& empirical) {
     empirical.environment = node.at("environment").get<std::string>();
     empirical.wall_seconds = counter_of(node.at("wall_seconds"));
     empirical.token_count = counter_of(node.at("token_count"));
-    return true;
 }
 
 bool decode_record(const json& body, EvidenceRecord& out) {
     out.id = body.at("id").get<std::string>();
-    if (!named_kind(body.at("kind").get<std::string>(), out.kind))
+    const std::string kind = body.at("kind").get<std::string>();
+    const bool known_kind = named_kind(kind, out.kind);
+    if (!known_kind)
         return false;
     out.research_id = body.at("research_id").get<std::string>();
     out.charter_revision = body.at("charter_revision").get<std::uint32_t>();
@@ -210,10 +223,14 @@ bool decode_record(const json& body, EvidenceRecord& out) {
     out.retrieved_at = body.at("retrieved_at").get<std::string>();
     out.quality = body.at("quality").get<std::string>();
     out.uncertainty = body.at("uncertainty").get<std::string>();
-    if (!named_access(body.at("access").get<std::string>(), out.access))
+    const std::string access = body.at("access").get<std::string>();
+    const bool known_access = named_access(access, out.access);
+    if (!known_access)
         return false;
     out.source_independent = body.at("source_independent").get<bool>();
-    if (!decode_claims(body.at("claims"), out.claims))
+    const json& claims = body.at("claims");
+    const bool claims_ok = decode_claims(claims, out.claims);
+    if (!claims_ok)
         return false;
     const json& empirical = body.at("empirical");
     if (empirical.is_null()) {
@@ -221,48 +238,57 @@ bool decode_record(const json& body, EvidenceRecord& out) {
         return true;
     }
     EmpiricalRecord decoded;
-    if (!decode_empirical(empirical, decoded))
-        return false;
+    decode_empirical(empirical, decoded);
     out.empirical = std::move(decoded);
     return true;
 }
 
 bool open_envelope(const std::string& bytes, EvidenceRecord& out) {
     const json body = json::parse(bytes);
-    if (body.at("schema").get<int>() != kSchema)
+    const int schema = body.at("schema").get<int>();
+    if (schema != kSchema)
         return false;
     const json payload = body.at("payload");
-    if (body.at("checksum").get<std::string>() != agent::sha256_hex(payload.dump()))
+    const std::string checksum = body.at("checksum").get<std::string>();
+    const std::string actual = agent::sha256_hex(payload.dump());
+    if (checksum != actual)
         return false;
     return decode_record(payload, out);
 }
 
 std::string read_regular(const fs::path& path) {
-    std::error_code ec;
-    const fs::file_status status = fs::symlink_status(path, ec);
-    if (ec || status.type() != fs::file_type::regular)
+    const fs::file_status status = fs::symlink_status(path);
+    if (status.type() != fs::file_type::regular)
         return {};
     std::ifstream in(path, std::ios::binary);
-    return std::string(std::istreambuf_iterator<char>(in), {});
+    return {std::istreambuf_iterator<char>(in), {}};
+}
+
+bool claim_mentions(const EvidenceRecord& record, std::string_view topic) {
+    return std::any_of(record.claims.begin(), record.claims.end(), [&](const EvidenceClaim& claim) {
+        return claim.statement.find(topic) != std::string::npos;
+    });
 }
 
 bool topic_hit(const EvidenceRecord& record, std::string_view topic) {
-    if (topic.empty() || record.excerpt.find(topic) != std::string::npos)
+    if (topic.empty())
         return true;
-    for (const EvidenceClaim& claim : record.claims) {
-        if (claim.statement.find(topic) != std::string::npos)
-            return true;
-    }
-    return false;
+    const bool in_excerpt = record.excerpt.find(topic) != std::string::npos;
+    if (in_excerpt)
+        return true;
+    return claim_mentions(record, topic);
 }
 
 bool selected(const EvidenceRecord& record, std::string_view leg_id, std::string_view topic,
               std::string_view source, std::uint32_t charter_revision) {
-    if (!leg_id.empty() && record.leg_id != leg_id)
+    const bool leg_limited = !leg_id.empty();
+    if (leg_limited && record.leg_id != leg_id)
         return false;
-    if (!source.empty() && record.provenance != source)
+    const bool source_limited = !source.empty();
+    if (source_limited && record.provenance != source)
         return false;
-    if (charter_revision != 0 && record.charter_revision != charter_revision)
+    const bool revision_limited = charter_revision != 0;
+    if (revision_limited && record.charter_revision != charter_revision)
         return false;
     return topic_hit(record, topic);
 }
@@ -271,7 +297,8 @@ std::string flat(std::string_view text) {
     std::string out;
     out.reserve(text.size());
     for (char c : text) {
-        if (c == '\n' || c == '\r' || c == '#')
+        const bool flattened = c == '\n' || c == '\r' || c == '#';
+        if (flattened)
             out.push_back(' ');
         else
             out.push_back(c);
@@ -299,8 +326,10 @@ std::string cite(const EvidenceRecord& record, std::string_view copy_of) {
     append_line(out, "digest", record.content_sha256);
     if (!copy_of.empty())
         append_line(out, "copy of", copy_of);
-    else
-        append_line(out, "independent", record.source_independent ? "yes" : "no");
+    else {
+        const char* independence = record.source_independent ? "yes" : "no";
+        append_line(out, "independent", independence);
+    }
     append_line(out, "access", access_name(record.access));
     append_line(out, "publisher", record.publisher);
     append_line(out, "author", record.author);
@@ -327,11 +356,15 @@ std::string cite(const EvidenceRecord& record, std::string_view copy_of) {
 }
 
 std::string earlier_copy(const std::vector<EvidenceRecord>& records, const EvidenceRecord& record) {
-    for (const EvidenceRecord& earlier : records) {
+    std::size_t index = 0;
+    while (index < records.size()) {
+        const EvidenceRecord& earlier = records[index];
+        ++index;
         if (earlier.id == record.id)
-            return {};
-        if (earlier.content_sha256 == record.content_sha256 &&
-            earlier.provenance == record.provenance)
+            continue;
+        const bool same_bytes = earlier.content_sha256 == record.content_sha256;
+        const bool same_place = earlier.provenance == record.provenance;
+        if (same_bytes && same_place)
             return earlier.id;
     }
     return {};
@@ -342,17 +375,16 @@ std::string earlier_copy(const std::vector<EvidenceRecord>& records, const Evide
 EvidenceLedger::EvidenceLedger(fs::path root) : root_(std::move(root)) {}
 
 DomainResult EvidenceLedger::put(const EvidenceRecord& record) const {
-    if (DomainResult valid = validate_evidence(record); !valid.ok())
+    DomainResult valid = validate_evidence(record);
+    if (!valid.ok())
         return valid;
-    fs::path path;
-    if (!evidence_path(root_, record.research_id, record.id, path))
-        return DomainResult::invalid("evidence path is not canonical");
-    std::error_code ec;
-    if (fs::exists(path, ec))
-        return DomainResult::refused("evidence id is already stored");
-    if (!agent::ensure_private_dir((root_ / record.research_id).string()))
+    const fs::path path = root_ / std::string(record.research_id) / (record.id + ".json");
+    const bool directory = agent::ensure_private_dir((root_ / record.research_id).string());
+    if (!directory)
         return DomainResult::refused("evidence directory could not be created");
-    if (!commit_exclusive(path, envelope(record)))
+    const std::string bytes = envelope(record);
+    const bool stored = commit_exclusive(path, bytes);
+    if (!stored)
         return DomainResult::refused("evidence id is already stored");
     return DomainResult::accepted();
 }
@@ -360,20 +392,50 @@ DomainResult EvidenceLedger::put(const EvidenceRecord& record) const {
 DomainResult EvidenceLedger::get(std::string_view research_id, std::string_view evidence_id,
                                  EvidenceRecord& out) const {
     fs::path path;
-    if (!evidence_path(root_, research_id, evidence_id, path))
+    const bool located = evidence_path(root_, research_id, evidence_id, path);
+    if (!located)
         return DomainResult::invalid("evidence path is not canonical");
     const std::string bytes = read_regular(path);
     if (bytes.empty())
         return DomainResult::invalid("research evidence is not stored");
     try {
-        if (!open_envelope(bytes, out))
+        const bool opened = open_envelope(bytes, out);
+        if (!opened)
             return DomainResult::invalid("research evidence checksum does not match");
     } catch (const json::exception&) {
         return DomainResult::invalid("research evidence is malformed");
     }
-    if (out.id != evidence_id || out.research_id != research_id)
+    const bool id_matches = out.id == evidence_id;
+    const bool research_matches = out.research_id == research_id;
+    if (!id_matches || !research_matches)
         return DomainResult::invalid("research evidence identity does not match its path");
     return validate_evidence(out);
+}
+
+struct FindFilter {
+    std::string_view research_id;
+    std::string_view leg_id;
+    std::string_view topic;
+    std::string_view source;
+    std::uint32_t charter_revision = 0;
+};
+
+void consider_file(const EvidenceLedger& ledger, const fs::directory_entry& entry,
+                   const FindFilter& filter, std::vector<EvidenceRecord>& found) {
+    const fs::file_status status = entry.symlink_status();
+    if (status.type() != fs::file_type::regular)
+        return;
+    const std::string extension = entry.path().extension().string();
+    if (extension != ".json")
+        return;
+    EvidenceRecord record;
+    const DomainResult loaded =
+        ledger.get(filter.research_id, entry.path().stem().string(), record);
+    const bool loaded_ok = loaded.ok();
+    const bool matches =
+        selected(record, filter.leg_id, filter.topic, filter.source, filter.charter_revision);
+    if (loaded_ok && matches)
+        found.push_back(std::move(record));
 }
 
 std::vector<EvidenceRecord> EvidenceLedger::find(std::string_view research_id,
@@ -381,25 +443,23 @@ std::vector<EvidenceRecord> EvidenceLedger::find(std::string_view research_id,
                                                  std::string_view source,
                                                  std::uint32_t charter_revision) const {
     std::vector<EvidenceRecord> found;
-    if (!validate_research_id(research_id).ok())
+    const DomainResult id = validate_research_id(research_id);
+    if (!id.ok())
         return found;
     const fs::path dir = root_ / std::string(research_id);
-    std::error_code ec;
-    if (!fs::is_directory(dir, ec))
+    const bool directory = fs::is_directory(dir);
+    if (!directory)
         return found;
-    for (fs::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
+    const FindFilter filter{research_id, leg_id, topic, source, charter_revision};
+    fs::directory_iterator it(dir);
+    const fs::directory_iterator end;
+    bool more = it != end;
+    while (more) {
         if (found.size() >= kMaxFind)
             break;
-        const fs::file_status status = it->symlink_status(ec);
-        if (ec || status.type() != fs::file_type::regular)
-            continue;
-        if (it->path().extension() != ".json")
-            continue;
-        EvidenceRecord record;
-        if (!get(research_id, it->path().stem().string(), record).ok())
-            continue;
-        if (selected(record, leg_id, topic, source, charter_revision))
-            found.push_back(std::move(record));
+        consider_file(*this, *it, filter, found);
+        ++it;
+        more = it != end;
     }
     return found;
 }
