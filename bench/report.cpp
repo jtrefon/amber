@@ -82,21 +82,46 @@ BuildProvenance observe_build(const std::string& source_root) {
     b.attestation = b.binary_sha256.empty() ? "none" : "binary-digest";
     const std::filesystem::path root(source_root);
     // A linked worktree has a `.git` file, not a directory.
-    if (source_root.empty() || !std::filesystem::exists(root / ".git"))
+    if (source_root.empty() || !std::filesystem::exists(root / ".git")) {
+        bind_binary_provenance(b, agent::kSourceRevision);
         return b;
+    }
     const agent::GitResult head = agent::run_git(source_root, {"rev-parse", "HEAD"});
     const agent::GitResult status = agent::run_git(source_root, {"status", "--porcelain"});
-    if (head.status != 0)
+    if (head.status != 0) {
+        bind_binary_provenance(b, agent::kSourceRevision);
         return b;
+    }
     std::string revision = head.output;
     while (!revision.empty() && (revision.back() == '\n' || revision.back() == '\r'))
         revision.pop_back();
-    if (revision.empty())
+    if (revision.empty()) {
+        bind_binary_provenance(b, agent::kSourceRevision);
         return b;
+    }
     b.source_revision = revision;
     b.source_observed = true;
     b.source_dirty = status.status == 0 && !status.output.empty();
+    bind_binary_provenance(b, agent::kSourceRevision);
     return b;
+}
+
+std::string public_endpoint(std::string_view url) {
+    const bool secret = url.find('?') != std::string_view::npos ||
+                        url.find('#') != std::string_view::npos ||
+                        url.find('@') != std::string_view::npos;
+    if (secret)
+        return {};
+    return std::string(url);
+}
+
+void bind_binary_provenance(BuildProvenance& provenance, std::string_view compiled_revision) {
+    provenance.compiled_revision = std::string(compiled_revision);
+    const bool named =
+        provenance.source_observed && !provenance.source_dirty && !compiled_revision.empty();
+    provenance.binary_matches_checkout = named && provenance.source_revision == compiled_revision;
+    if (provenance.attestation == "reproducible")
+        provenance.attestation = "none";
 }
 
 double stddev(const std::vector<double>& values) noexcept {
@@ -460,9 +485,14 @@ std::string render_text(const std::vector<ScenarioReport>& reports, const RunMet
 namespace {
 agent::json json_build(const BuildProvenance& b) {
     return {
-        {"engine_version", b.engine_version}, {"build_date", b.build_date},
-        {"binary_sha256", b.binary_sha256},   {"source_revision", b.source_revision},
-        {"source_dirty", b.source_dirty},     {"source_observed", b.source_observed},
+        {"engine_version", b.engine_version},
+        {"build_date", b.build_date},
+        {"binary_sha256", b.binary_sha256},
+        {"source_revision", b.source_revision},
+        {"source_dirty", b.source_dirty},
+        {"source_observed", b.source_observed},
+        {"compiled_revision", b.compiled_revision},
+        {"binary_matches_checkout", b.binary_matches_checkout},
         {"attestation", b.attestation},
     };
 }
@@ -484,7 +514,7 @@ agent::json json_meta(const RunMeta& meta) {
     out["reasoning"] = meta.reasoning;
     out["task_policy"] = meta.task_policy;
     out["provider"] = meta.provider;
-    out["api_base"] = meta.api_base;
+    out["api_base"] = public_endpoint(meta.api_base);
     out["temperature"] = meta.temperature;
     out["build"] = json_build(meta.build);
     agent::json plugs = agent::json::array();
@@ -1091,6 +1121,8 @@ void parse_build(const agent::json& j, BuildProvenance& b) {
     b.source_revision = j.value("source_revision", "");
     b.source_dirty = j.value("source_dirty", false);
     b.source_observed = j.value("source_observed", false);
+    b.compiled_revision = j.value("compiled_revision", "");
+    b.binary_matches_checkout = j.value("binary_matches_checkout", false);
     b.attestation = j.value("attestation", "none");
 }
 
