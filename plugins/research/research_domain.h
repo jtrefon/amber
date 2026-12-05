@@ -3,9 +3,9 @@
 
 // R1A research domain: the bounded, typed state model approved by the R0 ADR.
 // This slice is pure. It performs no I/O, spawns nothing, calls no model and
-// keeps no host, TaskService, provider or UI dependency; R1B adds durability and
-// R3 the coordinator that admits actual work. Callers supply identity, content
-// and time, and every refusal leaves the aggregate unchanged.
+// keeps no host, TaskService, provider or UI dependency. Durability lives in
+// ResearchStore; R3 is the coordinator that admits actual work. Callers supply
+// identity, content and time, and every refusal leaves the aggregate unchanged.
 
 #include <cstddef>
 #include <cstdint>
@@ -15,6 +15,8 @@
 #include <vector>
 
 namespace agent::plugins::research {
+
+class ResearchStore;
 
 inline constexpr std::size_t kMaxIdentifierBytes = 64;
 inline constexpr std::size_t kMaxCharterBytes = 64 * 1024;
@@ -70,6 +72,12 @@ struct ResearchCharter {
     std::string question;
     std::string objective;
     std::string methodology;
+    std::string scope;
+    std::string evidence_inclusion;
+    std::string evidence_exclusion;
+    std::string stopping_criteria;
+    std::string evaluator;
+    std::string baseline;
     std::vector<std::string> deliverables;
     ResourceLimits limits;
 };
@@ -81,6 +89,9 @@ DomainResult validate_charter(const ResearchCharter& charter);
 // the revision. It binds an approval to exactly one charter; it is not a
 // signature and grants no authority of its own.
 std::string charter_digest(const ResearchCharter& charter);
+// SHA-256 over the same canonical charter bytes. A persisted approval is
+// checked against this binding. charter_digest remains the in-memory fingerprint.
+std::string charter_binding_sha256(const ResearchCharter& charter);
 
 struct ResearchLeg {
     std::string id;
@@ -168,6 +179,7 @@ public:
     const std::optional<ResearchProposal>& proposal() const noexcept { return proposal_; }
     const std::vector<RecordedDecision>& decisions() const noexcept { return decisions_; }
     ResearchState state() const noexcept { return state_; }
+    const std::string& outcome_reason() const noexcept { return outcome_reason_; }
     bool terminal() const noexcept { return is_terminal(state_); }
     std::optional<ResearchPhase> phase() const noexcept;
     std::string digest() const { return charter_digest(charter_); }
@@ -201,6 +213,8 @@ private:
         ResearchPhase phase = ResearchPhase::Plan;
     };
 
+    friend class ResearchStore;
+
     ResearchSession() = default;
 
     ResearchCharter charter_;
@@ -214,6 +228,7 @@ private:
     ResearchPhase proposal_return_phase_ = ResearchPhase::Plan;
     ResumePoint resume_point_; // valid while Interrupted
     std::uint32_t proposal_revision_ = 0;
+    std::string outcome_reason_;
 };
 
 } // namespace agent::plugins::research
