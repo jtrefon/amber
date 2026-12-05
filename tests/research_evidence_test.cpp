@@ -6,6 +6,8 @@
 
 #include <nlohmann/json.hpp>
 
+#include <sys/stat.h>
+
 #include <cstddef>
 #include <filesystem>
 #include <fstream>
@@ -578,5 +580,57 @@ TEST(research_evidence_bibliography_records_a_reported_zero) {
     ASSERT_TRUE(page.find("independent: no") != std::string::npos);
     ASSERT_TRUE(page.find("\n# next") == std::string::npos);
     ASSERT_TRUE(page.find("kept   next") != std::string::npos);
+    fs::remove_all(root);
+}
+
+TEST(research_evidence_survives_a_new_ledger_and_stays_in_its_root) {
+    namespace fs = std::filesystem;
+    const fs::path root = fs::temp_directory_path() / "amber-evidence-ledger-restart";
+    const fs::path other_root = fs::temp_directory_path() / "amber-evidence-ledger-other";
+    fs::remove_all(root);
+    fs::remove_all(other_root);
+    EvidenceRecord record = valid_source();
+    record.excerpt = "the first reading stands";
+    {
+        EvidenceLedger ledger(root);
+        ASSERT_TRUE(ledger.put(record).ok());
+    }
+    EvidenceRecord loaded;
+    EvidenceLedger restarted(root);
+    ASSERT_TRUE(restarted.get(record.research_id, record.id, loaded).ok());
+    ASSERT_TRUE(loaded.excerpt == record.excerpt);
+    EvidenceLedger other(other_root);
+    ASSERT_TRUE(other.get(record.research_id, record.id, loaded).status == DomainStatus::Invalid);
+    EvidenceRecord negative = record;
+    negative.id = "ev-source-2";
+    negative.excerpt = "the reading did not hold";
+    EvidenceClaim claim;
+    claim.id = "claim-2";
+    claim.stance = ClaimStance::Contradict;
+    claim.statement = "The second reading contradicts the first.";
+    negative.claims.push_back(claim);
+    ASSERT_TRUE(restarted.put(negative).ok());
+    EvidenceRecord first;
+    ASSERT_TRUE(restarted.get(record.research_id, record.id, first).ok());
+    ASSERT_TRUE(first.excerpt == "the first reading stands");
+    ASSERT_TRUE(first.claims.empty());
+    fs::remove_all(root);
+    fs::remove_all(other_root);
+}
+
+TEST(research_evidence_files_are_owner_private) {
+    namespace fs = std::filesystem;
+    const fs::path root = fs::temp_directory_path() / "amber-evidence-ledger-mode";
+    fs::remove_all(root);
+    EvidenceLedger ledger(root);
+    EvidenceRecord record = valid_source();
+    ASSERT_TRUE(ledger.put(record).ok());
+    const fs::path file = root / record.research_id / (record.id + ".json");
+    struct stat file_info;
+    ASSERT_TRUE(::stat(file.c_str(), &file_info) == 0);
+    ASSERT_TRUE((file_info.st_mode & 0777) == 0600);
+    struct stat dir_info;
+    ASSERT_TRUE(::stat((root / record.research_id).c_str(), &dir_info) == 0);
+    ASSERT_TRUE((dir_info.st_mode & 0777) == 0700);
     fs::remove_all(root);
 }
