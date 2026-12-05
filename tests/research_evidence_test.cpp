@@ -1,7 +1,9 @@
 #include "plugins/research/research_evidence.h"
+#include "plugins/research/research_ledger.h"
 #include "test_util.h"
 
 #include <cstddef>
+#include <filesystem>
 #include <string>
 
 using namespace agent::plugins::research;
@@ -281,4 +283,20 @@ TEST(research_evidence_rejects_each_broken_protocol_field) {
     EvidenceRecord author = valid_source();
     author.author = "sk-author";
     expect_invalid(author);
+}
+
+TEST(research_evidence_refuses_a_second_write_of_the_same_id) {
+    namespace fs = std::filesystem;
+    const fs::path root = fs::temp_directory_path() / "amber-evidence-ledger";
+    fs::remove_all(root);
+    EvidenceLedger ledger(root);
+    EvidenceRecord record = valid_source();
+    ASSERT_TRUE(ledger.put(record).ok());
+    record.excerpt = "replaced";
+    const DomainResult second = ledger.put(record);
+    ASSERT_TRUE(second.status == DomainStatus::Refused);
+    EvidenceRecord loaded;
+    ASSERT_TRUE(ledger.get(record.research_id, record.id, loaded).ok());
+    ASSERT_TRUE(loaded.excerpt == "The measured prefix was cached.");
+    fs::remove_all(root);
 }
