@@ -6,6 +6,8 @@
 
 #include <nlohmann/json.hpp>
 
+#include <cmath>
+
 #include <fstream>
 #include <iterator>
 #include <limits>
@@ -67,11 +69,16 @@ bool inside_path(const std::filesystem::path& root, const std::filesystem::path&
 
 MeasurementClass classify_measurement(double baseline, double candidate, double tolerance,
                                       bool higher_is_better) {
-    (void)baseline;
-    (void)candidate;
-    (void)tolerance;
-    (void)higher_is_better;
-    return MeasurementClass::Improvement;
+    const bool usable = std::isfinite(baseline) && std::isfinite(candidate) &&
+                        std::isfinite(tolerance) && tolerance >= 0;
+    if (!usable)
+        return MeasurementClass::Invalid;
+    const double delta = higher_is_better ? candidate - baseline : baseline - candidate;
+    if (delta > tolerance)
+        return MeasurementClass::Improvement;
+    if (-delta > tolerance)
+        return MeasurementClass::Regression;
+    return MeasurementClass::Inconclusive;
 }
 
 DomainResult confine_candidate(const std::filesystem::path& worktree,
