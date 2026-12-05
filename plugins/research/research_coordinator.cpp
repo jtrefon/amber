@@ -1,5 +1,16 @@
 #include "plugins/research/research_coordinator.h"
 
+#include "agent/private_file.h"
+#include "agent/sha256.h"
+#include "plugins/research/research_files.h"
+
+#include <nlohmann/json.hpp>
+
+#include <fstream>
+#include <iterator>
+#include <limits>
+#include <optional>
+
 namespace agent::plugins::research {
 namespace {
 
@@ -52,28 +63,174 @@ DomainResult ResearchCoordinator::admit(const ResearchSession& session, const At
     return DomainResult::accepted();
 }
 
+namespace {
+
+namespace fs = std::filesystem;
+using json = nlohmann::json;
+
+constexpr int kSchema = 1;
+
+bool result_name(std::string_view name) {
+    constexpr std::string_view suffix = ".result.json";
+    return name.size() >= suffix.size() &&
+           name.compare(name.size() - suffix.size(), suffix.size(), suffix) == 0;
+}
+
+bool json_name(std::string_view name) {
+    constexpr std::string_view suffix = ".json";
+    return name.size() > suffix.size() &&
+           name.compare(name.size() - suffix.size(), suffix.size(), suffix) == 0;
+}
+
+fs::path attempt_file(const fs::path& root, std::string_view research_id,
+                      std::string_view attempt_id, bool result) {
+    std::string name(attempt_id);
+    name += result ? ".result.json" : ".json";
+    return root / std::string(research_id) / "attempts" / name;
+}
+
+std::string envelope(json payload) {
+    json body;
+    body["schema"] = kSchema;
+    body["checksum"] = agent::sha256_hex(payload.dump());
+    body["payload"] = std::move(payload);
+    return body.dump();
+}
+
+std::optional<json> payload_of(const fs::path& path) {
+    std::ifstream in(path);
+    if (!in)
+        return std::nullopt;
+    const std::string bytes((std::istreambuf_iterator<char>(in)), {});
+    const json body = json::parse(bytes, nullptr, false);
+    const bool shaped = body.is_object() && body.value("schema", 0) == kSchema &&
+                        body.contains("checksum") && body["checksum"].is_string() &&
+                        body.contains("payload") && body["payload"].is_object();
+    if (!shaped)
+        return std::nullopt;
+    if (body["checksum"].get<std::string>() != agent::sha256_hex(body["payload"].dump()))
+        return std::nullopt;
+    return body["payload"];
+}
+
+bool identified(std::string_view research_id, std::string_view attempt_id) {
+    return validate_research_id(research_id).ok() && validate_research_id(attempt_id).ok();
+}
+
+std::uint64_t reserved_tokens(const fs::path& root, std::string_view research_id) {
+    std::uint64_t spent = 0;
+    const fs::path dir = root / std::string(research_id) / "attempts";
+    std::error_code ec;
+    if (!fs::is_directory(dir, ec))
+        return spent;
+    for (fs::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec)) {
+        const std::string name = it->path().filename().string();
+        if (!it->is_regular_file() || result_name(name) || !json_name(name))
+            continue;
+        const std::optional<json> payload = payload_of(it->path());
+        const bool counted = payload && payload->contains("token_reserve") &&
+                             (*payload)["token_reserve"].is_number_unsigned();
+        if (!counted)
+            continue;
+        const auto tokens = (*payload)["token_reserve"].get<std::uint64_t>();
+        spent = tokens > std::numeric_limits<std::uint64_t>::max() - spent
+                    ? std::numeric_limits<std::uint64_t>::max()
+                    : spent + tokens;
+    }
+    return spent;
+}
+
+bool within_budget(std::uint64_t spent, std::uint64_t reserve, std::uint64_t budget) {
+    return reserve <= budget && spent <= budget - reserve;
+}
+
+void consider(const fs::directory_entry& entry, std::vector<AttemptReservation>& pending) {
+    if (!entry.is_regular_file())
+        return;
+    const std::string name = entry.path().filename().string();
+    if (result_name(name) || !json_name(name))
+        return;
+    const std::optional<json> payload = payload_of(entry.path());
+    if (!payload)
+        return;
+    const std::string settled = name.substr(0, name.size() - 5) + ".result.json";
+    if (fs::is_regular_file(entry.path().parent_path() / settled))
+        return;
+    try {
+        AttemptReservation row;
+        row.intent.research_id = payload->at("research_id").get<std::string>();
+        row.intent.leg_id = payload->at("leg_id").get<std::string>();
+        row.intent.attempt_id = payload->at("attempt_id").get<std::string>();
+        row.intent.charter_revision = payload->at("charter_revision").get<std::uint32_t>();
+        pending.push_back(std::move(row));
+    } catch (const json::exception&) {
+        return;
+    }
+}
+
+} // namespace
+
 AttemptLedger::AttemptLedger(std::filesystem::path root) : root_(std::move(root)) {}
 
 DomainResult AttemptLedger::reserve(const ResearchSession& session, const AttemptIntent& intent,
                                     const std::vector<std::string>& completed_legs) const {
-    (void)session;
-    (void)intent;
-    (void)completed_legs;
-    (void)root_;
+    if (!identified(intent.research_id, intent.attempt_id))
+        return DomainResult::invalid("research attempt id is invalid");
+    const fs::path dir = root_ / intent.research_id / "attempts";
+    if (!agent::ensure_private_dir(dir.string()))
+        return DomainResult::refused("research attempt directory cannot be created");
+    const auto admitted = static_cast<std::uint32_t>(open(intent.research_id).size());
+    const DomainResult decision =
+        ResearchCoordinator{}.admit(session, intent, completed_legs, admitted);
+    if (!decision.ok())
+        return decision;
+    const std::uint64_t spent = reserved_tokens(root_, intent.research_id);
+    if (!within_budget(spent, intent.token_reserve, session.charter().limits.token_budget))
+        return DomainResult::refused("research token budget is exhausted");
+    const fs::path path = attempt_file(root_, intent.research_id, intent.attempt_id, false);
+    if (fs::exists(path))
+        return DomainResult::refused("research attempt is already reserved");
+    json payload;
+    payload["attempt_id"] = intent.attempt_id;
+    payload["charter_revision"] = intent.charter_revision;
+    payload["token_reserve"] = intent.token_reserve;
+    payload["leg_id"] = intent.leg_id;
+    payload["research_id"] = intent.research_id;
+    if (!commit_exclusive(path, envelope(std::move(payload))))
+        return DomainResult::refused("research attempt cannot be reserved");
     return DomainResult::accepted();
 }
 
 DomainResult AttemptLedger::settle(std::string_view research_id, std::string_view attempt_id,
                                    bool succeeded) const {
-    (void)research_id;
-    (void)attempt_id;
-    (void)succeeded;
-    return DomainResult::invalid("research attempt is missing");
+    if (!identified(research_id, attempt_id))
+        return DomainResult::invalid("research attempt id is invalid");
+    const fs::path reserved = attempt_file(root_, research_id, attempt_id, false);
+    std::error_code ec;
+    if (!fs::is_regular_file(reserved, ec))
+        return DomainResult::invalid("research attempt is missing");
+    const fs::path result = attempt_file(root_, research_id, attempt_id, true);
+    if (fs::exists(result))
+        return DomainResult::refused("research attempt is already settled");
+    json payload;
+    payload["attempt_id"] = std::string(attempt_id);
+    payload["succeeded"] = succeeded;
+    if (!commit_exclusive(result, envelope(std::move(payload))))
+        return DomainResult::refused("research attempt result cannot be stored");
+    return DomainResult::accepted();
 }
 
 std::vector<AttemptReservation> AttemptLedger::open(std::string_view research_id) const {
-    (void)research_id;
-    return {};
+    std::vector<AttemptReservation> pending;
+    if (!validate_research_id(research_id).ok())
+        return pending;
+    const fs::path dir = root_ / std::string(research_id) / "attempts";
+    std::error_code ec;
+    if (!fs::is_directory(dir, ec))
+        return pending;
+    for (fs::directory_iterator it(dir, ec), end; !ec && it != end; it.increment(ec))
+        consider(*it, pending);
+    return pending;
 }
 
 } // namespace agent::plugins::research

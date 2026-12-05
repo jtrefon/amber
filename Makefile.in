@@ -233,6 +233,7 @@ PLUGIN_OBJS = $(BUILD_DIR)/plugins/bundled.o \
               $(BUILD_DIR)/plugins/research/research_store.o \
               $(BUILD_DIR)/plugins/research/research_evidence.o \
               $(BUILD_DIR)/plugins/research/research_ledger.o \
+              $(BUILD_DIR)/plugins/research/research_files.o \
               $(BUILD_DIR)/plugins/research/research_coordinator.o
 
 TOOLS_OBJS = $(BUILD_DIR)/tools/read_tool.o \
