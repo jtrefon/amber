@@ -1,17 +1,12 @@
 name: RC Rehearsal (read-only)
 
-# Manual-only package evidence for an exact candidate commit. It builds, stages,
-# archives and checks the candidate, then uploads the artifacts as a CI artefact.
-# There is no path from this workflow to a publication channel: it creates no
-# tag, no GitHub release, no package-repository or tap push, and uses no
-# production signing credential. A green run is package evidence, not a release
-# decision; the manifest says so explicitly.
-
+# Manual-only rehearsal of a trusted candidate already reachable from main.
+# Outputs are CI artifacts, not a publication or release decision.
 on:
   workflow_dispatch:
     inputs:
       sha:
-        description: 'Exact candidate commit SHA to rehearse'
+        description: 'Exact candidate commit SHA reachable from main'
         required: true
         type: string
       skip_tests:
@@ -27,35 +22,46 @@ jobs:
   package-rehearsal:
     runs-on: macos-latest
     timeout-minutes: 90
+    env:
+      CANDIDATE_SHA: ${{ inputs.sha }}
+      SKIP_TESTS: ${{ inputs.skip_tests }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          # The input is a full commit SHA; checking it out by SHA and asserting
-          # HEAD below makes a ref that silently resolved elsewhere fail closed.
-          ref: ${{ inputs.sha }}
-          fetch-depth: 0
-
-      - name: Install dependencies
-        uses: ./.github/actions/install-deps
-
-      - name: Assert the exact candidate
-        run: |
-          test "$(git rev-parse HEAD)" = "${{ inputs.sha }}"
-          test -s version.txt
-
-      - name: Run the non-publishing rehearsal
+      - name: Validate candidate input
+        shell: bash
         run: |
           set -eu
-          args="--root $GITHUB_WORKSPACE --out $RUNNER_TEMP/rc-rehearsal --commit ${{ inputs.sha }}"
-          if [ "${{ inputs.skip_tests }}" = "true" ]; then
-            args="$args --skip-tests"
+          [[ "$CANDIDATE_SHA" =~ ^[0-9a-f]{40}$ ]] || {
+            echo "Candidate must be a full lowercase commit SHA" >&2
+            exit 2
+          }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Select trusted candidate
+        shell: bash
+        run: |
+          set -eu
+          git merge-base --is-ancestor "$CANDIDATE_SHA" HEAD
+          git checkout --detach "$CANDIDATE_SHA"
+          test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
+          test -s version.txt
+      - name: Install dependencies
+        uses: ./.github/actions/install-deps
+      - name: Run the non-publishing rehearsal
+        shell: bash
+        run: |
+          set -eu
+          args=(--root "$GITHUB_WORKSPACE" --out "$RUNNER_TEMP/rc-rehearsal" --commit "$CANDIDATE_SHA")
+          if [ "$SKIP_TESTS" = "true" ]; then
+            args+=(--skip-tests)
           fi
-          python3 tools/release_rehearsal.py $args
-
+          python3 tools/release_rehearsal.py "${args[@]}"
       - name: Upload rehearsal artifacts as CI artefacts
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: rc-rehearsal-${{ inputs.sha }}
+          name: rc-rehearsal-${{ env.CANDIDATE_SHA }}
           if-no-files-found: error
           retention-days: 7
           path: |
