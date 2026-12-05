@@ -9,6 +9,7 @@
 using agent::plugins::research::AttemptIntent;
 using agent::plugins::research::AttemptLedger;
 using agent::plugins::research::AttemptReservation;
+using agent::plugins::research::confine_candidate;
 using agent::plugins::research::DomainStatus;
 using agent::plugins::research::ResearchCharter;
 using agent::plugins::research::ResearchCoordinator;
@@ -280,5 +281,31 @@ TEST(research_attempt_stops_when_the_storage_budget_is_spent) {
     fits.leg_id = "leg-baseline";
     fits.attempt_id = "attempt-fits";
     ASSERT_TRUE(ledger.reserve(*wide, fits, {}).ok());
+    fs::remove_all(root);
+}
+
+TEST(research_candidate_cannot_reach_the_evaluator_or_leave_the_worktree) {
+    namespace fs = std::filesystem;
+    const fs::path root = fs::temp_directory_path() / "amber-research-candidate-confine";
+    fs::remove_all(root);
+    const fs::path worktree = root / "worktree";
+    const fs::path evaluator = worktree / "evaluator";
+    const fs::path candidate = worktree / "candidate";
+    const fs::path outside = root / "outside";
+    fs::create_directories(evaluator);
+    fs::create_directories(candidate);
+    fs::create_directories(outside);
+    fs::create_symlink(outside, worktree / "leak");
+
+    ASSERT_TRUE(confine_candidate(worktree, evaluator, candidate).ok());
+    ASSERT_TRUE(confine_candidate(worktree, evaluator, evaluator).status == DomainStatus::Refused);
+    ASSERT_TRUE(confine_candidate(worktree, evaluator, evaluator / "score").status ==
+                DomainStatus::Refused);
+    ASSERT_TRUE(confine_candidate(worktree, evaluator, outside).status == DomainStatus::Refused);
+    ASSERT_TRUE(
+        confine_candidate(worktree, evaluator, candidate / ".." / ".." / "outside").status ==
+        DomainStatus::Refused);
+    ASSERT_TRUE(confine_candidate(worktree, evaluator, worktree / "leak").status ==
+                DomainStatus::Refused);
     fs::remove_all(root);
 }

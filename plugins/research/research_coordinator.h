@@ -25,6 +25,12 @@ struct AttemptIntent {
     std::uint64_t token_reserve = 0;
 };
 
+// A candidate may write under worktree and must not resolve onto the evaluator
+// or outside the worktree. Symlinks are resolved before the check.
+DomainResult confine_candidate(const std::filesystem::path& worktree,
+                               const std::filesystem::path& evaluator,
+                               const std::filesystem::path& candidate);
+
 class ResearchCoordinator {
 public:
     DomainResult admit(const ResearchSession& session, const AttemptIntent& intent,

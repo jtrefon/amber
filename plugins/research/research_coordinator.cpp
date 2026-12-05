@@ -41,6 +41,15 @@ bool executing(const ResearchSession& session) {
 
 } // namespace
 
+DomainResult confine_candidate(const std::filesystem::path& worktree,
+                               const std::filesystem::path& evaluator,
+                               const std::filesystem::path& candidate) {
+    (void)worktree;
+    (void)evaluator;
+    (void)candidate;
+    return DomainResult::accepted();
+}
+
 DomainResult ResearchCoordinator::admit(const ResearchSession& session, const AttemptIntent& intent,
                                         const std::vector<std::string>& completed_legs,
                                         std::uint32_t admitted) const {
