@@ -72,6 +72,12 @@ struct ResearchCharter {
     std::string question;
     std::string objective;
     std::string methodology;
+    std::string scope;
+    std::string evidence_inclusion;
+    std::string evidence_exclusion;
+    std::string stopping_criteria;
+    std::string evaluator;
+    std::string baseline;
     std::vector<std::string> deliverables;
     ResourceLimits limits;
 };

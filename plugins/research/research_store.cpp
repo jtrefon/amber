@@ -129,13 +129,19 @@ json limits_json(const ResourceLimits& limits) {
 }
 
 json charter_json(const ResearchCharter& charter) {
-    return json{{"deliverables", charter.deliverables},
+    return json{{"baseline", charter.baseline},
+                {"deliverables", charter.deliverables},
+                {"evaluator", charter.evaluator},
+                {"evidence_exclusion", charter.evidence_exclusion},
+                {"evidence_inclusion", charter.evidence_inclusion},
                 {"id", charter.id},
                 {"limits", limits_json(charter.limits)},
                 {"methodology", charter.methodology},
                 {"objective", charter.objective},
                 {"question", charter.question},
-                {"revision", charter.revision}};
+                {"revision", charter.revision},
+                {"scope", charter.scope},
+                {"stopping_criteria", charter.stopping_criteria}};
 }
 
 bool limits_from(const json& node, ResourceLimits& limits) {
@@ -154,6 +160,12 @@ bool charter_from(const json& node, ResearchCharter& charter) {
     charter.objective = node.at("objective").get<std::string>();
     charter.question = node.at("question").get<std::string>();
     charter.revision = node.at("revision").get<std::uint32_t>();
+    charter.scope = node.at("scope").get<std::string>();
+    charter.evidence_inclusion = node.at("evidence_inclusion").get<std::string>();
+    charter.evidence_exclusion = node.at("evidence_exclusion").get<std::string>();
+    charter.stopping_criteria = node.at("stopping_criteria").get<std::string>();
+    charter.evaluator = node.at("evaluator").get<std::string>();
+    charter.baseline = node.at("baseline").get<std::string>();
     return limits_from(node.at("limits"), charter.limits) && validate_charter(charter).ok();
 }
 

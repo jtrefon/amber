@@ -53,6 +53,12 @@ ResearchCharter valid_charter() {
     charter.question = "Does prefix caching reduce prefill cost?";
     charter.objective = "Compare cached and uncached prefill.";
     charter.methodology = "Run a deterministic fake endpoint against both configurations.";
+    charter.scope = "Read the fixture project. No shell.";
+    charter.evidence_inclusion = "Measured token counters from the fake endpoint.";
+    charter.evidence_exclusion = "Unobserved provider usage.";
+    charter.stopping_criteria = "Stop after one matched comparison.";
+    charter.evaluator = "fixture-evaluator";
+    charter.baseline = "fixture-baseline";
     charter.deliverables = {"A comparison report with measured token counters."};
     return charter;
 }
@@ -318,6 +324,24 @@ TEST(research_charter_digest_binds_every_charter_field) {
     ASSERT_TRUE(charter_digest(changed) != digest);
     changed = valid_charter();
     changed.limits.token_budget += 1;
+    ASSERT_TRUE(charter_digest(changed) != digest);
+    changed = valid_charter();
+    changed.scope += " Extra.";
+    ASSERT_TRUE(charter_digest(changed) != digest);
+    changed = valid_charter();
+    changed.evidence_inclusion += " Extra.";
+    ASSERT_TRUE(charter_digest(changed) != digest);
+    changed = valid_charter();
+    changed.evidence_exclusion += " Extra.";
+    ASSERT_TRUE(charter_digest(changed) != digest);
+    changed = valid_charter();
+    changed.stopping_criteria += " Extra.";
+    ASSERT_TRUE(charter_digest(changed) != digest);
+    changed = valid_charter();
+    changed.evaluator += "-2";
+    ASSERT_TRUE(charter_digest(changed) != digest);
+    changed = valid_charter();
+    changed.baseline += "-2";
     ASSERT_TRUE(charter_digest(changed) != digest);
 }
 
