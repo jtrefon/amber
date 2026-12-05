@@ -376,7 +376,9 @@ DomainResult EvidenceLedger::get(std::string_view research_id, std::string_view 
 
 std::vector<EvidenceRecord> EvidenceLedger::find(std::string_view research_id,
                                                  std::string_view leg_id, std::string_view topic,
-                                                 std::string_view source) const {
+                                                 std::string_view source,
+                                                 std::uint32_t charter_revision) const {
+    (void)charter_revision;
     std::vector<EvidenceRecord> found;
     if (!validate_research_id(research_id).ok())
         return found;

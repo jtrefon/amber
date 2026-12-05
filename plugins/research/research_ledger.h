@@ -22,7 +22,8 @@ public:
     DomainResult get(std::string_view research_id, std::string_view evidence_id,
                      EvidenceRecord& out) const;
     std::vector<EvidenceRecord> find(std::string_view research_id, std::string_view leg_id,
-                                     std::string_view topic, std::string_view source = {}) const;
+                                     std::string_view topic, std::string_view source = {},
+                                     std::uint32_t charter_revision = 0) const;
     std::string bibliography(std::string_view research_id) const;
 
 private:

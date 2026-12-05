@@ -734,3 +734,38 @@ TEST(research_evidence_stays_beside_the_session_snapshot) {
     ASSERT_TRUE(fs::is_regular_file(root / charter.id / (record.id + ".json")));
     fs::remove_all(root);
 }
+
+TEST(research_evidence_keeps_a_stale_revision_out_of_the_active_view) {
+    namespace fs = std::filesystem;
+    const fs::path root = fs::temp_directory_path() / "amber-evidence-ledger-stale";
+    fs::remove_all(root);
+    EvidenceLedger ledger(root);
+    EvidenceRecord current = valid_source();
+    current.charter_revision = 2;
+    EvidenceRecord stale = valid_source();
+    stale.id = "ev-source-stale";
+    stale.charter_revision = 1;
+    stale.content_sha256 = std::string(64, 'b');
+    ASSERT_TRUE(ledger.put(stale).ok());
+    ASSERT_TRUE(ledger.put(current).ok());
+
+    const std::vector<EvidenceRecord> active =
+        ledger.find(current.research_id, "", "", "", current.charter_revision);
+    ASSERT_TRUE(active.size() == 1);
+    ASSERT_TRUE(active[0].id == current.id);
+
+    const std::vector<EvidenceRecord> prior =
+        ledger.find(current.research_id, "", "", "", stale.charter_revision);
+    ASSERT_TRUE(prior.size() == 1);
+    ASSERT_TRUE(prior[0].id == stale.id);
+
+    const std::vector<EvidenceRecord> retained = ledger.find(current.research_id, "", "");
+    ASSERT_TRUE(retained.size() == 2);
+    EvidenceRecord loaded;
+    ASSERT_TRUE(ledger.get(stale.research_id, stale.id, loaded).ok());
+    ASSERT_TRUE(loaded.charter_revision == 1);
+    const std::string page = ledger.bibliography(current.research_id);
+    ASSERT_TRUE(page.find(stale.id) != std::string::npos);
+    ASSERT_TRUE(page.find(current.id) != std::string::npos);
+    fs::remove_all(root);
+}
