@@ -1,0 +1,108 @@
+#include "plugins/research/research_coordinator.h"
+#include "plugins/research/research_domain.h"
+#include "tests/test_util.h"
+
+#include <optional>
+#include <string>
+
+using agent::plugins::research::AttemptIntent;
+using agent::plugins::research::DomainStatus;
+using agent::plugins::research::ResearchCharter;
+using agent::plugins::research::ResearchCoordinator;
+using agent::plugins::research::ResearchLeg;
+using agent::plugins::research::ResearchPhase;
+using agent::plugins::research::ResearchPlan;
+using agent::plugins::research::ResearchSession;
+
+namespace {
+
+ResearchCharter coordinator_charter() {
+    ResearchCharter charter;
+    charter.id = "res-cache-prefill";
+    charter.revision = 1;
+    charter.question = "Does the prefix stay cached when the brief moves?";
+    charter.objective = "Measure cache reads before and after the move.";
+    charter.methodology = "Compare one cached session against the same prompt.";
+    charter.scope = "The prompt-cache prefix only.";
+    charter.evidence_inclusion = "Measured cache reads from the fixture.";
+    charter.evidence_exclusion = "Live provider calls.";
+    charter.stopping_criteria = "Both arms recorded, or the budget exhausted.";
+    charter.evaluator = "The recorded read count is unchanged.";
+    charter.baseline = "The brief rides the user channel.";
+    charter.deliverables = {"A recorded comparison."};
+    return charter;
+}
+
+ResearchPlan two_leg_plan() {
+    ResearchPlan plan;
+    plan.revision = 1;
+    plan.base_charter_revision = 1;
+    plan.legs.push_back(ResearchLeg{"leg-baseline", {}, "Record the cached prefix."});
+    plan.legs.push_back(
+        ResearchLeg{"leg-candidate", {"leg-baseline"}, "Record the prefix after the move."});
+    return plan;
+}
+
+std::optional<ResearchSession> executing_session() {
+    std::optional<ResearchSession> session = ResearchSession::create(coordinator_charter());
+    if (!session || !session->submit_for_approval().ok())
+        return std::nullopt;
+    if (!session->approve({session->charter().revision, session->digest()}).ok())
+        return std::nullopt;
+    if (!session->adopt_plan(two_leg_plan(), 0).ok() || !session->start_execution().ok())
+        return std::nullopt;
+    return session;
+}
+
+AttemptIntent candidate_intent(const ResearchSession& session) {
+    AttemptIntent intent;
+    intent.research_id = session.charter().id;
+    intent.leg_id = "leg-candidate";
+    intent.attempt_id = "attempt-1";
+    intent.charter_revision = session.charter().revision;
+    return intent;
+}
+
+} // namespace
+
+TEST(research_coordinator_refuses_a_leg_until_its_dependency_is_done) {
+    const std::optional<ResearchSession> session = executing_session();
+    ASSERT_TRUE(session.has_value());
+    ASSERT_TRUE(session->phase() == ResearchPhase::Execute);
+    ResearchCoordinator coordinator;
+    const AttemptIntent intent = candidate_intent(*session);
+
+    const auto blocked = coordinator.admit(*session, intent, {}, 0);
+    ASSERT_TRUE(blocked.status == DomainStatus::Refused);
+
+    const auto open = coordinator.admit(*session, intent, {"leg-baseline"}, 0);
+    ASSERT_TRUE(open.ok());
+
+    const auto capped = coordinator.admit(*session, intent, {"leg-baseline"}, 1);
+    ASSERT_TRUE(capped.status == DomainStatus::Refused);
+
+    AttemptIntent stale = intent;
+    stale.charter_revision = intent.charter_revision + 1;
+    const auto behind = coordinator.admit(*session, stale, {"leg-baseline"}, 0);
+    ASSERT_TRUE(behind.status == DomainStatus::Stale);
+
+    AttemptIntent foreign = intent;
+    foreign.research_id = "other-research";
+    ASSERT_TRUE(coordinator.admit(*session, foreign, {"leg-baseline"}, 0).status ==
+                DomainStatus::Invalid);
+
+    AttemptIntent unknown = intent;
+    unknown.leg_id = "leg-missing";
+    ASSERT_TRUE(coordinator.admit(*session, unknown, {"leg-baseline"}, 0).status ==
+                DomainStatus::Invalid);
+
+    AttemptIntent baseline = intent;
+    baseline.leg_id = "leg-baseline";
+    baseline.attempt_id = "attempt-base";
+    ASSERT_TRUE(coordinator.admit(*session, baseline, {}, 0).ok());
+
+    AttemptIntent malformed = intent;
+    malformed.attempt_id = "Attempt";
+    ASSERT_TRUE(coordinator.admit(*session, malformed, {"leg-baseline"}, 0).status ==
+                DomainStatus::Invalid);
+}
