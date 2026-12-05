@@ -3,9 +3,9 @@
 
 // R1A research domain: the bounded, typed state model approved by the R0 ADR.
 // This slice is pure. It performs no I/O, spawns nothing, calls no model and
-// keeps no host, TaskService, provider or UI dependency; R1B adds durability and
-// R3 the coordinator that admits actual work. Callers supply identity, content
-// and time, and every refusal leaves the aggregate unchanged.
+// keeps no host, TaskService, provider or UI dependency. Durability lives in
+// ResearchStore; R3 is the coordinator that admits actual work. Callers supply
+// identity, content and time, and every refusal leaves the aggregate unchanged.
 
 #include <cstddef>
 #include <cstdint>
@@ -15,6 +15,8 @@
 #include <vector>
 
 namespace agent::plugins::research {
+
+class ResearchStore;
 
 inline constexpr std::size_t kMaxIdentifierBytes = 64;
 inline constexpr std::size_t kMaxCharterBytes = 64 * 1024;
@@ -168,6 +170,7 @@ public:
     const std::optional<ResearchProposal>& proposal() const noexcept { return proposal_; }
     const std::vector<RecordedDecision>& decisions() const noexcept { return decisions_; }
     ResearchState state() const noexcept { return state_; }
+    const std::string& outcome_reason() const noexcept { return outcome_reason_; }
     bool terminal() const noexcept { return is_terminal(state_); }
     std::optional<ResearchPhase> phase() const noexcept;
     std::string digest() const { return charter_digest(charter_); }
@@ -201,6 +204,8 @@ private:
         ResearchPhase phase = ResearchPhase::Plan;
     };
 
+    friend class ResearchStore;
+
     ResearchSession() = default;
 
     ResearchCharter charter_;
@@ -214,6 +219,7 @@ private:
     ResearchPhase proposal_return_phase_ = ResearchPhase::Plan;
     ResumePoint resume_point_; // valid while Interrupted
     std::uint32_t proposal_revision_ = 0;
+    std::string outcome_reason_;
 };
 
 } // namespace agent::plugins::research

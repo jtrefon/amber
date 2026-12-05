@@ -545,16 +545,19 @@ DomainResult ResearchSession::interrupt(const std::string& reason) {
         return DomainResult::invalid("interrupt reason is empty or exceeds 4096 bytes");
     if (state_ == ResearchState::Active) {
         resume_point_ = ResumePoint{ResumeKind::ActivePhase, phase_};
+        outcome_reason_ = reason;
         state_ = ResearchState::Interrupted;
         return DomainResult::accepted();
     }
     if (state_ == ResearchState::AwaitingDecision) {
         resume_point_ = ResumePoint{ResumeKind::AwaitingDecision, ResearchPhase::Plan};
+        outcome_reason_ = reason;
         state_ = ResearchState::Interrupted;
         return DomainResult::accepted();
     }
     if (state_ == ResearchState::Paused) {
         resume_point_ = ResumePoint{ResumeKind::Paused, paused_phase_};
+        outcome_reason_ = reason;
         state_ = ResearchState::Interrupted;
         return DomainResult::accepted();
     }
@@ -575,6 +578,7 @@ DomainResult ResearchSession::fail(const std::string& reason) {
         return DomainResult::refused("research is in a terminal state");
     if (is_blank(reason) || reason.size() > kMaxReasonBytes)
         return DomainResult::invalid("failure reason is empty or exceeds 4096 bytes");
+    outcome_reason_ = reason;
     state_ = ResearchState::Failed;
     return DomainResult::accepted();
 }
@@ -584,6 +588,7 @@ DomainResult ResearchSession::cancel(const std::string& reason) {
         return DomainResult::refused("research is in a terminal state");
     if (is_blank(reason) || reason.size() > kMaxReasonBytes)
         return DomainResult::invalid("cancellation reason is empty or exceeds 4096 bytes");
+    outcome_reason_ = reason;
     state_ = ResearchState::Cancelled;
     return DomainResult::accepted();
 }
@@ -591,10 +596,11 @@ DomainResult ResearchSession::cancel(const std::string& reason) {
 bool ResearchSession::operator==(const ResearchSession& other) const {
     return std::tie(charter_, approval_, plan_, proposal_, decisions_, state_, phase_,
                     paused_phase_, proposal_return_phase_, resume_point_.kind, resume_point_.phase,
-                    proposal_revision_) ==
+                    proposal_revision_, outcome_reason_) ==
            std::tie(other.charter_, other.approval_, other.plan_, other.proposal_, other.decisions_,
                     other.state_, other.phase_, other.paused_phase_, other.proposal_return_phase_,
-                    other.resume_point_.kind, other.resume_point_.phase, other.proposal_revision_);
+                    other.resume_point_.kind, other.resume_point_.phase, other.proposal_revision_,
+                    other.outcome_reason_);
 }
 
 } // namespace agent::plugins::research

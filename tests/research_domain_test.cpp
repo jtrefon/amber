@@ -4,13 +4,21 @@
 // aggregate unchanged.
 
 #include "plugins/research/research_domain.h"
+#include "plugins/research/research_store.h"
 #include "test_util.h"
 
 #include <cstdint>
 #include <limits>
+#include <cstdlib>
+#include <fcntl.h>
+#include <filesystem>
+#include <fstream>
 #include <optional>
 #include <ostream>
 #include <string>
+#include <sys/file.h>
+#include <sys/wait.h>
+#include <unistd.h>
 #include <utility>
 #include <vector>
 
@@ -31,6 +39,7 @@ std::ostream& operator<<(std::ostream& os, ResearchPhase phase) {
 } // namespace agent::plugins::research
 
 using namespace agent::plugins::research;
+namespace fs = std::filesystem;
 
 namespace {
 
@@ -886,4 +895,143 @@ TEST(research_illegal_transitions_have_no_side_effects) {
     next.revision = 2;
     expect_unchanged(session, DomainStatus::Refused,
                      [&](ResearchSession& s) { return s.revise_charter(next, 1); });
+}
+
+TEST(research_outcome_reason_is_retained_and_refused_reasons_do_not_stick) {
+    ResearchSession session = active_session_with_plan();
+    expect_unchanged(session, DomainStatus::Invalid,
+                     [](ResearchSession& s) { return s.interrupt("  "); });
+    ASSERT_TRUE(session.outcome_reason().empty());
+    ASSERT_TRUE(session.interrupt("worker lost").ok());
+    ASSERT_EQ(session.outcome_reason(), "worker lost");
+
+    ResearchSession failed = active_session_with_plan();
+    ASSERT_TRUE(failed.fail("measurement missing").ok());
+    ASSERT_EQ(failed.outcome_reason(), "measurement missing");
+    ASSERT_EQ(failed.state(), ResearchState::Failed);
+}
+
+namespace {
+
+fs::path make_temp_root() {
+    std::string pattern = (fs::temp_directory_path() / "amber-research-XXXXXX").string();
+    std::vector<char> buffer(pattern.begin(), pattern.end());
+    buffer.push_back('\0');
+    ASSERT(mkdtemp(buffer.data()) != nullptr);
+    return fs::path(buffer.data());
+}
+
+} // namespace
+
+TEST(research_snapshot_roundtrips_the_session) {
+    const fs::path root = make_temp_root();
+    ResearchStore store(root);
+    ResearchSession session = active_session_with_plan();
+    ASSERT_TRUE(session.interrupt("worker lost").ok());
+    ASSERT_TRUE(store.save(session).ok());
+    const StoredResearch loaded = store.load(session.charter().id);
+    ASSERT_TRUE(loaded.result.ok());
+    ASSERT_TRUE(loaded.session.has_value());
+    ASSERT_TRUE(*loaded.session == session);
+    ASSERT_EQ(loaded.session->outcome_reason(), "worker lost");
+    fs::remove_all(root);
+}
+
+TEST(research_snapshot_rejects_a_tampered_checksum_and_unknown_schema) {
+    const fs::path root = make_temp_root();
+    ResearchStore store(root);
+    ResearchSession session = valid_session();
+    ASSERT_TRUE(store.save(session).ok());
+    const fs::path file = root / session.charter().id / kSnapshotName;
+    std::string bytes;
+    {
+        std::ifstream in(file);
+        bytes.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+    }
+    ASSERT_FALSE(bytes.empty());
+    const std::string question = "\"question\":\"";
+    const std::size_t question_at = bytes.find(question);
+    ASSERT_TRUE(question_at != std::string::npos);
+    bytes[question_at + question.size()] = 'X';
+    {
+        std::ofstream out(file);
+        out << bytes;
+    }
+    const StoredResearch malformed = store.load(session.charter().id);
+    ASSERT_EQ(malformed.result.status, DomainStatus::Invalid);
+    ASSERT_FALSE(malformed.session.has_value());
+
+    ASSERT_TRUE(store.save(session).ok());
+    std::ifstream in(file);
+    std::string fresh((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    const std::string schema = "\"schema\":1";
+    const std::size_t at = fresh.find(schema);
+    ASSERT_TRUE(at != std::string::npos);
+    fresh.replace(at, schema.size(), "\"schema\":2");
+    {
+        std::ofstream out(file);
+        out << fresh;
+    }
+    const StoredResearch unknown = store.load(session.charter().id);
+    ASSERT_EQ(unknown.result.status, DomainStatus::Invalid);
+    ASSERT_FALSE(unknown.session.has_value());
+    fs::remove_all(root);
+}
+
+TEST(research_snapshot_rejects_escape_and_symlink_roots) {
+    const fs::path root = make_temp_root();
+    ResearchStore store(root);
+    const StoredResearch escaped = store.load("../secrets");
+    ASSERT_EQ(escaped.result.status, DomainStatus::Invalid);
+
+    const fs::path link = root / "linked";
+    const fs::path real = root / "real";
+    fs::create_directory(real);
+    fs::create_directory_symlink(real, link);
+    ResearchStore linked(link);
+    const DomainResult saved = linked.save(valid_session());
+    ASSERT_EQ(saved.status, DomainStatus::Refused);
+    fs::remove_all(root);
+}
+
+TEST(research_snapshot_refuses_a_second_writer) {
+    const fs::path root = make_temp_root();
+    ResearchSession session = valid_session();
+    const fs::path dir = root / session.charter().id;
+    fs::create_directories(dir);
+    const fs::path lock_path = dir / kWriterLockName;
+    int parent_ready[2] = {};
+    ASSERT_EQ(::pipe(parent_ready), 0);
+    int child_ready[2] = {};
+    ASSERT_EQ(::pipe(child_ready), 0);
+    const pid_t child = ::fork();
+    ASSERT_TRUE(child >= 0);
+    if (child == 0) {
+        ::close(child_ready[0]);
+        ::close(parent_ready[1]);
+        const int fd = ::open(lock_path.c_str(), O_RDWR | O_CREAT, 0600);
+        if (fd < 0 || ::flock(fd, LOCK_EX) != 0)
+            _exit(2);
+        const char go = '1';
+        if (::write(child_ready[1], &go, 1) != 1)
+            _exit(3);
+        char done = 0;
+        if (::read(parent_ready[0], &done, 1) != 1)
+            _exit(4);
+        _exit(0);
+    }
+    ::close(child_ready[1]);
+    ::close(parent_ready[0]);
+    char go = 0;
+    ASSERT_EQ(::read(child_ready[0], &go, 1), 1);
+    ResearchStore store(root);
+    const DomainResult blocked = store.save(session);
+    const char done = '1';
+    ASSERT_EQ(::write(parent_ready[1], &done, 1), 1);
+    int status = 0;
+    ASSERT_EQ(::waitpid(child, &status, 0), child);
+    ASSERT_TRUE(WIFEXITED(status));
+    ASSERT_EQ(WEXITSTATUS(status), 0);
+    ASSERT_EQ(blocked.status, DomainStatus::Refused);
+    fs::remove_all(root);
 }
