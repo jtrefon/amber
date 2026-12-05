@@ -99,6 +99,11 @@ BuildProvenance observe_build(const std::string& source_root) {
     return b;
 }
 
+void bind_binary_provenance(BuildProvenance& provenance, std::string_view compiled_revision) {
+    (void)provenance;
+    (void)compiled_revision;
+}
+
 double stddev(const std::vector<double>& values) noexcept {
     if (values.size() < 2)
         return 0.0;

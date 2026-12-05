@@ -6,6 +6,7 @@
 
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "bench/kpi.h"
@@ -65,6 +66,10 @@ struct BuildProvenance {
     std::string source_revision;
     bool source_dirty = false;
     bool source_observed = false;
+    // The revision compiled into this binary. Empty when the build was dirty
+    // or could not name a revision. It is not the checkout observed at run time.
+    std::string compiled_revision;
+    bool binary_matches_checkout = false;
     // "binary-digest" when the digest was read, "none" when the executable
     // could not be read. There is no stronger attestation without build-system
     // support, and this field must not be read as one.
@@ -72,6 +77,9 @@ struct BuildProvenance {
 };
 
 BuildProvenance observe_build(const std::string& source_root);
+// Records compiled_revision beside the observed checkout. A match requires a
+// non-empty compiled revision, an observed clean checkout, and equal ids.
+void bind_binary_provenance(BuildProvenance& provenance, std::string_view compiled_revision);
 
 // The non-secret build block a report and a corpus manifest both carry.
 agent::json build_provenance_json(const BuildProvenance& b);
