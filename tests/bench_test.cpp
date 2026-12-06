@@ -4401,6 +4401,24 @@ TEST(binary_driver_ignores_the_callers_amber_conf) {
     ASSERT_EQ(results[0].actual_tools[0], std::string("read"));
 }
 
+TEST(binary_driver_cli_flags_beat_the_workspace_amber_conf) {
+    Scenario scenario = read_scenario("e2e-cli-precedence");
+    // A project file is a base layer: the explicit --api-base/--model flags
+    // must still point the binary at the scripted endpoint.
+    scenario.setup["files"]["amber.conf"] =
+        "api_base=http://127.0.0.1:9/v1\nmodel=decoy\n";
+    scenario.request_log_contains = {"\"model\":\"fake\""};
+    std::string err;
+    const std::vector<bench::BinaryE2eResult> results =
+        bench::run_binary_scenarios({scenario}, "./amber-cli", err);
+    ASSERT_EQ(err, "");
+    ASSERT_EQ(results.size(), 1u);
+    ASSERT_EQ(results[0].error, std::string());
+    ASSERT(results[0].ok);
+    ASSERT_EQ(results[0].actual_tools.size(), 1u);
+    ASSERT_EQ(results[0].actual_tools[0], std::string("read"));
+}
+
 TEST(binary_driver_runs_a_read_scenario) {
     std::string err;
     const std::vector<bench::BinaryE2eResult> results =
