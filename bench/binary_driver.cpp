@@ -216,7 +216,7 @@ struct CliInvocation {
 bool scenario_has_config(const Scenario& s) {
     return s.compression_threshold >= 0 || s.compression_min_turns >= 0 ||
            s.compression_cooldown_turns >= 0 || s.compression_target_pct >= 0 ||
-           s.context_size > 0 || !s.provider.empty() || !s.flavor.empty();
+           s.context_size > 0 || s.max_tokens >= 0 || !s.provider.empty() || !s.flavor.empty();
 }
 
 void write_scenario_config(const Scenario& scenario, std::ostream& out) {
@@ -228,6 +228,8 @@ void write_scenario_config(const Scenario& scenario, std::ostream& out) {
         out << "api_key=e2e-placeholder\n";
     if (scenario.context_size > 0)
         out << "context_size=" << scenario.context_size << "\n";
+    if (scenario.max_tokens >= 0)
+        out << "max_tokens=" << scenario.max_tokens << "\n";
     if (scenario.compression_threshold >= 0)
         out << "compression_threshold=" << scenario.compression_threshold << "\n";
     if (scenario.compression_min_turns >= 0)

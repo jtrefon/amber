@@ -593,6 +593,7 @@ bool take_scenario_body(const agent::json& j, Scenario& s, std::string& err) {
         return false;
     take_bool(j, "stream", s.stream);
     take_int(j, "context_size", s.context_size);
+    take_int(j, "max_tokens", s.max_tokens);
     std::string approval;
     take_string(j, "approval", approval);
     s.allow_tools = approval == "allow";

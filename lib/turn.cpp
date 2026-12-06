@@ -60,6 +60,13 @@ bool Turn::record_notice() {
     return ++notices_ >= kMaxNotices;
 }
 
+bool Turn::claim_truncation_continuation() {
+    if (truncation_continuation_used_)
+        return false;
+    truncation_continuation_used_ = true;
+    return true;
+}
+
 bool Turn::record_silent_reply() {
     notices_ = 0;
     return ++silence_ >= kMaxSilence;

@@ -448,6 +448,11 @@ protected:
         }
         if (type == "message_delta") {
             read_usage(evt.value("usage", json::object()), "output_tokens", &completion_tokens_);
+            // The terminal delta carries stop_reason. Capture it so the caller
+            // can tell a finished turn from one truncated at the token ceiling.
+            const json& delta = evt.value("delta", json::object());
+            if (delta.contains("stop_reason") && delta["stop_reason"].is_string())
+                out_.finish_reason = delta["stop_reason"].get<std::string>();
             return;
         }
         if (type == "content_block_start") {
@@ -799,6 +804,11 @@ public:
         }
         Message out = message_from_blocks(resp["content"]);
         out.content = strip_think(out.content);
+        // Why the model stopped. "max_tokens" means the completion hit the
+        // token ceiling mid-thought; the caller surfaces it rather than sealing
+        // the turn.
+        if (resp.contains("stop_reason") && resp["stop_reason"].is_string())
+            out.finish_reason = resp["stop_reason"].get<std::string>();
         return out;
     }
 

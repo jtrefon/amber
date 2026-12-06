@@ -127,6 +127,7 @@ all layers (spec, implementation, strategy), prioritised by phase.
 | `llm-client/http-transport.md` | libcurl setup, retry, timeout, cancel-check callback |
 | `llm-client/model-probe.md` | `/v1/models`, capability detection, fallback chain |
 | `llm-client/error-handling.md` | HTTP 4xx/5xx, JSON parse errors, malformed response recovery |
+| `llm-client/context-budget-and-truncation.md` | **Proposal**: reserve the completion in the compression gate (gate/governor/fitter agree on one reservation), read `finish_reason` on both paths, surface + bounded-continue a truncated turn; llama.cpp advertises only `n_ctx`, no output ceiling |
 
 ## Compression
 
