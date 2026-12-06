@@ -62,11 +62,12 @@ class AttemptLedger {
 public:
     explicit AttemptLedger(std::filesystem::path root);
 
-    // elapsed_seconds is the caller's measured time. An empty value is unknown
-    // and is refused; the ledger does not read a clock and does not assume zero.
+    // elapsed_seconds is the caller's measured time and is always supplied:
+    // an empty value is unknown and is refused; the ledger does not read a clock
+    // and does not assume zero, so there is no default to fall back to.
     DomainResult reserve(const ResearchSession& session, const AttemptIntent& intent,
                          const std::vector<std::string>& completed_legs,
-                         std::optional<std::uint64_t> elapsed_seconds = 0) const;
+                         std::optional<std::uint64_t> elapsed_seconds) const;
     DomainResult settle(std::string_view research_id, std::string_view attempt_id,
                         bool succeeded) const;
     // An attempt with no result stays open. Reconcile reports that gap and

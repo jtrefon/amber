@@ -145,7 +145,7 @@ TEST(research_attempt_stays_reserved_until_a_result_is_recorded) {
     ASSERT_TRUE(session.has_value());
     const AttemptIntent intent = candidate_intent(*session);
     AttemptLedger ledger(root);
-    ASSERT_TRUE(ledger.reserve(*session, intent, {"leg-baseline"}).ok());
+    ASSERT_TRUE(ledger.reserve(*session, intent, {"leg-baseline"}, 0).ok());
 
     AttemptLedger restarted(root);
     const std::vector<AttemptReservation> pending = restarted.open(session->charter().id);
@@ -156,8 +156,8 @@ TEST(research_attempt_stays_reserved_until_a_result_is_recorded) {
     AttemptIntent second = intent;
     second.attempt_id = "attempt-2";
     second.leg_id = "leg-baseline";
-    ASSERT_TRUE(restarted.reserve(*session, second, {}).status == DomainStatus::Refused);
-    ASSERT_TRUE(restarted.reserve(*session, intent, {"leg-baseline"}).status ==
+    ASSERT_TRUE(restarted.reserve(*session, second, {}, 0).status == DomainStatus::Refused);
+    ASSERT_TRUE(restarted.reserve(*session, intent, {"leg-baseline"}, 0).status ==
                 DomainStatus::Refused);
     fs::remove_all(root);
 }
@@ -170,7 +170,7 @@ TEST(research_attempt_settles_once) {
     ASSERT_TRUE(session.has_value());
     const AttemptIntent intent = candidate_intent(*session);
     AttemptLedger ledger(root);
-    ASSERT_TRUE(ledger.reserve(*session, intent, {"leg-baseline"}).ok());
+    ASSERT_TRUE(ledger.reserve(*session, intent, {"leg-baseline"}, 0).ok());
     ASSERT_TRUE(ledger.settle(session->charter().id, intent.attempt_id, true).ok());
     ASSERT_TRUE(ledger.open(session->charter().id).empty());
     ASSERT_TRUE(ledger.settle(session->charter().id, intent.attempt_id, false).status ==
@@ -194,13 +194,13 @@ TEST(research_attempt_does_not_refund_an_unknown_token_spend) {
     spent.attempt_id = "attempt-spend";
     spent.token_reserve = 10;
     AttemptLedger ledger(root);
-    ASSERT_TRUE(ledger.reserve(*session, spent, {}).ok());
+    ASSERT_TRUE(ledger.reserve(*session, spent, {}, 0).ok());
     ASSERT_TRUE(ledger.settle(session->charter().id, spent.attempt_id, false).ok());
 
     AttemptIntent retry = spent;
     retry.attempt_id = "attempt-retry";
     retry.token_reserve = 1;
-    ASSERT_TRUE(ledger.reserve(*session, retry, {}).status == DomainStatus::Refused);
+    ASSERT_TRUE(ledger.reserve(*session, retry, {}, 0).status == DomainStatus::Refused);
     fs::remove_all(root);
 }
 
@@ -217,13 +217,13 @@ TEST(research_leg_stops_after_three_attempts) {
         AttemptIntent intent = candidate_intent(*session);
         intent.leg_id = "leg-baseline";
         intent.attempt_id = "attempt-" + std::to_string(n);
-        ASSERT_TRUE(ledger.reserve(*session, intent, {}).ok());
+        ASSERT_TRUE(ledger.reserve(*session, intent, {}, 0).ok());
         ASSERT_TRUE(ledger.settle(session->charter().id, intent.attempt_id, false).ok());
     }
     AttemptIntent fourth = candidate_intent(*session);
     fourth.leg_id = "leg-baseline";
     fourth.attempt_id = "attempt-4";
-    ASSERT_TRUE(ledger.reserve(*session, fourth, {}).status == DomainStatus::Refused);
+    ASSERT_TRUE(ledger.reserve(*session, fourth, {}, 0).status == DomainStatus::Refused);
     fs::remove_all(root);
 }
 
@@ -235,7 +235,7 @@ TEST(research_reconcile_does_not_replay_an_unknown_attempt) {
     ASSERT_TRUE(session.has_value());
     const AttemptIntent intent = candidate_intent(*session);
     AttemptLedger ledger(root);
-    ASSERT_TRUE(ledger.reserve(*session, intent, {"leg-baseline"}).ok());
+    ASSERT_TRUE(ledger.reserve(*session, intent, {"leg-baseline"}, 0).ok());
     ASSERT_TRUE(ledger.reconcile(session->charter().id, intent.attempt_id).status ==
                 DomainStatus::Refused);
     const fs::path result =
@@ -260,7 +260,7 @@ TEST(research_conclusion_waits_until_every_leg_is_settled) {
     AttemptIntent baseline = candidate_intent(*session);
     baseline.leg_id = "leg-baseline";
     baseline.attempt_id = "attempt-base";
-    ASSERT_TRUE(ledger.reserve(*session, baseline, {}).ok());
+    ASSERT_TRUE(ledger.reserve(*session, baseline, {}, 0).ok());
     ASSERT_TRUE(ledger.settle(session->charter().id, baseline.attempt_id, true).ok());
     ASSERT_TRUE(ledger.conclude(*session).status == DomainStatus::Refused);
     fs::remove_all(root);
@@ -276,10 +276,10 @@ TEST(research_conclusion_accepts_a_session_whose_legs_are_settled) {
     AttemptIntent baseline = candidate_intent(*session);
     baseline.leg_id = "leg-baseline";
     baseline.attempt_id = "attempt-base";
-    ASSERT_TRUE(ledger.reserve(*session, baseline, {}).ok());
+    ASSERT_TRUE(ledger.reserve(*session, baseline, {}, 0).ok());
     ASSERT_TRUE(ledger.settle(session->charter().id, baseline.attempt_id, true).ok());
     const AttemptIntent candidate = candidate_intent(*session);
-    ASSERT_TRUE(ledger.reserve(*session, candidate, {"leg-baseline"}).ok());
+    ASSERT_TRUE(ledger.reserve(*session, candidate, {"leg-baseline"}, 0).ok());
     ASSERT_TRUE(ledger.conclude(*session).status == DomainStatus::Refused);
     ASSERT_TRUE(ledger.settle(session->charter().id, candidate.attempt_id, true).ok());
     ASSERT_TRUE(ledger.conclude(*session).ok());
@@ -322,7 +322,7 @@ TEST(research_attempt_stops_when_the_storage_budget_is_spent) {
     intent.leg_id = "leg-baseline";
     intent.attempt_id = "attempt-store";
     AttemptLedger ledger(root);
-    ASSERT_TRUE(ledger.reserve(*session, intent, {}).status == DomainStatus::Refused);
+    ASSERT_TRUE(ledger.reserve(*session, intent, {}, 0).status == DomainStatus::Refused);
 
     ResearchCharter roomy = coordinator_charter();
     roomy.limits.storage_bytes = 64ull * 1024;
@@ -331,7 +331,7 @@ TEST(research_attempt_stops_when_the_storage_budget_is_spent) {
     AttemptIntent fits = candidate_intent(*wide);
     fits.leg_id = "leg-baseline";
     fits.attempt_id = "attempt-fits";
-    ASSERT_TRUE(ledger.reserve(*wide, fits, {}).ok());
+    ASSERT_TRUE(ledger.reserve(*wide, fits, {}, 0).ok());
     fs::remove_all(root);
 }
 
@@ -413,11 +413,11 @@ TEST(research_attempt_rejects_a_malformed_id_and_an_oversized_reserve) {
     AttemptIntent foreign = candidate_intent(*session);
     foreign.leg_id = "leg-baseline";
     foreign.research_id = "Nope";
-    ASSERT_TRUE(ledger.reserve(*session, foreign, {}).status == DomainStatus::Invalid);
+    ASSERT_TRUE(ledger.reserve(*session, foreign, {}, 0).status == DomainStatus::Invalid);
     AttemptIntent malformed = candidate_intent(*session);
     malformed.leg_id = "leg-baseline";
     malformed.attempt_id = "Nope";
-    ASSERT_TRUE(ledger.reserve(*session, malformed, {}).status == DomainStatus::Invalid);
+    ASSERT_TRUE(ledger.reserve(*session, malformed, {}, 0).status == DomainStatus::Invalid);
     ASSERT_TRUE(ledger.settle(session->charter().id, "Nope", true).status == DomainStatus::Invalid);
     ASSERT_TRUE(ledger.reconcile("Nope", "attempt-1").status == DomainStatus::Invalid);
     ASSERT_TRUE(ledger.open("Nope").empty());
@@ -427,7 +427,7 @@ TEST(research_attempt_rejects_a_malformed_id_and_an_oversized_reserve) {
     oversized.leg_id = "leg-baseline";
     oversized.attempt_id = "attempt-huge";
     oversized.token_reserve = 11;
-    ASSERT_TRUE(ledger.reserve(*session, oversized, {}).status == DomainStatus::Refused);
+    ASSERT_TRUE(ledger.reserve(*session, oversized, {}, 0).status == DomainStatus::Refused);
     fs::remove_all(root);
 }
 
@@ -442,7 +442,7 @@ TEST(research_attempt_ignores_a_file_that_is_not_a_reservation) {
     AttemptIntent intent = candidate_intent(*session);
     intent.leg_id = "leg-baseline";
     AttemptLedger ledger(root);
-    ASSERT_TRUE(ledger.reserve(*session, intent, {}).ok());
+    ASSERT_TRUE(ledger.reserve(*session, intent, {}, 0).ok());
 
     const fs::path dir = root / session->charter().id / "attempts";
     std::ofstream(dir / "notes.txt") << "note";
@@ -472,9 +472,9 @@ TEST(research_attempt_ignores_a_file_that_is_not_a_reservation) {
     ASSERT_TRUE(ledger.open(session->charter().id).size() == 1);
     AttemptIntent second = intent;
     second.attempt_id = "attempt-2";
-    ASSERT_TRUE(ledger.reserve(*session, second, {}).ok());
+    ASSERT_TRUE(ledger.reserve(*session, second, {}, 0).ok());
     ASSERT_TRUE(ledger.settle(session->charter().id, intent.attempt_id, true).ok());
-    ASSERT_TRUE(ledger.reserve(*session, intent, {}).status == DomainStatus::Refused);
+    ASSERT_TRUE(ledger.reserve(*session, intent, {}, 0).status == DomainStatus::Refused);
     ASSERT_TRUE(ledger.settle(session->charter().id, intent.attempt_id, true).status ==
                 DomainStatus::Refused);
     ASSERT_TRUE(ledger.settle(session->charter().id, "attempt-missing", false).status ==
@@ -494,6 +494,6 @@ TEST(research_attempt_refuses_a_directory_it_cannot_create) {
     AttemptIntent intent = candidate_intent(*session);
     intent.leg_id = "leg-baseline";
     AttemptLedger ledger(root);
-    ASSERT_TRUE(ledger.reserve(*session, intent, {}).status == DomainStatus::Refused);
+    ASSERT_TRUE(ledger.reserve(*session, intent, {}, 0).status == DomainStatus::Refused);
     fs::remove_all(root);
 }
