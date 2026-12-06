@@ -121,6 +121,10 @@ protected:
         const json& first = candidates.front();
         if (!first.is_object())
             return;
+        // The terminal candidate carries finishReason. Capture it so the caller
+        // can tell a finished turn from one truncated at the token ceiling.
+        if (first.contains("finishReason") && first["finishReason"].is_string())
+            out_.finish_reason = first["finishReason"].get<std::string>();
         const json parts = first.value("content", json::object()).value("parts", json::array());
         emit_parts(parts);
     }
@@ -297,6 +301,12 @@ public:
         std::size_t call_counter = 0;
         Message out = message_from_parts(parts, call_counter);
         out.content = strip_think(out.content);
+        // Why the model stopped. "MAX_TOKENS" means the completion hit the
+        // token ceiling mid-thought; the caller surfaces it rather than sealing
+        // the turn.
+        if (candidates.front().contains("finishReason") &&
+            candidates.front()["finishReason"].is_string())
+            out.finish_reason = candidates.front()["finishReason"].get<std::string>();
         return out;
     }
 

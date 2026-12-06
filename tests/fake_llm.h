@@ -28,6 +28,7 @@ struct FakeReply {
     long cache_read_tokens = -1;   // stats.cache_read_tokens
     long cache_write_tokens = -1;  // stats.cache_write_tokens
     std::string cache_miss_reason; // stats.cache_miss_reason
+    std::string finish_reason;     // stats.finish_reason and the reply's finish_reason
 };
 
 class FakeLLMClient : public agent::LLMClient {
@@ -70,6 +71,7 @@ public:
             stats->cache_read_tokens = r.cache_read_tokens;
             stats->cache_write_tokens = r.cache_write_tokens;
             stats->cache_miss_reason = r.cache_miss_reason;
+            stats->finish_reason = r.finish_reason;
             stats->valid = true;
         }
         if (!r.error.empty())
@@ -79,6 +81,7 @@ public:
         m.role = "assistant";
         m.content = r.content;
         m.tool_calls = r.tool_calls;
+        m.finish_reason = r.finish_reason;
         return m;
     }
 

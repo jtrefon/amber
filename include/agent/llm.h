@@ -58,6 +58,10 @@ struct Message {
     // (reasoning_content, reasoning, ...). A cold catalogue can still replay
     // the provider's own field instead of guessing one.
     std::string reasoning_field;
+    // Why the model stopped: "stop", "length", "tool_calls", etc. Empty when the
+    // protocol or the response carries none. "length" means the completion hit
+    // the token ceiling mid-thought — the response is truncated, not complete.
+    std::string finish_reason;
 };
 
 // One parsed Server-Sent-Event delta from a streaming response.
@@ -91,6 +95,15 @@ inline size_t request_max_tokens(const Config& cfg) {
     if (cfg.model_max_output <= 0)
         return cfg.max_tokens;
     return std::min(cfg.max_tokens, static_cast<size_t>(cfg.model_max_output));
+}
+
+// The tokens a request must leave free for its own response. The completion ask
+// is capped by the advertised output ceiling when there is one; with none
+// (llama.cpp advertises only n_ctx) the configured ask stands. The compression
+// gate, the rate governor and the request fitter all reserve this same number,
+// so they never disagree about what a request costs.
+inline long completion_reservation(const Config& cfg) noexcept {
+    return static_cast<long>(request_max_tokens(cfg));
 }
 
 // A non-empty advertised parameter list that omits tools means the model is not
@@ -464,6 +477,10 @@ struct Stats {
     // cache prefix diverged from the previous request.
     std::string response_id;
     std::string cache_miss_reason;
+    // Why the model stopped ("stop", "length", "tool_calls", ...). Empty when the
+    // protocol or the response carries none. "length" means the completion was
+    // truncated at the token ceiling, not finished.
+    std::string finish_reason;
     bool valid = false; // true once a request populated it
 };
 

@@ -165,8 +165,10 @@ Message HttpLLMClient::chat_with_timeout(const std::vector<Message>& messages,
         Message out = dialect_->parse_completion(response);
         const TokenUsage usage = dialect_->parse_usage(response);
         cfg_.previous_response_id = usage.response_id;
-        if (stats)
+        if (stats) {
             fill_buffered_stats(*stats, usage, ttfb, total);
+            stats->finish_reason = out.finish_reason;
+        }
         return out;
     }
 }
@@ -227,6 +229,12 @@ Message HttpLLMClient::chat_stream(const std::vector<Message>& messages,
             add_notice("a tool call arrived with invalid arguments and was dropped for this "
                        "request; the reply's text is what stands");
         }
+
+        // The decoder assembled finish_reason onto the message; carry it into
+        // the telemetry so the caller can tell a finished turn from a truncated
+        // one without re-parsing the wire.
+        if (stats)
+            stats->finish_reason = out.finish_reason;
 
         return out;
     }
