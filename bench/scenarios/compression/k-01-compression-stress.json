@@ -19,5 +19,6 @@
   ],
   "oracle": [{"tool": "read", "args": {"path": "a.txt"}}],
   "checks": {"must_contain": ["hello world"]},
-  "budget": {"max_steps": 15, "max_wall_ms": 60000, "min_compactions": 1, "max_compaction_ratio": 0.9}
+  "budget": {"max_steps": 15, "max_wall_ms": 60000, "min_compactions": 1, "max_compaction_ratio": 0.9},
+  "max_tokens": 512
 }
