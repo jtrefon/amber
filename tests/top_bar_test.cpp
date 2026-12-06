@@ -141,7 +141,7 @@ TEST(top_bar_close_control_is_its_own_painted_button) {
         ASSERT(span.text.find("\u00d7") == std::string::npos || span.text == " \u00d7 ");
 }
 
-TEST(top_bar_tabs_carry_no_caps) {
+TEST(top_bar_tabs_have_terminal_cell_boundaries) {
     const Layout layout = tui::top_bar::layout(two_tabs(), 80);
     const auto* inactive = find_role(layout, Role::InactiveTab);
     ASSERT(inactive != nullptr);
@@ -149,7 +149,9 @@ TEST(top_bar_tabs_carry_no_caps) {
     // tabs and reverse video marks the active one.
     ASSERT(inactive->text.find("\u2590") == std::string::npos);
     ASSERT(inactive->text.find("\u258c") == std::string::npos);
-    ASSERT_EQ(inactive->text.front(), ' ');
+    ASSERT(inactive->text.find("\u2502") == 0);
+    const auto ascii = tui::top_bar::layout(two_tabs(), 80, false);
+    ASSERT_EQ(find_role(ascii, Role::InactiveTab)->text.front(), '|');
 }
 
 TEST(top_bar_ascii_fallback_is_one_column) {

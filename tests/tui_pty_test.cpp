@@ -2638,9 +2638,10 @@ TEST(pinned_context_reports_the_listing_mismatch) {
     if (!require(tui.wait_for("context: pinned 256000, model advertises 1048576", 60000),
                  "the pin/listing mismatch was not reported", tui))
         return;
-    if (!require(tui.wait_for("(server 1m)", 10000),
-                 "the gauge hid the server window behind the pin", tui))
+    if (!require(tui.wait_for("/260k", 10000), "the effective context gauge is missing", tui))
         return;
+    require(tui.text().find("(server 1m)") == std::string::npos,
+            "the gauge repeats diagnostic metadata", tui);
 
     const auto run = [&tui](const std::string& line) {
         tui.send(line);
@@ -3609,7 +3610,7 @@ TEST(approval_in_a_background_window_names_its_session) {
     if (!require(sheet.find("Allow once (") == std::string::npos,
                  "the countdown is repeated inside the verdicts", tui))
         return;
-    for (const char* key : {"[1-4] Pick", "[Tab] Move", "[Enter] Confirm", "[Esc] Cancel"}) {
+    for (const char* key : {"[1-4] Pick", "[Up/Down] Move", "[Enter] Confirm", "[Esc] Cancel"}) {
         if (!require(sheet.find(key) != std::string::npos,
                      std::string("the approval footer is missing ") + key, tui))
             return;
@@ -3621,8 +3622,9 @@ TEST(approval_in_a_background_window_names_its_session) {
     const std::string marker_file = "/tmp/amber-pty-approval";
     std::error_code ec;
     fs::remove(marker_file, ec);
-    tui.send("1"); // Allow once
-    if (!require(tui.wait_for("approval: allowed once", 10000), "the approval was not accepted",
+    tui.send("\x1bOB"); // Down in application keypad mode.
+    tui.send("\r");
+    if (!require(tui.wait_for("approval: allowed session", 10000), "the selected verdict was not accepted",
                  tui))
         return;
     tui.send("/window list\r");
