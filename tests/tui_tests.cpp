@@ -427,6 +427,19 @@ TEST(markdown_table_optional_outer_pipes_preserve_alignment) {
     ASSERT(body.find("70896835") != std::string::npos);
 }
 
+TEST(markdown_table_short_body_without_pipes_keeps_literal_dashes) {
+    const std::string md = "| A | B |\n|---|---|\n"
+                           "body------------\n| next | cell |";
+    const auto lines = tui::md::render(md);
+    ASSERT_EQ(lines.size(), 7u);
+    ASSERT(lines[3].is_table);
+    ASSERT(lines[4].is_table);
+    std::string cell;
+    for (const auto& run : lines[3].runs)
+        cell += run.text;
+    ASSERT(cell.find("body------------") != std::string::npos);
+}
+
 TEST(table_lines_survive_rewrap_without_reflow) {
     // Regression: table rows are pre-formatted with box-drawing characters and
     // column padding. They must pass through rich::rewrap_all verbatim —
