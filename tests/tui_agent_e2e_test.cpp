@@ -498,6 +498,60 @@ void journey_second_turn_carries_context(const std::string& binary) {
     journey.finish("context-carry");
 }
 
+// Split a delimiter across SSE events: both live preview and committed
+// scrollback must use the same intact Markdown block.
+std::string markdown_chunk(const std::string& content, bool done) {
+    const agent::json delta = {{"content", content}};
+    const agent::json choice = {{"index", 0},
+                                {"delta", delta},
+                                {"finish_reason", done ? agent::json("stop") : agent::json()}};
+    return "data: " + agent::json{{"choices", agent::json::array({choice})}}.dump() + "\n\n";
+}
+
+bench::EndpointReply markdown_table_reply() {
+    const std::string head = "Summary:\n| Layer | Commit | Detail |\n"
+                             "|-------|--------|------------";
+    const std::string first = "---------------|\n| Reserve | 70896835 | RESERVE-ROW |\n";
+    const std::string last = "| Capture | 06ba7a2e | CAPTURE-ROW |\n"
+                             "| Recover | 39a7eec2 | RECOVER-ROW |\n\nTABLE-RENDER-DONE";
+    auto reply = answer(head + first + last);
+    reply.sse_chunks = {markdown_chunk(head, false), markdown_chunk(first, false),
+                        markdown_chunk(last, true), "data: [DONE]\n\n"};
+    return reply;
+}
+
+void journey_markdown_table_mode(const std::string& binary, bool stream) {
+    Journey journey;
+    const std::string name = stream ? "markdown-table-stream" : "markdown-table-buffered";
+    if (!require(journey.start(binary, name, {markdown_table_reply()},
+                               stream ? "stream=1\n" : "stream=0\n"),
+                 "the TUI did not start", journey.tui))
+        return;
+    if (!require(wait_ready(journey.tui, fs::path(journey.root).filename().string()),
+                 "the UI never came up", journey.tui))
+        return;
+    journey.tui.send("Summarize the changes. TABLE-PROBE\r");
+    if (!require(journey.tui.wait_for("TABLE-RENDER-DONE", 30000),
+                 "the Markdown reply did not finish", journey.tui))
+        return;
+    // A header-only box has no header/body intersection. All body markers
+    // must also appear, independent of ncurses' incremental cell repaint.
+    require(journey.tui.wait_for("\u251c", 10000), "the table has no header/body divider",
+            journey.tui);
+    for (const char* marker : {"RESERVE-ROW", "CAPTURE-ROW", "RECOVER-ROW"})
+        require(journey.tui.wait_for(marker, 10000), "a table cell is missing", journey.tui);
+    for (const auto& request : journey.endpoint->requests())
+        if (request.path == "/v1/chat/completions")
+            require(request.stream == stream, "the wrong transport mode was exercised",
+                    journey.tui);
+    journey.finish(name);
+}
+
+void journey_markdown_table(const std::string& binary) {
+    journey_markdown_table_mode(binary, false);
+    journey_markdown_table_mode(binary, true);
+}
+
 void journey_approval_allowed(const std::string& binary) {
     const std::string marker = "/tmp/amber-tui-journey-approved";
     std::error_code ec;
@@ -2881,6 +2935,8 @@ int main(int argc, char** argv) {
     const char* only = std::getenv("AMBER_TUI_JOURNEY");
     if (!only || std::string(only) == "context")
         journey_second_turn_carries_context(binary);
+    if (!only || std::string(only) == "markdown-table")
+        journey_markdown_table(binary);
     if (!only || std::string(only) == "approval")
         journey_approval_denied_falls_back(binary);
     if (!only || std::string(only) == "approval-allowed")

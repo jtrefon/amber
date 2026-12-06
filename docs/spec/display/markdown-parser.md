@@ -33,7 +33,12 @@ into styled runs that the canvas can paint.
 6. Horizontal rules produce a single line with `is_hr = true`.
 7. Nested blockquotes produce increasingly indented `> ` prefixes.
 8. Ordered lists produce sequential numbering (`1.`, `2.`, `3.`).
-9. The `normalize_markdown()` preprocessor handles the 3 known LLM emission defects: missing blank line before table, missing delimiter row, and embedded separator runs.
+9. The `markdown_normalize::normalize()` preprocessor recognizes table blocks before
+   repairing missing separators or ragged columns. Valid delimiter widths and
+   alignment markers, escaped pipes, optional outer pipes and Unicode cells
+   survive normalization. Fenced/indented code and blockquote lines stay literal.
+   Decorative separator repair is restricted to trailing runs of actual rule
+   glyphs in prose (at least 12 glyphs); ordinary UTF-8 text is not a rule.
 
 ---
 
