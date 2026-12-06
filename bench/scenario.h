@@ -83,6 +83,10 @@ struct Scenario {
     // 8 cells); `--variant key=value` runs one cell. Empty = no variants.
     std::map<std::string, std::vector<agent::json>> variants;
     int context_size = 0; // 0 = the hermetic default
+    // The completion ask the gate reserves. <0 leaves the Config default
+    // (16384); a scenario with a small window sets it so the reservation
+    // leaves a positive budget (the gate reserves exactly what it sends).
+    int max_tokens = -1;
     std::vector<ScenarioStep> oracle;
     std::vector<std::string> forbidden_tools;
     Checks prompt_checks;

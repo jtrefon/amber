@@ -220,6 +220,11 @@ void apply_compression_overrides(agent::Config& cfg, const Scenario& s) {
 void apply_hermetic_defaults(agent::Config& cfg, const Scenario& s) {
     cfg.stream = s.stream;
     cfg.context_size = s.context_size > 0 ? s.context_size : 4096;
+    // A scenario with a small window sets the completion ask so the gate's
+    // reservation leaves a positive budget (the gate reserves exactly what it
+    // sends). <0 leaves the Config default.
+    if (s.max_tokens >= 0)
+        cfg.max_tokens = static_cast<size_t>(s.max_tokens);
     cfg.model = "fake";
     if (!s.provider.empty())
         cfg.provider_name = s.provider;
