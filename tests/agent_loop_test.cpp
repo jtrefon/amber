@@ -5431,9 +5431,8 @@ TEST(agent_loop_truncated_turn_continues_once) {
         fake->script.push_back(std::move(r));
     }
 
-    agent::Agent ag(
-        cfg, reg, {},
-        agent::AgentDeps{std::move(compressor), {}, {}, {}, std::move(fake), {}, {}});
+    agent::Agent ag(cfg, reg, {},
+                    agent::AgentDeps{std::move(compressor), {}, {}, {}, std::move(fake), {}, {}});
     std::string reply = ag.run("ask something");
 
     // The turn closed with the continuation's text, not the truncated one.
@@ -5474,9 +5473,8 @@ TEST(agent_loop_second_truncation_ends_the_turn) {
         fake->script.push_back(std::move(r));
     }
 
-    agent::Agent ag(
-        cfg, reg, {},
-        agent::AgentDeps{std::move(compressor), {}, {}, {}, std::move(fake), {}, {}});
+    agent::Agent ag(cfg, reg, {},
+                    agent::AgentDeps{std::move(compressor), {}, {}, {}, std::move(fake), {}, {}});
     std::string reply = ag.run("ask something");
 
     // Exactly two generations: the truncated one and the one continuation.
@@ -5502,9 +5500,8 @@ TEST(agent_loop_no_finish_reason_is_complete) {
         fake->script.push_back(std::move(r));
     }
 
-    agent::Agent ag(
-        cfg, reg, {},
-        agent::AgentDeps{std::move(compressor), {}, {}, {}, std::move(fake), {}, {}});
+    agent::Agent ag(cfg, reg, {},
+                    agent::AgentDeps{std::move(compressor), {}, {}, {}, std::move(fake), {}, {}});
     std::string reply = ag.run("ask something");
 
     ASSERT_EQ(reply, "a complete answer");

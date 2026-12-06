@@ -1195,8 +1195,7 @@ TEST(openai_parse_completion_captures_finish_reason) {
     ASSERT_EQ(agent::make_dialect("openai")->parse_completion(done).finish_reason, "stop");
 
     // A response with no finish_reason leaves it empty (unknown, never guessed).
-    const std::string bare =
-        R"({"choices":[{"message":{"role":"assistant","content":"x"}}]})";
+    const std::string bare = R"({"choices":[{"message":{"role":"assistant","content":"x"}}]})";
     ASSERT_EQ(agent::make_dialect("openai")->parse_completion(bare).finish_reason, "");
 }
 
@@ -4010,9 +4009,12 @@ TEST(llm_streaming_captures_finish_reason) {
 
     // A content delta, then a terminal chunk carrying finish_reason.
     agent::json content_choice = {{"delta", agent::json{{"content", "cut off"}}}};
-    std::string s1 = "data: " + agent::json{{"choices", agent::json::array({content_choice})}}.dump() + "\n\n";
-    agent::json finish_choice = {{"delta", agent::json{{"content", ""}}}, {"finish_reason", "length"}};
-    std::string s2 = "data: " + agent::json{{"choices", agent::json::array({finish_choice})}}.dump() + "\n\n";
+    std::string s1 =
+        "data: " + agent::json{{"choices", agent::json::array({content_choice})}}.dump() + "\n\n";
+    agent::json finish_choice = {{"delta", agent::json{{"content", ""}}},
+                                 {"finish_reason", "length"}};
+    std::string s2 =
+        "data: " + agent::json{{"choices", agent::json::array({finish_choice})}}.dump() + "\n\n";
 
     p->on_write(s1.c_str(), s1.size(), 1);
     p->on_write(s2.c_str(), s2.size(), 1);

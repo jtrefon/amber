@@ -96,8 +96,8 @@ private:
         // response is cut off mid-thought. An unknown window disables
         // auto-compression — the gate never guesses (no arbitrary fallback
         // budget); /compress and the 400-overflow learner cover it.
-        auto budget = static_cast<double>(agent_cfg.context_size)
-                    - static_cast<double>(completion_reservation(agent_cfg));
+        auto budget = static_cast<double>(agent_cfg.context_size) -
+                      static_cast<double>(completion_reservation(agent_cfg));
         if (budget <= 0)
             return false;
         double tokens = agent_cfg.prompt_tokens_used > 0
