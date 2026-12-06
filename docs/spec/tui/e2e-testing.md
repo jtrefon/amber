@@ -96,7 +96,7 @@ scripted deque or a responder (so a journey can inspect the request and answer
 per path), an `extra_settings` string, a `prepare` hook that runs before startup
 (skills/MCP/plugins) and `root_api_base` for a versioned dialect.
 
-The journeys are:
+The 28 journeys are:
 
 | Journey | What it proves |
 |---|---|

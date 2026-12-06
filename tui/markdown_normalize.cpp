@@ -167,7 +167,14 @@ bool standalone_rule(View s) {
     if (s.size() < 3 || View("-*_=+").find(s.front()) == View::npos)
         return false;
     const char marker = s.front();
-    return std::all_of(s.begin(), s.end(), [marker](char c) { return c == marker; });
+    size_t count = 0;
+    for (char c : s) {
+        if (c == marker)
+            ++count;
+        else if (c != ' ' && c != '\t')
+            return false;
+    }
+    return count >= 3;
 }
 
 bool starts_other_block(View s) {
