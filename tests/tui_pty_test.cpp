@@ -5163,8 +5163,8 @@ TEST(tui_cli_flags_beat_the_workspace_amber_conf) {
 
     Tui tui;
     tui.name = "tui_cli_flags_beat_the_workspace_amber_conf";
-    const std::vector<std::string> args = {"--api-base", api.base() + "/v1", "--model",
-                                           "pty-test",   "--no-stream"};
+    const std::vector<std::string> args = {"--api-base", api.base() + "/v1", "--model", "pty-test",
+                                           "--no-stream"};
     if (!require(tui.start(fixture().binary, fixture().workspace, "", 24, 80, args),
                  "the TUI did not start", tui))
         return;

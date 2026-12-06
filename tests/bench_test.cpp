@@ -4364,9 +4364,7 @@ TEST(binary_driver_requires_an_executable) {
 // A test that moves the process cwd has to put it back, including when an
 // ASSERT unwinds the test.
 struct ScopedCwd {
-    explicit ScopedCwd(const fs::path& next) : saved(fs::current_path()) {
-        fs::current_path(next);
-    }
+    explicit ScopedCwd(const fs::path& next) : saved(fs::current_path()) { fs::current_path(next); }
     ~ScopedCwd() {
         std::error_code ec;
         fs::current_path(saved, ec);
@@ -4405,8 +4403,7 @@ TEST(binary_driver_cli_flags_beat_the_workspace_amber_conf) {
     Scenario scenario = read_scenario("e2e-cli-precedence");
     // A project file is a base layer: the explicit --api-base/--model flags
     // must still point the binary at the scripted endpoint.
-    scenario.setup["files"]["amber.conf"] =
-        "api_base=http://127.0.0.1:9/v1\nmodel=decoy\n";
+    scenario.setup["files"]["amber.conf"] = "api_base=http://127.0.0.1:9/v1\nmodel=decoy\n";
     scenario.request_log_contains = {"\"model\":\"fake\""};
     std::string err;
     const std::vector<bench::BinaryE2eResult> results =
