@@ -5404,3 +5404,110 @@ TEST(completion_reservation_matches_the_request_ask) {
     ASSERT_EQ(agent::completion_reservation(cfg),
               static_cast<long>(agent::request_max_tokens(cfg)));
 }
+
+// [CB-02/CB-03] A truncated turn (finish_reason=length) is surfaced and
+// continued once: the truncated text is already in the context, the loop asks
+// the model to continue, and the continuation's reply closes the turn. A
+// harness notice names the truncation so the user sees it.
+TEST(agent_loop_truncated_turn_continues_once) {
+    agent::Workspace::set_root(cwd());
+    agent::Config cfg = loop_cfg();
+    agent::ToolRegistry reg;
+    auto compressor = agent::make_compressor();
+    auto fake = std::make_unique<agent_test::FakeLLMClient>();
+    agent_test::FakeLLMClient* raw = fake.get();
+
+    // First reply: truncated at the token ceiling.
+    {
+        agent_test::FakeReply r;
+        r.content = "the answer was cut off mid";
+        r.finish_reason = "length";
+        fake->script.push_back(std::move(r));
+    }
+    // Second reply: the continuation, complete.
+    {
+        agent_test::FakeReply r;
+        r.content = "— and here is the rest.";
+        fake->script.push_back(std::move(r));
+    }
+
+    agent::Agent ag(
+        cfg, reg, {},
+        agent::AgentDeps{std::move(compressor), {}, {}, {}, std::move(fake), {}, {}});
+    std::string reply = ag.run("ask something");
+
+    // The turn closed with the continuation's text, not the truncated one.
+    ASSERT_EQ(reply, "— and here is the rest.");
+    // Two generations ran: the truncated one and the continuation.
+    ASSERT_EQ(raw->chat_calls, 2);
+    // The truncated text is in the context (the continuation built on it).
+    bool saw_truncated = false;
+    for (const auto& req : raw->requests)
+        for (const auto& m : req)
+            if (m.content.find("the answer was cut off mid") != std::string::npos)
+                saw_truncated = true;
+    ASSERT(saw_truncated);
+}
+
+// [CB-03] A second truncation ends the turn: the continuation is bounded to one
+// per user turn, so a model that keeps hitting the cap cannot loop.
+TEST(agent_loop_second_truncation_ends_the_turn) {
+    agent::Workspace::set_root(cwd());
+    agent::Config cfg = loop_cfg();
+    agent::ToolRegistry reg;
+    auto compressor = agent::make_compressor();
+    auto fake = std::make_unique<agent_test::FakeLLMClient>();
+    agent_test::FakeLLMClient* raw = fake.get();
+
+    // Both replies truncated: the first claims the continuation, the second
+    // ends the turn.
+    {
+        agent_test::FakeReply r;
+        r.content = "first cut";
+        r.finish_reason = "length";
+        fake->script.push_back(std::move(r));
+    }
+    {
+        agent_test::FakeReply r;
+        r.content = "second cut";
+        r.finish_reason = "length";
+        fake->script.push_back(std::move(r));
+    }
+
+    agent::Agent ag(
+        cfg, reg, {},
+        agent::AgentDeps{std::move(compressor), {}, {}, {}, std::move(fake), {}, {}});
+    std::string reply = ag.run("ask something");
+
+    // Exactly two generations: the truncated one and the one continuation.
+    ASSERT_EQ(raw->chat_calls, 2);
+    // The turn ended with the second (still truncated) text.
+    ASSERT_EQ(reply, "second cut");
+}
+
+// [CB-04] A provider with no finish_reason is unaffected: empty is treated as
+// complete, no notice, no continuation.
+TEST(agent_loop_no_finish_reason_is_complete) {
+    agent::Workspace::set_root(cwd());
+    agent::Config cfg = loop_cfg();
+    agent::ToolRegistry reg;
+    auto compressor = agent::make_compressor();
+    auto fake = std::make_unique<agent_test::FakeLLMClient>();
+    agent_test::FakeLLMClient* raw = fake.get();
+
+    // A normal reply with no finish_reason.
+    {
+        agent_test::FakeReply r;
+        r.content = "a complete answer";
+        fake->script.push_back(std::move(r));
+    }
+
+    agent::Agent ag(
+        cfg, reg, {},
+        agent::AgentDeps{std::move(compressor), {}, {}, {}, std::move(fake), {}, {}});
+    std::string reply = ag.run("ask something");
+
+    ASSERT_EQ(reply, "a complete answer");
+    // Exactly one generation: no continuation was triggered.
+    ASSERT_EQ(raw->chat_calls, 1);
+}

@@ -75,6 +75,13 @@ public:
     // the notices are exhausted.
     bool record_notice();
 
+    // A response truncated at the token ceiling (finish_reason=length). The
+    // turn is continuable: the truncated text is already in the context, and
+    // the loop asks the model to continue. Returns true when this is the first
+    // truncation of the turn (the continuation is claimed); false when the
+    // continuation is already spent and a second truncation must end the turn.
+    bool claim_truncation_continuation();
+
     // An empty reply with no tool call. True when the turn ran out of patience.
     bool record_silent_reply();
 
@@ -119,6 +126,7 @@ private:
     int repeat_count_ = 0;
     int noted_repeats_ = 0;
     bool model_closed_ = false;
+    bool truncation_continuation_used_ = false;
     bool budget_noted_ = false;
     bool wall_noted_ = false;
     bool had_tool_calls_ = false;
