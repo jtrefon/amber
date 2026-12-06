@@ -2,11 +2,9 @@
 
 #include "agent/private_file.h"
 #include "agent/sha256.h"
+#include "plugins/research/research_files.h"
 
 #include <nlohmann/json.hpp>
-
-#include <fcntl.h>
-#include <unistd.h>
 
 #include <algorithm>
 #include <fstream>
@@ -144,26 +142,6 @@ bool evidence_path(const fs::path& root, std::string_view research_id, std::stri
         return false;
     out = root / std::string(research_id) / (std::string(evidence_id) + ".json");
     return true;
-}
-
-bool commit_exclusive(const fs::path& path, const std::string& bytes) {
-    const fs::path temporary = fs::path(path.string() + ".tmp");
-    const bool wrote = agent::write_private_file(temporary.string(), bytes);
-    if (!wrote)
-        return false;
-    const bool linked = ::link(temporary.c_str(), path.c_str()) == 0;
-    if (!linked) {
-        ::unlink(temporary.c_str());
-        return false;
-    }
-    ::unlink(temporary.c_str());
-    const int fd = ::open(path.parent_path().c_str(), O_RDONLY);
-    const bool opened = fd >= 0;
-    if (!opened)
-        return false;
-    const int synced = ::fsync(fd);
-    ::close(fd);
-    return synced == 0;
 }
 
 std::optional<std::uint64_t> counter_of(const json& node) {

@@ -232,7 +232,9 @@ PLUGIN_OBJS = $(BUILD_DIR)/plugins/bundled.o \
               $(BUILD_DIR)/plugins/research/research_domain.o \
               $(BUILD_DIR)/plugins/research/research_store.o \
               $(BUILD_DIR)/plugins/research/research_evidence.o \
-              $(BUILD_DIR)/plugins/research/research_ledger.o
+              $(BUILD_DIR)/plugins/research/research_ledger.o \
+              $(BUILD_DIR)/plugins/research/research_files.o \
+              $(BUILD_DIR)/plugins/research/research_coordinator.o
 
 TOOLS_OBJS = $(BUILD_DIR)/tools/read_tool.o \
              $(BUILD_DIR)/tools/read_result_tool.o \
@@ -429,7 +431,8 @@ $(BUILD_DIR)/tests/skills_install_sheet_test.o \
 $(BUILD_DIR)/tests/skill_cli_test.o \
 $(BUILD_DIR)/tests/capability_snapshot_test.o \
 $(BUILD_DIR)/tests/research_domain_test.o \
-$(BUILD_DIR)/tests/research_evidence_test.o
+$(BUILD_DIR)/tests/research_evidence_test.o \
+$(BUILD_DIR)/tests/research_coordinator_test.o
 TUI_TEST_OBJ = $(BUILD_DIR)/tests/tui_tests.o
 CL_TEST_OBJ  = $(BUILD_DIR)/tests/command_line_test.o
 SB_TEST_OBJ  = $(BUILD_DIR)/tests/session_browser_test.o

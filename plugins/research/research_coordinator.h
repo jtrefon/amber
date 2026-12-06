@@ -1,0 +1,86 @@
+#ifndef AGENT_PLUGINS_RESEARCH_COORDINATOR_H
+#define AGENT_PLUGINS_RESEARCH_COORDINATOR_H
+
+#include "plugins/research/research_domain.h"
+
+#include <cstdint>
+#include <filesystem>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace agent::plugins::research {
+
+// A request to start one attempt of one plan leg. The coordinator decides
+// whether the domain allows it. It does not call a model, a shell, or a host.
+// A leg may be reserved at most this many times; a failure does not raise it.
+constexpr std::uint32_t kMaxAttemptsPerLeg = 3;
+
+struct AttemptIntent {
+    std::string research_id;
+    std::string leg_id;
+    std::string attempt_id;
+    std::uint32_t charter_revision = 0;
+    std::uint64_t token_reserve = 0;
+};
+
+enum class MeasurementClass {
+    Improvement,
+    Regression,
+    Inconclusive,
+    Invalid,
+};
+
+// Compares one candidate measurement with its matched baseline. It records a
+// class and does not merge, promote, or change the worktree.
+MeasurementClass classify_measurement(double baseline, double candidate, double tolerance,
+                                      bool higher_is_better);
+
+// A candidate may write under worktree and must not resolve onto the evaluator
+// or outside the worktree. Symlinks are resolved before the check.
+DomainResult confine_candidate(const std::filesystem::path& worktree,
+                               const std::filesystem::path& evaluator,
+                               const std::filesystem::path& candidate);
+
+class ResearchCoordinator {
+public:
+    DomainResult admit(const ResearchSession& session, const AttemptIntent& intent,
+                       const std::vector<std::string>& completed_legs,
+                       std::uint32_t admitted) const;
+};
+
+// A reservation written before any effect. Reloading a ledger that has no
+// result file reports the attempt open; it does not invent a success.
+struct AttemptReservation {
+    AttemptIntent intent;
+    bool settled = false;
+    bool succeeded = false;
+};
+
+class AttemptLedger {
+public:
+    explicit AttemptLedger(std::filesystem::path root);
+
+    // elapsed_seconds is the caller's measured time and is always supplied:
+    // an empty value is unknown and is refused; the ledger does not read a clock
+    // and does not assume zero, so there is no default to fall back to.
+    DomainResult reserve(const ResearchSession& session, const AttemptIntent& intent,
+                         const std::vector<std::string>& completed_legs,
+                         std::optional<std::uint64_t> elapsed_seconds) const;
+    DomainResult settle(std::string_view research_id, std::string_view attempt_id,
+                        bool succeeded) const;
+    // An attempt with no result stays open. Reconcile reports that gap and
+    // does not write a result or start another attempt.
+    DomainResult reconcile(std::string_view research_id, std::string_view attempt_id) const;
+    // Refused while any plan leg has no settled attempt, or an attempt is still open.
+    DomainResult conclude(const ResearchSession& session) const;
+    std::vector<AttemptReservation> open(std::string_view research_id) const;
+
+private:
+    std::filesystem::path root_;
+};
+
+} // namespace agent::plugins::research
+
+#endif // AGENT_PLUGINS_RESEARCH_COORDINATOR_H

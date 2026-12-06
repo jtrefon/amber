@@ -50,10 +50,19 @@ driven by an OpenAI-compatible LLM API.
   PR, including docs- and website-only ones.
 - **Measuring coverage:** `make coverage BASE=origin/main` performs the
   instrumented rebuild, runs the tests and then calls
-  `tools/coverage_report.sh` — the same recipe as CI. That recipe is the 80%
-  project floor, the TUI floor and the patch gate; a local run cannot measure a
-  different scope than the CI job. It is destructive (the normal objects are
-  replaced); restore with `./configure && make clean && make`.
+  `tools/coverage_report.sh` — the same recipe as CI for the 80% project
+  floor, the TUI floor and the patch gate; a local run cannot measure a
+  different scope than the CI job. The per-file **branch ratchet is the
+  exception**: it is report-only by default (`BRANCH_RATCHET_ENFORCE=false`)
+  and its decision counts move with the compiler (CI pins gcc 13.3), so a
+  local run does not faithfully reproduce it. Reproduce the ratchet with
+  `BRANCH_RATCHET_ENFORCE=true make coverage` in the parity container; the
+  rules and the measured failure history are in the branch-ratchet section
+  below and `docs/ci-local.md`. A default argument on a gated declaration is
+  a known trap: gcov attributes its construction branches to the declaration
+  line, which the ratchet then counts as uncovered decisions. It is
+  destructive (the normal objects are replaced); restore with
+  `./configure && make clean && make`.
 - **Functional coverage is a machine-checked matrix, not a doc.**
   `tests/journey_matrix.json` maps every documented command path, visible alias,
   bundled plugin capability, default tool, TUI-only action and interface surface
