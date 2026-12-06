@@ -47,11 +47,9 @@ int gauge_cells(int available, int readout_cols) {
     return std::max(0, available - readout_cols - kContextFrameCols);
 }
 
-// One drop rule for both zones: the highest drop priority goes first when the bar
-// cannot hold everything, wherever the segment attaches. Returns false when nothing
-// left may be dropped, which is what ends the loop -- a bar that is still too wide but
-// has no droppable segment is left as it is rather than looping forever.
-bool drop_worst(std::vector<Segment>& left, std::vector<Segment>& right) {
+// Reduce either zone by dropping its least important segment, or compact the
+// gauge before dropping the model. False means no further reduction is possible.
+bool reduce_width(std::vector<Segment>& left, std::vector<Segment>& right, int& context_min) {
     std::vector<Segment>* zone = nullptr;
     size_t worst_i = 0;
     int worst = -1;
@@ -66,6 +64,12 @@ bool drop_worst(std::vector<Segment>& left, std::vector<Segment>& right) {
     }
     if (!zone || worst <= 0)
         return false;
+    // The model also identifies the active account. Give up the decorative
+    // fill before hiding it; preserve the context label and numeric readout.
+    if ((*zone)[worst_i].id == "model" && context_min > kContextCompactCols) {
+        context_min = kContextCompactCols;
+        return true;
+    }
     zone->erase(zone->begin() + static_cast<int>(worst_i));
     return true;
 }
@@ -82,9 +86,9 @@ Plan plan(std::vector<Segment> segments, int width) {
     p.right_cols = zone_cols(p.right);
     p.budget = budget_for(width, p.right_cols);
 
-    while (zone_cols(p.left) + kContextMinCols > p.budget &&
-           (!p.left.empty() || !p.right.empty())) {
-        if (!drop_worst(p.left, p.right))
+    int context_min = kContextMinCols;
+    while (zone_cols(p.left) + context_min > p.budget && (!p.left.empty() || !p.right.empty())) {
+        if (!reduce_width(p.left, p.right, context_min))
             break;
         p.right_cols = zone_cols(p.right);
         p.budget = budget_for(width, p.right_cols);

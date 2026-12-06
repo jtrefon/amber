@@ -900,7 +900,7 @@ TEST(shell_menu_navigates_runs_an_action_and_releases_the_prompt) {
     if (!require(tabs > 0, "the window list is empty", tui))
         return;
     mark = tui.raw.size();
-    const std::string new_tab = " " + std::to_string(tabs + 1) + " chat   \u00d7";
+    const std::string new_tab = "\u2502" + std::to_string(tabs + 1) + " chat   \u00d7";
     tui.send("\x0e"); // Ctrl+N
     if (!require(wait_since(tui, mark, new_tab, 8000), "Ctrl+N did not add a tab", tui))
         return;

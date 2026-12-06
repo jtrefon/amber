@@ -2668,6 +2668,12 @@ TEST(status_bar_layout_preserves_profile_before_gauge_fill) {
     ASSERT_EQ(p.left.size(), 4u);
     ASSERT_EQ(p.left[2].text, segs[2].text);
     ASSERT_EQ(p.left[3].id, "mode");
+    const auto wide = tui::status_bar_layout::plan(segs, 120);
+    ASSERT_EQ(wide.left.size(), 5u);
+    const auto narrow = tui::status_bar_layout::plan(segs, 40);
+    ASSERT_EQ(narrow.left.size(), 2u);
+    ASSERT_EQ(narrow.left[0].id, "queue");
+    ASSERT_EQ(narrow.left[1].id, "mode");
 }
 
 TEST(status_bar_layout_splits_by_alignment) {

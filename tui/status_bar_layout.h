@@ -14,6 +14,7 @@ namespace tui::status_bar_layout {
 inline constexpr int kContextReadoutCols = 14;
 inline constexpr int kContextLabelCols = 5;
 inline constexpr int kContextFrameCols = kContextLabelCols + 3;
+inline constexpr int kContextCompactCols = kContextReadoutCols + kContextLabelCols;
 inline constexpr int kContextMinCols = kContextReadoutCols + kContextFrameCols + 6;
 
 // One registered status segment, as the layout sees it.
@@ -50,6 +51,7 @@ struct Plan {
 // separates them. The context gauge always occupies its minimum width: an
 // unknown window is a state to show ("ctx —"), not an empty slot, and reserving
 // it keeps the bar from jumping when a window is detected mid-session.
+// The fill yields to the active model/profile before that segment is dropped.
 Plan plan(std::vector<Segment> segments, int width);
 
 } // namespace tui::status_bar_layout
