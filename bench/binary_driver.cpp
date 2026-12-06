@@ -131,12 +131,16 @@ pid_t spawn_cli(const std::string& cli_path, const std::vector<std::string>& arg
             dup2(out, STDOUT_FILENO);
         if (err_file >= 0)
             dup2(err_file, STDERR_FILENO);
+        // The scenario workspace is the CLI's cwd: a caller's amber.conf must
+        // not redirect the scripted endpoint.
+        if (chdir(ws.c_str()) != 0)
+            _exit(127);
         std::vector<char*> argv;
         argv.push_back(const_cast<char*>(cli_path.c_str()));
         for (const auto& arg : args)
             argv.push_back(const_cast<char*>(arg.c_str()));
         argv.push_back(nullptr);
-        execvp(cli_path.c_str(), argv.data());
+        execv(cli_path.c_str(), argv.data());
         _exit(127);
     }
     return pid;
@@ -178,7 +182,15 @@ int wait_for_cli(pid_t pid, const fs::path& ws, const std::string& cancel_marker
 
 int run_cli(const std::string& cli_path, const std::vector<std::string>& args, const fs::path& ws,
             const std::string& cancel_marker, long timeout_ms, std::string& err) {
-    const pid_t pid = spawn_cli(cli_path, args, ws);
+    // The child moves into the scenario workspace before exec, so the binary
+    // path has to be absolute first.
+    std::error_code ec;
+    const std::string exe = fs::absolute(cli_path, ec).string();
+    if (ec || exe.empty()) {
+        err = "cannot resolve amber-cli: " + ec.message();
+        return -1;
+    }
+    const pid_t pid = spawn_cli(exe, args, ws);
     if (pid < 0) {
         err = "fork failed";
         return -1;
