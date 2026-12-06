@@ -5149,6 +5149,33 @@ TEST(project_profile_file_switches_at_startup) {
     fs::remove(fixture().workspace + "/xdg/amber/config", ec);
 }
 
+// The CLI flag is an explicit override: a workspace amber.conf must not be
+// able to redirect the endpoint the user named on the command line.
+TEST(tui_cli_flags_beat_the_workspace_amber_conf) {
+    FakeModelsEndpoint api;
+    ASSERT(api.start());
+    ScopedFile restore_settings(agent::Workspace::settings_path());
+    std::error_code ec;
+    fs::remove(agent::Workspace::settings_path(), ec);
+    const std::string conf = fixture().workspace + "/amber.conf";
+    ScopedFile restore_conf(conf);
+    ASSERT(write_file(conf, "api_base=http://127.0.0.1:9/v1\nmodel=decoy\n"));
+
+    Tui tui;
+    tui.name = "tui_cli_flags_beat_the_workspace_amber_conf";
+    const std::vector<std::string> args = {"--api-base", api.base() + "/v1", "--model",
+                                           "pty-test",   "--no-stream"};
+    if (!require(tui.start(fixture().binary, fixture().workspace, "", 24, 80, args),
+                 "the TUI did not start", tui))
+        return;
+    if (!require(wait_ready(tui), "the UI never came up", tui))
+        return;
+    tui.send("reasoning probe\r");
+    if (!require(tui.wait_for("REASONING-DONE", 10000), "the CLI flags did not reach the TUI", tui))
+        return;
+    require(api.saw("/v1/chat/completions"), "the TUI never called the scripted endpoint", tui);
+}
+
 // #618: a provider that splits out reasoning tokens must show them in /usage.
 // The field is a breakdown of `down`, so the readout is owned by the usage
 // pipeline rather than parsed again in the client.
@@ -5251,6 +5278,7 @@ int main(int argc, char** argv) {
     profile_lifecycle_commands_answer_every_edge();
     profile_migration_does_not_persist_the_environment();
     project_profile_file_switches_at_startup();
+    tui_cli_flags_beat_the_workspace_amber_conf();
     set_logs_retention_round_trips();
     set_logs_prune_removes_an_out_of_bounds_transcript();
     context_gauge_stays_visible_when_the_window_is_unknown();
