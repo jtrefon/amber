@@ -37,13 +37,13 @@ public:
 
     int height() const;
     int width() const;
-    // The top rail is two rows (tabs + rule) on a normal terminal, one row on a
-    // short one, and absent when there is no room above the status/input pair.
+    // The top rail occupies one row when there is room above status/input.
     int top_rows() const;
     // The session tab under a screen cell, when the top rail owns that row.
     std::optional<std::size_t> tab_at(int x, int y) const;
     // The close cell inside a tab, when the click landed on its `×`.
     std::optional<std::size_t> tab_close_at(int x, int y) const;
+    bool tab_overflow_at(int x, int y) const;
     // The menu title/item/dropdown under a screen cell.
     std::optional<menu::Hit> menu_hit(int x, int y) const;
     // Whether the cell is the amber mark, which toggles the menu. It is painted
@@ -95,7 +95,7 @@ public:
     // The window the ACTIVE agent will actually use. Reading the template
     // (tui_.cfg_) is what made the gauge stay at a stale 130k after a switch.
     int context_window() const;
-    void draw_ctx_gauge(int y, int budget, int& x, bool have_ctx, long ctx_used, double frac);
+    void draw_ctx_gauge(int y, int budget, int& x, int window, long ctx_used, double frac);
     void draw_right_zone(int y, int w, int right_w,
                          const std::vector<status_bar_layout::Segment>& right_zone);
     void draw_status_bar();

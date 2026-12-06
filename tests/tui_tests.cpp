@@ -2693,6 +2693,41 @@ TEST(option_key_decode_assembles_codepoints) {
 
 using BarSeg = tui::status_bar_layout::Segment;
 
+TEST(status_bar_layout_queue_width_is_stable) {
+    using tui::status_bar_layout::queue_text;
+    for (long queued : {0L, 1L, 9L, 10L, 999L, 1000L, 999999L}) {
+        ASSERT_EQ(tui::text::display_cols(queue_text(queued)), 7);
+    }
+    ASSERT(queue_text(0) != queue_text(1));
+}
+
+TEST(status_bar_layout_gauge_uses_surplus_columns) {
+    using tui::status_bar_layout::gauge_cells;
+    ASSERT_EQ(gauge_cells(80, 14), 58);
+    ASSERT_EQ(gauge_cells(160, 14), 138);
+    ASSERT_EQ(gauge_cells(20, 14), 0);
+}
+
+TEST(status_bar_layout_preserves_profile_before_gauge_fill) {
+    const std::vector<BarSeg> segs = {
+        {"[q   0]", 0, 0, agent::StatusAlign::Left, "queue"},
+        {"[s1/1]", 0, 3, agent::StatusAlign::Left, "window"},
+        {" [work-gateway|work-model @work]", 0, 4, agent::StatusAlign::Left, "model"},
+        {" write ", 0, 0, agent::StatusAlign::Left, "mode"},
+        {"  lag 100ms", 0, 8, agent::StatusAlign::Left, "lag"},
+    };
+    const auto p = tui::status_bar_layout::plan(segs, 80);
+    ASSERT_EQ(p.left.size(), 4u);
+    ASSERT_EQ(p.left[2].text, segs[2].text);
+    ASSERT_EQ(p.left[3].id, "mode");
+    const auto wide = tui::status_bar_layout::plan(segs, 120);
+    ASSERT_EQ(wide.left.size(), 5u);
+    const auto narrow = tui::status_bar_layout::plan(segs, 40);
+    ASSERT_EQ(narrow.left.size(), 2u);
+    ASSERT_EQ(narrow.left[0].id, "queue");
+    ASSERT_EQ(narrow.left[1].id, "mode");
+}
+
 TEST(status_bar_layout_splits_by_alignment) {
     std::vector<BarSeg> segs = {
         {"left1", 0, 0, agent::StatusAlign::Left, {}},

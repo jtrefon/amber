@@ -24,6 +24,9 @@ is recalculated every frame from `getmaxyx(stdscr)`.
 ### Invariants
 
 1. The status bar always occupies the second-to-last row (`height() - 2`).
+   It is a single terminal-cell row; the context gauge expands horizontally
+   into the remaining width, with a reserved numerical readout and fixed queue slot.
+   On narrower terminals, gauge fill yields before hiding the active model/profile.
 2. The input line always occupies the last row (`height() - 1`).
 3. The chat canvas fills all rows above the status bar.
 4. The drawer overlay floats above the input line, starting at `chat_top()` and growing upward.

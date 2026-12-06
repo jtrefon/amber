@@ -664,7 +664,7 @@ void journey_tab_switch_stays_live(const std::string& binary) {
         return;
 
     journey.tui.send("\x0e"); // Ctrl+N: a second session tab, no drawer left open
-    if (!require(journey.tui.wait_for(" 2 chat   \u00d7", 8000), "Ctrl+N did not add a tab",
+    if (!require(journey.tui.wait_for("\u25022 chat   \u00d7", 8000), "Ctrl+N did not add a tab",
                  journey.tui))
         return;
     journey.tui.send("Run the slow task. SWITCH-TAB\r");
