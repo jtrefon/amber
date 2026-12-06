@@ -1182,6 +1182,24 @@ TEST(message_from_completion_sanitizes_tool_calls) {
     ASSERT_EQ(m.tool_calls[0]["type"], "function"); // defaulted
 }
 
+// The buffered path captures why the model stopped. "length" means the
+// completion hit the token ceiling mid-thought; the caller surfaces it rather
+// than sealing the turn as complete.
+TEST(openai_parse_completion_captures_finish_reason) {
+    const std::string truncated =
+        R"({"choices":[{"message":{"role":"assistant","content":"cut off"},"finish_reason":"length"}]})";
+    ASSERT_EQ(agent::make_dialect("openai")->parse_completion(truncated).finish_reason, "length");
+
+    const std::string done =
+        R"({"choices":[{"message":{"role":"assistant","content":"done"},"finish_reason":"stop"}]})";
+    ASSERT_EQ(agent::make_dialect("openai")->parse_completion(done).finish_reason, "stop");
+
+    // A response with no finish_reason leaves it empty (unknown, never guessed).
+    const std::string bare =
+        R"({"choices":[{"message":{"role":"assistant","content":"x"}}]})";
+    ASSERT_EQ(agent::make_dialect("openai")->parse_completion(bare).finish_reason, "");
+}
+
 // ---------------------------------------------------------------------------
 // Tool registry
 // ---------------------------------------------------------------------------
@@ -3980,6 +3998,28 @@ TEST(llm_streaming_tool_call_object_arguments_preserved) {
     agent::json parsed = agent::json::parse(args.get<std::string>(), nullptr, false);
     ASSERT_FALSE(parsed.is_discarded());
     ASSERT_EQ(parsed["pattern"], "ncurses");
+}
+
+// The stream path captures why the model stopped. The terminal chunk carries
+// finish_reason (often alongside an empty delta); the decoder must capture it
+// so the caller can tell a finished turn from one truncated at the ceiling.
+TEST(llm_streaming_captures_finish_reason) {
+    agent::Message m;
+    auto sink = [](const agent::StreamChunk&) {};
+    auto p = agent::make_dialect("openai")->make_decoder(m, sink, "");
+
+    // A content delta, then a terminal chunk carrying finish_reason.
+    agent::json content_choice = {{"delta", agent::json{{"content", "cut off"}}}};
+    std::string s1 = "data: " + agent::json{{"choices", agent::json::array({content_choice})}}.dump() + "\n\n";
+    agent::json finish_choice = {{"delta", agent::json{{"content", ""}}}, {"finish_reason", "length"}};
+    std::string s2 = "data: " + agent::json{{"choices", agent::json::array({finish_choice})}}.dump() + "\n\n";
+
+    p->on_write(s1.c_str(), s1.size(), 1);
+    p->on_write(s2.c_str(), s2.size(), 1);
+    p->finalize();
+
+    ASSERT_EQ(m.finish_reason, "length");
+    ASSERT_EQ(m.content, "cut off");
 }
 
 // The stream decoder must survive being constructed with a plain `auto` lambda

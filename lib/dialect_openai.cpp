@@ -589,6 +589,13 @@ protected:
         if (delta.contains("tool_calls") && !delta["tool_calls"].is_null())
             chunk.tool_calls = delta["tool_calls"];
 
+        // The terminal chunk carries finish_reason (often alongside an empty
+        // delta). Capture it so the caller can tell a finished turn from one
+        // truncated at the token ceiling.
+        if (evt["choices"][0].contains("finish_reason") &&
+            evt["choices"][0]["finish_reason"].is_string())
+            out_.finish_reason = evt["choices"][0]["finish_reason"].get<std::string>();
+
         out_.content += chunk.delta;
         out_.reasoning += chunk.reasoning;
 
@@ -1018,6 +1025,11 @@ Message OpenAIDialect::parse_completion(const std::string& response) const {
         out.reasoning_details = msg["reasoning_details"];
     if (msg.contains("tool_calls") && !msg["tool_calls"].is_null())
         out.tool_calls = parsed_tool_calls(msg["tool_calls"]);
+    // Why the model stopped. "length" means the completion hit the token
+    // ceiling mid-thought; the caller surfaces it rather than sealing the turn.
+    if (resp["choices"][0].contains("finish_reason") &&
+        resp["choices"][0]["finish_reason"].is_string())
+        out.finish_reason = resp["choices"][0]["finish_reason"].get<std::string>();
     return out;
 }
 

@@ -58,6 +58,10 @@ struct Message {
     // (reasoning_content, reasoning, ...). A cold catalogue can still replay
     // the provider's own field instead of guessing one.
     std::string reasoning_field;
+    // Why the model stopped: "stop", "length", "tool_calls", etc. Empty when the
+    // protocol or the response carries none. "length" means the completion hit
+    // the token ceiling mid-thought — the response is truncated, not complete.
+    std::string finish_reason;
 };
 
 // One parsed Server-Sent-Event delta from a streaming response.
@@ -473,6 +477,10 @@ struct Stats {
     // cache prefix diverged from the previous request.
     std::string response_id;
     std::string cache_miss_reason;
+    // Why the model stopped ("stop", "length", "tool_calls", ...). Empty when the
+    // protocol or the response carries none. "length" means the completion was
+    // truncated at the token ceiling, not finished.
+    std::string finish_reason;
     bool valid = false; // true once a request populated it
 };
 

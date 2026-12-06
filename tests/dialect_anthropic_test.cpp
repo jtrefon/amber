@@ -1054,3 +1054,38 @@ TEST(anthropic_a_head_block_change_keeps_the_stable_breakpoint) {
     ASSERT(first["system"][0].contains("cache_control"));
     ASSERT(!first["system"][1].contains("cache_control"));
 }
+
+TEST(anthropic_parse_completion_captures_finish_reason) {
+    auto d = anthropic();
+    // "max_tokens" means the completion hit the ceiling mid-thought.
+    const std::string raw = R"({
+        "id": "msg_1",
+        "type": "message",
+        "role": "assistant",
+        "content": [{"type": "text", "text": "truncated mid"}],
+        "stop_reason": "max_tokens",
+        "usage": {"input_tokens": 10, "output_tokens": 5}
+    })";
+    agent::Message m = d->parse_completion(raw);
+    ASSERT_EQ(m.finish_reason, "max_tokens");
+
+    // A normal stop is captured too.
+    const std::string done = R"({
+        "id": "msg_2",
+        "type": "message",
+        "role": "assistant",
+        "content": [{"type": "text", "text": "done"}],
+        "stop_reason": "end_turn",
+        "usage": {"input_tokens": 10, "output_tokens": 5}
+    })";
+    ASSERT_EQ(d->parse_completion(done).finish_reason, "end_turn");
+
+    // A response with no stop_reason leaves it empty (unknown, never guessed).
+    const std::string bare = R"({
+        "id": "msg_3",
+        "type": "message",
+        "role": "assistant",
+        "content": [{"type": "text", "text": "x"}]
+    })";
+    ASSERT_EQ(d->parse_completion(bare).finish_reason, "");
+}
