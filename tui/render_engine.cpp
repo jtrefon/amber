@@ -98,6 +98,12 @@ std::optional<std::size_t> RenderEngine::tab_close_at(int x, int y) const {
     return std::nullopt;
 }
 
+bool RenderEngine::tab_overflow_at(int x, int y) const {
+    return y == 0 && top_rows() > 0 && top_layout_.overflow_width > 0 &&
+           x >= top_layout_.overflow_start &&
+           x < top_layout_.overflow_start + top_layout_.overflow_width;
+}
+
 std::optional<menu::Hit> RenderEngine::menu_hit(int x, int y) const {
     return menu::hit_test(menu_layout_, x, y);
 }
@@ -362,16 +368,16 @@ std::vector<RenderEngine::Seg> RenderEngine::bar_segments() const {
     for (auto& segment : tui_.plugin_runtime_.status().render(build_status_snapshot())) {
         if (segment.zone != agent::StatusZone::Bottom)
             continue;
-        segs.push_back({std::move(segment.text), tone_pair(segment.tone), segment.drop_priority,
-                        segment.align, segment.id});
+        const int drop = segment.id == "mode" ? 0 : segment.drop_priority;
+        segs.push_back(
+            {std::move(segment.text), tone_pair(segment.tone), drop, segment.align, segment.id});
     }
-    // One global hint, not per window: queued prompts are per window, but the
-    // bar's job is to say that input is waiting somewhere. It leads the left
-    // zone and is never dropped: losing it is losing the user's input.
+    // Reserve the global queue slot even at zero so submitting a prompt cannot
+    // displace the other segments. Use the banner's own background.
     const size_t queued = tui_.runs_.pending_total();
-    if (queued > 0)
-        segs.insert(segs.begin(), {"queued " + std::to_string(queued), P_STATUS, 0,
-                                   agent::StatusAlign::Left, "queue"});
+    segs.insert(segs.begin(),
+                {status_bar_layout::queue_text(queued), queued > 0 ? P_GAUGE_WARN : P_BAR_DIM, 0,
+                 agent::StatusAlign::Left, "queue"});
     return segs;
 }
 
@@ -463,7 +469,7 @@ constexpr int kGaugeShineCells = 3;
 
 // Paint `s` at x within the budget, clipping by display columns; advances x.
 void RenderEngine::put_segment(int y, int budget, int& x, const std::string& s, int pair) {
-    put_wsegment(y, budget, x, to_wide(s), pair);
+    put_span(y, budget, x, s, pair, 0);
 }
 
 void RenderEngine::put_wsegment(int y, int budget, int& x, const std::wstring& ws, int pair) {
@@ -482,16 +488,14 @@ void RenderEngine::put_wsegment(int y, int budget, int& x, const std::wstring& w
 void RenderEngine::put_span(int y, int w, int& x, const std::string& text, int pair, int attrs) {
     if (x >= w || text.empty())
         return;
-    std::wstring ws = to_wide(text);
-    const auto room = static_cast<size_t>(w - x);
-    if (ws.size() > room)
-        ws.resize(room);
-    if (ws.empty())
+    const std::string clipped = text.substr(0, text::col_to_byte(text, w - x));
+    if (clipped.empty())
         return;
     paint_.attron(paint::color_pair(pair) | attrs);
-    paint_.mvaddnwstr(y, x, ws, static_cast<int>(ws.size()));
+    const int cols = text::display_cols(clipped);
+    paint_.mvaddnstr(y, x, clipped, cols);
     paint_.attroff(paint::color_pair(pair) | attrs);
-    x += static_cast<int>(ws.size());
+    x += cols;
 }
 
 int RenderEngine::shine_pair(int base_pair, int level) {
@@ -557,43 +561,39 @@ int RenderEngine::context_window() const {
 
 // The context gauge: a labelled bar when the window is known, the live count
 // alone otherwise.
-void RenderEngine::draw_ctx_gauge(int y, int budget, int& x, bool have_ctx, long ctx_used,
+void RenderEngine::draw_ctx_gauge(int y, int budget, int& x, int window, long ctx_used,
                                   double frac) {
     if (x >= budget)
         return;
-    put_segment(y, budget, x, "  ctx ", P_BAR_DIM);
-    if (!have_ctx) {
+    if (window <= 0) {
         // Unknown is a state, not an empty slot: show the live count when there
         // is one, and a dash otherwise. Returning here used to make the whole
         // gauge vanish at 0/auto.
-        if (ctx_used > 0)
-            put_segment(y, budget, x, agent::compact::count(ctx_used), P_BAR_DIM);
-        else
-            put_segment(y, budget, x, text::glyph::utf8() ? "\u2014" : "?", P_BAR_DIM);
+        const std::string readout =
+            " ctx " + (ctx_used > 0 ? agent::compact::count(ctx_used)
+                                    : (text::glyph::utf8() ? "\u2014" : "?"));
+        x = std::max(x, budget - text::display_cols(readout));
+        put_segment(y, budget, x, readout, P_BAR_DIM);
         return;
     }
-    const int cells = std::min(24, std::max(6, (budget - x) - 14));
-    if (cells <= 0 || x >= budget)
-        return;
-    put_segment(y, budget, x, text::glyph::block_l(), P_BAR_DIM);
-    const std::string bar = text::glyph::utf8() ? agent::bar::gauge_bar(frac, cells)
-                                                : agent::bar::gauge_bar_ascii(frac, cells);
-    draw_shine(y, budget, x, to_wide(bar), gauge_pair(frac),
-               {kGaugeShineCells, agent::bar::ShineStyle::Solid});
-    put_segment(y, budget, x, text::glyph::block_r(), P_BAR_DIM);
-    const std::string readout =
-        " " + agent::compact::percent(static_cast<int>(std::lround(frac * 100))) + "% " +
-        agent::compact::count(ctx_used) + "/" + agent::compact::count(context_window());
-    // A lower pin is deliberate, so the gauge stays on it; name the server's
-    // loaded window beside it. A pin above the listing is capped by
-    // merge_server_info()/Agent::set_context_limit(), so the two numbers agree
-    // and no suffix is needed. "adv" was jargon; "server" says whose number it
-    // is.
-    std::string shown = readout;
-    if (tui_.last_detected_.context_size > 0 &&
-        context_window() != tui_.last_detected_.context_size)
-        shown += " (server " + agent::compact::count(tui_.last_detected_.context_size) + ")";
-    put_segment(y, budget, x, shown, gauge_pair(frac));
+    const std::string readout = agent::compact::percent(static_cast<int>(std::lround(frac * 100))) +
+                                "% " + agent::compact::count(ctx_used) + "/" +
+                                agent::compact::count(window);
+    const int readout_cols =
+        std::max(status_bar_layout::kContextReadoutCols, text::display_cols(readout));
+    const int cells = status_bar_layout::gauge_cells(budget - x, readout_cols);
+    if (budget - x >= readout_cols + status_bar_layout::kContextLabelCols)
+        put_segment(y, budget, x, " ctx ", P_BAR_DIM);
+    if (cells > 0) {
+        put_segment(y, budget, x, text::glyph::block_l(), P_BAR_DIM);
+        const std::string bar = text::glyph::utf8() ? agent::bar::gauge_bar(frac, cells)
+                                                    : agent::bar::gauge_bar_ascii(frac, cells);
+        draw_shine(y, budget, x, to_wide(bar), gauge_pair(frac),
+                   {kGaugeShineCells, agent::bar::ShineStyle::Solid});
+        put_segment(y, budget, x, text::glyph::block_r(), P_BAR_DIM);
+    }
+    x = std::max(x, budget - text::display_cols(readout));
+    put_segment(y, budget, x, readout, gauge_pair(frac));
 }
 
 void RenderEngine::clear_screen() {
@@ -644,17 +644,11 @@ void RenderEngine::tick_pulse() {
 // The right zone, laid out left to right so the highest priority (the last
 // entry) ends up against the edge.
 void RenderEngine::draw_right_zone(int y, int w, int right_w, const std::vector<Seg>& right_zone) {
-    int rx = w - right_w;
+    int rx = std::max(0, w - right_w);
     for (size_t i = 0; i < right_zone.size(); ++i) {
         if (i)
             ++rx;
-        std::wstring text = to_wide(right_zone[i].text);
-        if (rx + static_cast<int>(text.size()) > w)
-            text.resize(static_cast<size_t>(std::max(0, w - rx)));
-        paint_.attron(paint::color_pair(right_zone[i].pair));
-        paint_.mvaddnwstr(y, rx, text, static_cast<int>(text.size()));
-        paint_.attroff(paint::color_pair(right_zone[i].pair));
-        rx += static_cast<int>(text.size());
+        put_segment(y, w, rx, right_zone[i].text, right_zone[i].pair);
     }
 }
 
@@ -683,10 +677,15 @@ void RenderEngine::draw_status_bar() {
     const int budget = plan.budget;
 
     int x = 0;
-    for (const auto& s : plan.left)
-        put_segment(y, budget, x, s.text, s.pair);
+    const int left_budget = std::max(0, budget - status_bar_layout::kContextReadoutCols -
+                                            status_bar_layout::kContextLabelCols);
+    for (const auto& s : plan.left) {
+        if (x > 0 && x < left_budget)
+            ++x;
+        put_segment(y, left_budget, x, s.text, s.pair);
+    }
 
-    draw_ctx_gauge(y, budget, x, have_ctx, ctx_used, frac);
+    draw_ctx_gauge(y, budget, x, window, ctx_used, frac);
 
     if (plan.right_cols > 0)
         draw_right_zone(y, w, plan.right_cols, plan.right);
@@ -715,17 +714,11 @@ void top_role_style(top_bar::Role role, int& pair, int& attrs) {
         attrs = paint::bold;
         break;
     case top_bar::Role::AttentionTab:
-        pair = P_BUTTON_ACT;
+        pair = P_GAUGE_WARN;
         attrs = paint::bold;
         break;
     case top_bar::Role::ErrorTab:
         pair = P_GAUGE_CRIT;
-        attrs = paint::bold;
-        break;
-    case top_bar::Role::CloseButton:
-        // A button of its own, not a bare glyph swallowed by the tab's reverse
-        // video: its padding reads as part of the control the mouse hits.
-        pair = P_BUTTON_ACT;
         attrs = paint::bold;
         break;
     case top_bar::Role::Overflow:

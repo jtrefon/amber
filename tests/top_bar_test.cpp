@@ -117,12 +117,13 @@ TEST(top_bar_records_clickable_tab_hits) {
 // inside the reverse-video tab span, so it still read as hanging off the tab
 // edge, with no visible button around it. The painted close control must be its
 // own span, with the same padded text and extent the mouse hit tests.
-TEST(top_bar_close_control_is_its_own_painted_button) {
+TEST(top_bar_close_control_shares_the_tab_style) {
     const Layout layout = tui::top_bar::layout(two_tabs(), 80);
 
     int x = 0;
     std::size_t hit = 0;
     std::size_t closes = 0;
+    Role previous = Role::Separator;
     for (const auto& span : layout.spans) {
         if (span.text == " \u00d7 ") {
             ++closes;
@@ -130,9 +131,11 @@ TEST(top_bar_close_control_is_its_own_painted_button) {
             // The hit region is the painted button, not a guess at the tab edge.
             ASSERT_EQ(layout.hits[hit].close_start, x);
             ASSERT_EQ(layout.hits[hit].close_width, 3);
+            ASSERT(span.role == previous);
             ++hit;
         }
         x += tui::text::display_cols(span.text);
+        previous = span.role;
     }
     ASSERT_EQ(closes, 2u);
 
@@ -141,15 +144,16 @@ TEST(top_bar_close_control_is_its_own_painted_button) {
         ASSERT(span.text.find("\u00d7") == std::string::npos || span.text == " \u00d7 ");
 }
 
-TEST(top_bar_tabs_carry_no_caps) {
+TEST(top_bar_tabs_have_terminal_cell_boundaries) {
     const Layout layout = tui::top_bar::layout(two_tabs(), 80);
     const auto* inactive = find_role(layout, Role::InactiveTab);
     ASSERT(inactive != nullptr);
-    // The side stripes read as broken frame edges; the leading space separates
-    // tabs and reverse video marks the active one.
+    // Thin separators replace the old half-block side caps.
     ASSERT(inactive->text.find("\u2590") == std::string::npos);
     ASSERT(inactive->text.find("\u258c") == std::string::npos);
-    ASSERT_EQ(inactive->text.front(), ' ');
+    ASSERT(inactive->text.find("\u2502") == 0);
+    const auto ascii = tui::top_bar::layout(two_tabs(), 80, false);
+    ASSERT_EQ(find_role(ascii, Role::InactiveTab)->text.front(), '|');
 }
 
 TEST(top_bar_ascii_fallback_is_one_column) {
@@ -165,6 +169,8 @@ TEST(top_bar_keeps_the_active_tab_visible_when_narrow) {
     const Layout layout = tui::top_bar::layout(tabs, 40);
     ASSERT(layout_width(layout) <= 40);
     ASSERT(layout.overflow > 0);
+    ASSERT(layout.overflow_start >= 0);
+    ASSERT_EQ(layout.overflow_start + layout.overflow_width, layout_width(layout));
     const auto* active = find_role(layout, Role::ActiveTab);
     ASSERT(active != nullptr);
     ASSERT(active->text.find("s5") != std::string::npos);

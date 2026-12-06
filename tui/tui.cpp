@@ -3,6 +3,7 @@
 #include "command_line.h"
 #include "menu_controller.h"
 #include "confirm_panel.h"
+#include "modal_host.h"
 #include "draft_store.h"
 #include "tool_display.h"
 #include "scroll_dispatch.h"
@@ -1228,6 +1229,10 @@ bool Tui::handle_mouse(int ch, CommandLine& cl) {
 }
 
 bool Tui::handle_tab_click(const keys::MouseEvent& ev) {
+    if (render_engine_->tab_overflow_at(ev.x, ev.y)) {
+        choose_open_tab();
+        return true;
+    }
     const auto close_id = render_engine_->tab_close_at(ev.x, ev.y);
     const auto id = close_id ? close_id : render_engine_->tab_at(ev.x, ev.y);
     if (!id)
@@ -1241,6 +1246,22 @@ bool Tui::handle_tab_click(const keys::MouseEvent& ev) {
     if (close_id)
         close_window();
     return true;
+}
+
+void Tui::choose_open_tab() {
+    std::vector<std::string> labels;
+    std::vector<std::size_t> indices;
+    const auto& all = window_manager_->all();
+    for (std::size_t i = 0; i < all.size(); ++i) {
+        if (!all[i] || all[i]->kind != Window::Kind::Chat)
+            continue;
+        labels.push_back(std::to_string(labels.size() + 1) + " " +
+                         (all[i]->title.empty() ? "chat" : all[i]->title));
+        indices.push_back(i);
+    }
+    const int selected = ModalHost{}.choose("Open sessions", labels);
+    if (selected >= 0 && static_cast<std::size_t>(selected) < indices.size())
+        switch_to(indices[static_cast<std::size_t>(selected)]);
 }
 
 // In scroll mode the arrows and page keys move the window instead of the

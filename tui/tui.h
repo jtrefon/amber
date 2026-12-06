@@ -414,6 +414,7 @@ private:
     bool handle_ctrl_c(int ch, CommandLine& cl);
     bool handle_mouse(int ch, CommandLine& cl);
     bool handle_tab_click(const keys::MouseEvent& ev);
+    void choose_open_tab();
     bool scroll_mode_nav(int ch);
     detail::PromptOutcome route_to_command_line(int ch, CommandLine& cl,
                                                 CommandLine::Result& result);

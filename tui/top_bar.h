@@ -18,9 +18,6 @@ enum class Role {
     DoneTab,
     AttentionTab,
     ErrorTab,
-    // The padded ` × ` control, painted separately from the tab body so the
-    // clickable area is a visible button and not a bare glyph at the tab edge.
-    CloseButton,
     Overflow,
     Separator,
 };
@@ -47,8 +44,8 @@ struct Span {
     Role role = Role::InactiveTab;
 };
 
-// One clickable tab in the painted rail. `start` is the column of the opening
-// cap; `width` covers the whole capped label, so a click anywhere on the tab
+// One clickable tab in the painted rail. `start` is the column of the divider;
+// `width` covers the whole label, so a click anywhere on the tab
 // selects it. `close_start`/`close_width` cover the padded close control: the
 // space on either side of the `×` is part of the target, not a dead column at
 // the tab edge.
@@ -63,9 +60,11 @@ struct TabHit {
 struct Layout {
     std::vector<Span> spans; // left zone, in display order
     std::vector<TabHit> hits;
-    int active_start = -1; // column of the active tab's opening cap
+    int active_start = -1; // column of the active tab's divider
     int active_width = 0;  // display width of the active tab
     int overflow = 0;      // sessions not shown
+    int overflow_start = -1;
+    int overflow_width = 0;
     // Where the amber mark was painted. The mark toggles the menu, so the mouse
     // handler hit-tests this instead of guessing a column: the rail insets the
     // mark by one, and a click one column off is a click that does nothing.
