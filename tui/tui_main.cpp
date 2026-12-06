@@ -81,9 +81,22 @@ std::optional<int> handle_version_help(int argc, char** argv) {
     return std::nullopt;
 }
 
+// Config fields a TUI flag sets. They are applied after amber.conf so an
+// explicit flag beats the project file; --config and the environment still
+// layer above them.
+struct TuiConfigOverrides {
+    std::optional<std::string> api_base;
+    std::optional<std::string> api_key;
+    std::optional<std::string> model;
+    std::optional<std::string> system_prompt_path;
+    std::optional<std::string> tools_prompt_path;
+    std::optional<bool> stream;
+};
+
 struct TuiCliArgs {
     std::string config_file;
     bool gallery = false;
+    TuiConfigOverrides overrides;
 };
 
 // Consume the next argument as this flag's value. Returns false — leaving the
@@ -96,25 +109,31 @@ bool take_value(int argc, char** argv, int& i, std::string& out) {
     return true;
 }
 
+bool take_value(int argc, char** argv, int& i, std::optional<std::string>& out) {
+    if (i + 1 >= argc)
+        return false;
+    out = argv[++i];
+    return true;
+}
+
 // Flags that consume the next argument. Unknown flags stay ignored, as before.
-void parse_tui_args(int argc, char** argv, agent::Config& cfg, TuiCliArgs& args) {
+void parse_tui_args(int argc, char** argv, TuiCliArgs& args) {
     for (int i = 1; i < argc; ++i) {
         const std::string a = argv[i];
         if (a == "--config")
             take_value(argc, argv, i, args.config_file);
         else if (a == "--api-base")
-            take_value(argc, argv, i, cfg.api_base);
+            take_value(argc, argv, i, args.overrides.api_base);
         else if (a == "--api-key")
-            take_value(argc, argv, i, cfg.api_key);
-        else if (a == "--model") {
-            if (take_value(argc, argv, i, cfg.model))
-                cfg.model_explicit = true;
-        } else if (a == "--system")
-            take_value(argc, argv, i, cfg.system_prompt_path);
+            take_value(argc, argv, i, args.overrides.api_key);
+        else if (a == "--model")
+            take_value(argc, argv, i, args.overrides.model);
+        else if (a == "--system")
+            take_value(argc, argv, i, args.overrides.system_prompt_path);
         else if (a == "--tools")
-            take_value(argc, argv, i, cfg.tools_prompt_path);
+            take_value(argc, argv, i, args.overrides.tools_prompt_path);
         else if (a == "--no-stream")
-            cfg.stream = false;
+            args.overrides.stream = false;
         else if (a == "--gallery")
             args.gallery = true;
     }
@@ -138,6 +157,28 @@ void apply_global_config(agent::Config& cfg) {
     (void)agent::ensure_default_profile(cfg);
     for (const auto& warning : cfg.warnings)
         std::fprintf(stderr, "config: %s\n", warning.c_str());
+}
+
+// Explicit CLI flags are the user's own override; they land after the project
+// file and before --config and the environment.
+void apply_tui_cli_overrides(agent::Config& cfg, const TuiCliArgs& args) {
+    const TuiConfigOverrides& overrides = args.overrides;
+    if (overrides.api_base) {
+        cfg.api_base = *overrides.api_base;
+        cfg.api_base_from_provider = false;
+    }
+    if (overrides.api_key)
+        cfg.api_key = *overrides.api_key;
+    if (overrides.model) {
+        cfg.model = *overrides.model;
+        cfg.model_explicit = true;
+    }
+    if (overrides.system_prompt_path)
+        cfg.system_prompt_path = *overrides.system_prompt_path;
+    if (overrides.tools_prompt_path)
+        cfg.tools_prompt_path = *overrides.tools_prompt_path;
+    if (overrides.stream)
+        cfg.stream = *overrides.stream;
 }
 
 // Project-local overrides (non-LLM settings) live in the per-project state dir
@@ -271,15 +312,18 @@ int main(int argc, char** argv) try {
 
     agent::Config cfg;
     TuiCliArgs args;
-    parse_tui_args(argc, argv, cfg, args);
+    parse_tui_args(argc, argv, args);
     if (args.gallery) {
         const int rc = tui::run_gallery_screen();
         agent::announce_exit_ready();
         return rc;
     }
+    apply_global_config(cfg);
+    apply_tui_cli_overrides(cfg, args);
+    const std::string selected_profile = cfg.profile_name;
     if (!args.config_file.empty())
         cfg.load(args.config_file);
-    apply_global_config(cfg);
+    cfg.profile_name = selected_profile;
 
     // First run with no config: write a commented default so there is a file to
     // edit. Never touches an existing config.
