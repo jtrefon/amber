@@ -1089,3 +1089,29 @@ TEST(anthropic_parse_completion_captures_finish_reason) {
     })";
     ASSERT_EQ(d->parse_completion(bare).finish_reason, "");
 }
+
+TEST(anthropic_stream_captures_stop_reason) {
+    auto d = anthropic();
+    agent::Message out;
+    auto decoder = d->make_decoder(out, [](const agent::StreamChunk&) {}, "");
+
+    // A message_delta carrying stop_reason (the terminal delta), then a
+    // message_delta without one (the false branch of the capture).
+    const std::string sse =
+        "event: message_start\n"
+        "data: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_1\","
+        "\"usage\":{\"input_tokens\":10}}}\n\n"
+        "event: message_delta\n"
+        "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"max_tokens\"},"
+        "\"usage\":{\"output_tokens\":5}}\n\n"
+        "event: message_delta\n"
+        "data: {\"type\":\"message_delta\",\"delta\":{},\"usage\":{\"output_tokens\":0}}\n\n"
+        "event: message_stop\n"
+        "data: {\"type\":\"message_stop\"}\n\n";
+    decoder->on_write(sse.c_str(), sse.size(), 1);
+    decoder->finalize();
+
+    // The first delta's stop_reason is captured; the second (empty) delta does
+    // not overwrite it.
+    ASSERT_EQ(out.finish_reason, "max_tokens");
+}

@@ -417,3 +417,22 @@ TEST(gemini_parse_completion_captures_finish_reason) {
     })";
     ASSERT_EQ(d->parse_completion(bare).finish_reason, "");
 }
+
+TEST(gemini_stream_captures_finish_reason) {
+    auto d = make_gemini_dialect();
+    Message out;
+    out.role = "assistant";
+    auto decoder = d->make_decoder(out, [](const StreamChunk&) {}, "");
+
+    // A content chunk with no finishReason, then a terminal chunk carrying it.
+    const std::string chunk1 =
+        "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"cut off\"}]}}]}\n\n";
+    const std::string chunk2 =
+        "data: {\"candidates\":[{\"content\":{\"parts\":[]},\"finishReason\":\"MAX_TOKENS\"}]}\n\n";
+    decoder->on_write(chunk1.data(), 1, chunk1.size());
+    decoder->on_write(chunk2.data(), 1, chunk2.size());
+    decoder->finalize();
+
+    ASSERT_EQ(out.finish_reason, "MAX_TOKENS");
+    ASSERT_EQ(out.content, std::string("cut off"));
+}
