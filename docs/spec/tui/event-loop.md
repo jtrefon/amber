@@ -30,7 +30,7 @@ terminal, and manage the command drawer, input line, and status bar.
 5. Terminal resize is detected every frame via `getmaxyx(stdscr)` — no `SIGWINCH` handler.
 6. The input line cursor is always repositioned after every draw.
 7. Auto-scroll keeps the viewport at the bottom when new content arrives and the user hasn't scrolled up.
-8. Each window's `RunSlot` keeps a FIFO prompt queue. A submit while busy echoes the full prompt with its queue position; the status bar shows the global count; `Alt+Q` recalls the newest into the composer and `Alt+X` clears the window's queue after a confirmation. A queued prompt only starts when that same window is free.
+8. Each window's `RunSlot` keeps a FIFO prompt queue. A submit while busy echoes the full prompt with its queue position; the status bar reserves a fixed seven-cell global queue count even at zero; `Alt+Q` recalls the newest into the composer and `Alt+X` clears the window's queue after a confirmation. A queued prompt only starts when that same window is free.
 9. The compress worker thread is detached and cannot be cancelled.
 
 ---
@@ -161,7 +161,7 @@ deltas are not tracked at all: no live text and no summary line.
 
 - **Given**: `stats_.prompt_tokens` = 4000, context window = 8192
 - **Input**: `draw_status_bar()` called
-- **Expected**: Gauge shows `▐███░░░░░░░▌ 49% 4k/8.2k`. Proportional to utilisation; counts and percentages come from `agent::compact` (at most two significant digits, so the readout cannot widen with magnitude). While a run is live a three-cell glint in the one light shade sweeps across it; the fill never changes.
+- **Expected**: Gauge shows the effective window occupancy, for example `▐███░░░░░░░▌ 49% 4k/8.2k`. The fill takes all remaining columns after registered segments and a reserved numerical readout, with numeric-only degradation in narrow terminals. The readout is anchored to the end of the context region. Server-advertised limits and pins remain in `/get model context`, not the gauge. While a run is live a three-cell glint in the one light shade sweeps across it; the fill never changes.
 - **On failure**: Division by zero if `context_size == 0`, or negative percentage.
 
 #### [EL-18] Signal handler — save and exit

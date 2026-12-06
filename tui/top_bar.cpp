@@ -11,7 +11,6 @@ namespace tui::top_bar {
 
 namespace {
 
-constexpr int kOverflowReserve = 6; // "‹+99›" with a margin
 // The close control: the space left of the glyph, the glyph, and the trailing
 // pad. A one-cell target at the tab edge was nearly impossible to hit.
 constexpr int kCloseTargetWidth = 3;
@@ -48,10 +47,9 @@ std::string tab_body(const Tab& tab, int index, int title_cols, bool utf8) {
     const std::string title =
         truncate_cols(tab.title.empty() ? "chat" : tab.title, title_cols, utf8);
     const std::string marker = attention_glyph(tab.running, tab.attention, utf8);
-    // No caps on the sides: the leading space separates one tab from the next and
-    // the reverse-video block is what marks the active one. The close control is
-    // painted as its own span so its padding is visible, not just hit-testable.
-    return " " + std::to_string(index) + " " + title + " " + marker;
+    // A single terminal-cell divider distinguishes adjacent labels without
+    // consuming another row. The close control shares the tab's style.
+    return (utf8 ? "\u2502" : "|") + std::to_string(index) + " " + title + " " + marker;
 }
 
 std::string close_label(bool utf8) {
@@ -123,7 +121,7 @@ void append_all(Layout& out, const std::vector<Tab>& tabs, const Labels& labels,
     int x = used;
     for (std::size_t i = 0; i < tabs.size(); ++i) {
         out.spans.push_back({labels.text[i], tab_role(tabs[i])});
-        out.spans.push_back({close_label(utf8), Role::CloseButton});
+        out.spans.push_back({close_label(utf8), tab_role(tabs[i])});
         out.hits.push_back({tabs[i].id, x, labels.width[i], x + labels.width[i] - kCloseTargetWidth,
                             kCloseTargetWidth});
         if (tabs[i].active) {
@@ -184,23 +182,31 @@ bool active_fits(const Labels& labels, std::size_t active, int available) {
     return labels.width[active] <= available;
 }
 
+void append_overflow(Layout& out, int x, int hidden, int width, bool utf8) {
+    const std::string label = tab_overflow(hidden, utf8);
+    const int cols = text::display_cols(label);
+    if (x + cols > width)
+        return;
+    out.spans.push_back({label, Role::Overflow});
+    out.overflow_start = x;
+    out.overflow_width = cols;
+}
+
 Layout fallback(const std::vector<Tab>& tabs, int width, Layout out, bool utf8) {
-    out.spans.resize(1);
+    const int mark_end = kAppLeftMargin + kAppMarkWidth;
+    out.spans.resize(width >= mark_end ? 2 : 1);
     out.active_start = -1;
     out.active_width = 0;
     out.overflow = static_cast<int>(tabs.size());
-    if (width > kAppMarkWidth) {
-        const std::string more = tab_overflow(static_cast<int>(tabs.size()), utf8);
-        if (kAppMarkWidth + text::display_cols(more) <= width)
-            out.spans.push_back({more, Role::Overflow});
-    }
+    append_overflow(out, mark_end, out.overflow, width, utf8);
     return out;
 }
 
 Layout layout_overflow(const std::vector<Tab>& tabs, Labels labels, int width, int used, bool utf8,
                        Layout out) {
     const std::size_t active = active_index(tabs);
-    const int reserve = tabs.size() > 1 ? kOverflowReserve : 0;
+    const int reserve =
+        tabs.size() > 1 ? text::display_cols(tab_overflow(static_cast<int>(tabs.size()), utf8)) : 0;
     expand_active(labels, tabs, active, width - used - reserve, utf8);
     const std::vector<std::size_t> shown = choose_shown(tabs, labels, active, width, used, reserve);
     const int hidden = static_cast<int>(tabs.size() - shown.size());
@@ -213,7 +219,7 @@ Layout layout_overflow(const std::vector<Tab>& tabs, Labels labels, int width, i
     int x = used;
     for (std::size_t idx : shown) {
         out.spans.push_back({labels.text[idx], tab_role(tabs[idx])});
-        out.spans.push_back({close_label(utf8), Role::CloseButton});
+        out.spans.push_back({close_label(utf8), tab_role(tabs[idx])});
         out.hits.push_back({tabs[idx].id, x, labels.width[idx],
                             x + labels.width[idx] - kCloseTargetWidth, kCloseTargetWidth});
         if (idx == active) {
@@ -223,7 +229,7 @@ Layout layout_overflow(const std::vector<Tab>& tabs, Labels labels, int width, i
         x += labels.width[idx];
     }
     if (hidden > 0)
-        out.spans.push_back({tab_overflow(hidden, utf8), Role::Overflow});
+        append_overflow(out, x, hidden, width, utf8);
     out.overflow = hidden;
     return out;
 }

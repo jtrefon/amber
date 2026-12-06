@@ -1,6 +1,7 @@
 #ifndef AMBER_TUI_STATUS_BAR_LAYOUT_H
 #define AMBER_TUI_STATUS_BAR_LAYOUT_H
 
+#include <cstddef>
 #include <string>
 #include <vector>
 
@@ -9,6 +10,11 @@
 // L1 (pure): status-bar width arbitration. The painter draws what this decides;
 // nothing here touches ncurses.
 namespace tui::status_bar_layout {
+
+inline constexpr int kContextReadoutCols = 14;
+inline constexpr int kContextLabelCols = 5;
+inline constexpr int kContextFrameCols = kContextLabelCols + 3;
+inline constexpr int kContextMinCols = kContextReadoutCols + kContextFrameCols + 6;
 
 // One registered status segment, as the layout sees it.
 struct Segment {
@@ -25,6 +31,12 @@ struct Segment {
 // counts from the top of the buffer (the live edge is max_top). 0 at the live
 // edge, 100 at the top of the buffer, -1 when everything fits.
 int scroll_pct(int scroll_top, int max_top);
+
+// Fixed-width global queue slot; zero is visible but subdued by the painter.
+std::string queue_text(std::size_t queued);
+
+// Space for the fill after the label, two end caps and numerical readout.
+int gauge_cells(int available, int readout_cols);
 
 struct Plan {
     std::vector<Segment> left;  // surviving left-aligned segments, in order

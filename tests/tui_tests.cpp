@@ -2641,6 +2641,21 @@ TEST(option_key_decode_assembles_codepoints) {
 
 using BarSeg = tui::status_bar_layout::Segment;
 
+TEST(status_bar_layout_queue_width_is_stable) {
+    using tui::status_bar_layout::queue_text;
+    for (long queued : {0L, 1L, 9L, 10L, 999L, 1000L, 999999L}) {
+        ASSERT_EQ(tui::text::display_cols(queue_text(queued)), 7);
+    }
+    ASSERT(queue_text(0) != queue_text(1));
+}
+
+TEST(status_bar_layout_gauge_uses_surplus_columns) {
+    using tui::status_bar_layout::gauge_cells;
+    ASSERT_EQ(gauge_cells(80, 14), 58);
+    ASSERT_EQ(gauge_cells(160, 14), 138);
+    ASSERT_EQ(gauge_cells(20, 14), 0);
+}
+
 TEST(status_bar_layout_splits_by_alignment) {
     std::vector<BarSeg> segs = {
         {"left1", 0, 0, agent::StatusAlign::Left, {}},

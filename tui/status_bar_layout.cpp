@@ -37,6 +37,16 @@ int scroll_pct(int scroll_top, int max_top) {
     return static_cast<int>(std::lround(100.0 * (max_top - scroll_top) / max_top));
 }
 
+std::string queue_text(std::size_t queued) {
+    const std::string count = queued > 9999 ? "10k+" : std::to_string(queued);
+    return "[q" + std::string(4 - count.size(), ' ') + count + "]";
+}
+
+int gauge_cells(int available, int readout_cols) {
+    // Five cells for " ctx ", two end caps and one gap before the readout.
+    return std::max(0, available - readout_cols - kContextFrameCols);
+}
+
 // One drop rule for both zones: the highest drop priority goes first when the bar
 // cannot hold everything, wherever the segment attaches. Returns false when nothing
 // left may be dropped, which is what ends the loop -- a bar that is still too wide but
@@ -69,12 +79,11 @@ Plan plan(std::vector<Segment> segments, int width) {
     // live count), so the layout must not reserve zero columns for it. A
     // constant minimum also stops the bar jumping when a window is detected
     // mid-session.
-    constexpr int kGaugeMin = 12;
-
     p.right_cols = zone_cols(p.right);
     p.budget = budget_for(width, p.right_cols);
 
-    while (zone_cols(p.left) + kGaugeMin > p.budget && (!p.left.empty() || !p.right.empty())) {
+    while (zone_cols(p.left) + kContextMinCols > p.budget &&
+           (!p.left.empty() || !p.right.empty())) {
         if (!drop_worst(p.left, p.right))
             break;
         p.right_cols = zone_cols(p.right);
