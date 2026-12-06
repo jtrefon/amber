@@ -372,7 +372,12 @@ TEST(agent_loop_text_loop_detection) {
 TEST(agent_loop_compression_trigger) {
     agent::Workspace::set_root(cwd());
     agent::Config cfg = loop_cfg();
-    cfg.context_size = 2000;
+    // The window must exceed the completion reservation (max_tokens, default
+    // 16384) or the reserved budget is negative and the gate stays disabled.
+    // 24000 - 16384 = 7616 reserved budget: the warm turns alone are ~27%
+    // (below the 0.5 threshold), but the 8000-char big prompt pushes the
+    // conversation to ~53%, firing compression exactly once.
+    cfg.context_size = 24000;
     cfg.compression_threshold = 0.5;
     cfg.compression_threshold_explicit = true;
     cfg.compression_min_turns = 2;
@@ -3562,8 +3567,12 @@ TEST(session_brief_extracted_on_compression) {
     // Large window so warm-up turns stay below threshold; the 16 KB big
     // prompt pushes it over, firing compression exactly once (on the big
     // prompt turn). This ensures the scripted JSON replies are consumed
-    // by the compression call, not by warm-up chat calls.
-    cfg.context_size = 8000;
+    // by the compression call, not by warm-up chat calls. The window must
+    // exceed the completion reservation (max_tokens, default 16384) or the
+    // reserved budget is negative and the gate stays disabled. 24000 - 16384
+    // = 7616 reserved budget: the warm turns stay below the 0.5 threshold and
+    // the big prompt pushes the conversation over it.
+    cfg.context_size = 24000;
     cfg.compression_threshold = 0.5;
     cfg.compression_threshold_explicit = true;
     cfg.compression_min_turns = 2;
@@ -3619,7 +3628,11 @@ TEST(session_brief_extracted_on_compression) {
 TEST(session_brief_survives_compression) {
     agent::Workspace::set_root(cwd());
     agent::Config cfg = loop_cfg();
-    cfg.context_size = 8000;
+    // The window must exceed the completion reservation (max_tokens, default
+    // 16384) or the reserved budget is negative and the gate stays disabled.
+    // 24000 - 16384 = 7616 reserved budget: the warm turns stay below the 0.5
+    // threshold and the big prompt pushes the conversation over it.
+    cfg.context_size = 24000;
     cfg.compression_threshold = 0.5;
     cfg.compression_threshold_explicit = true;
     cfg.compression_min_turns = 2;
@@ -5318,4 +5331,76 @@ TEST(agent_drains_inbox_after_a_tool_batch) {
             second_has_digest = true;
     ASSERT_TRUE(second_has_digest);
     ASSERT_EQ(inbox.pending("w"), 0u);
+}
+
+// [CB-01] The gate reserves the completion: the budget it measures against is
+// the window MINUS the completion ask, so the response always has room. On a
+// 262144 window with a 16384 ask, a 175k prompt is 71% of the reserved budget
+// (245760) and fires — but only 67% of the raw window, so without the
+// reservation it would not. This is the regression the reservation prevents.
+TEST(agent_loop_gate_reserves_the_completion) {
+    agent::Workspace::set_root(cwd());
+    agent::Config cfg = loop_cfg();
+    cfg.context_size = 262144;
+    cfg.max_tokens = 16384; // the completion ask the gate must reserve
+    cfg.compression_threshold = 0.7;
+    cfg.compression_threshold_explicit = true;
+    cfg.compression_min_turns = 2;
+    cfg.compression_min_turns_explicit = true;
+    agent::ToolRegistry reg;
+    auto comp_cfg = agent::load_compression_config(cfg);
+    auto gate = agent::make_compression_gate(comp_cfg);
+    auto compressor = agent::make_compressor();
+    auto fake = std::make_unique<agent_test::FakeLLMClient>();
+    agent_test::FakeLLMClient* raw = fake.get();
+    // The first warm reply reports 175k prompt tokens: 71% of the RESERVED
+    // budget (262144 - 16384 = 245760) so the gate fires, but only 67% of the
+    // raw window so it would not fire without the reservation.
+    {
+        agent_test::FakeReply r;
+        r.content = "warm reply";
+        r.prompt_tokens = 175000;
+        fake->script.push_back(std::move(r));
+    }
+    for (int i = 0; i < 20; ++i)
+        push_text(*fake, "warm");
+    {
+        agent_test::FakeReply r;
+        r.content = R"({"classification":[{"turns":"0-0","tag":"core","summary":""}],)"
+                    R"("memories":[],"skills":[]})";
+        fake->script.push_back(std::move(r));
+    }
+    push_text(*fake, R"({"memories":[],"skills":[]})");
+    push_text(*fake, "compressed with headroom reserved");
+    agent::Agent ag(
+        cfg, reg, {},
+        agent::AgentDeps{std::move(compressor), std::move(gate), {}, {}, std::move(fake), {}, {}});
+    for (int i = 0; i < 21; ++i)
+        ag.run("warm " + std::to_string(i));
+
+    std::string reply = ag.run("next");
+    ASSERT_EQ(reply, "compressed with headroom reserved");
+    bool saw_compression = false;
+    for (const auto& req : raw->requests)
+        for (const auto& m : req)
+            if (m.content.find("CLASSIFICATION of every older turn range") != std::string::npos)
+                saw_compression = true;
+    ASSERT(saw_compression);
+}
+
+// [CB-06] The reservation matches what is sent: the gate, the governor and the
+// request fitter all reserve request_max_tokens(cfg). One helper owns the
+// number, so there is no second definition to drift.
+TEST(completion_reservation_matches_the_request_ask) {
+    agent::Config cfg;
+    cfg.max_tokens = 16384;
+    cfg.model_max_output = 0; // not advertised (llama.cpp)
+    ASSERT_EQ(agent::completion_reservation(cfg), 16384L);
+    // An advertised ceiling caps the ask, and the reservation follows it.
+    cfg.model_max_output = 4096;
+    ASSERT_EQ(agent::completion_reservation(cfg), 4096L);
+    // The reservation is exactly what the request fitter sends.
+    cfg.model_max_output = 0;
+    ASSERT_EQ(agent::completion_reservation(cfg),
+              static_cast<long>(agent::request_max_tokens(cfg)));
 }

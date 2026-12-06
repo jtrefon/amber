@@ -93,6 +93,15 @@ inline size_t request_max_tokens(const Config& cfg) {
     return std::min(cfg.max_tokens, static_cast<size_t>(cfg.model_max_output));
 }
 
+// The tokens a request must leave free for its own response. The completion ask
+// is capped by the advertised output ceiling when there is one; with none
+// (llama.cpp advertises only n_ctx) the configured ask stands. The compression
+// gate, the rate governor and the request fitter all reserve this same number,
+// so they never disagree about what a request costs.
+inline long completion_reservation(const Config& cfg) noexcept {
+    return static_cast<long>(request_max_tokens(cfg));
+}
+
 // A non-empty advertised parameter list that omits tools means the model is not
 // a tool caller; an empty list is unknown, so tools are sent. Respecting the
 // listing avoids offering a tool schema the endpoint never advertised.

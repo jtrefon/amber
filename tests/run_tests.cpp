@@ -7458,7 +7458,11 @@ TEST(compression_gate_above_threshold) {
     cc.threshold = 0.10;
     auto gate = agent::make_compression_gate(cc);
     agent::Config cfg;
-    cfg.context_size = 1000;
+    // The window must exceed the completion reservation (max_tokens, default
+    // 16384) or the reserved budget is negative and the gate stays disabled.
+    // 17384 - 16384 = 1000 reserved budget: 10 user msgs of 100 chars are
+    // 290 tokens = 29% of it, above the 0.10 threshold.
+    cfg.context_size = 17384;
     agent::Context ctx;
     for (int i = 0; i < 10; ++i)
         ctx.push(msg("user", std::string(100, 'a')));
@@ -7480,7 +7484,8 @@ TEST(compression_gate_min_turns) {
 }
 
 TEST(compression_gate_default_threshold_is_70_percent) {
-    // Default: on by default, firing at 70% of the window.
+    // Default: on by default, firing at 70% of the window MINUS the completion
+    // reservation (max_tokens, default 16384): 262144 - 16384 = 245760.
     agent::CompressionConfig cc;
     cc.min_turns = 1;
     auto gate = agent::make_compression_gate(cc);
@@ -7492,9 +7497,9 @@ TEST(compression_gate_default_threshold_is_70_percent) {
     ctx.push(msg("system", "s"));
     ctx.push(msg("user", "u"));
     ctx.push(msg("assistant", "working"));
-    cfg.prompt_tokens_used = 183000; // ~69.8%
+    cfg.prompt_tokens_used = 171000; // ~69.6% of the reserved budget
     ASSERT_FALSE(gate->should_compress(ctx, cfg));
-    cfg.prompt_tokens_used = 184000; // ~70.2%
+    cfg.prompt_tokens_used = 173000; // ~70.4%
     ASSERT(gate->should_compress(ctx, cfg));
 }
 
@@ -7645,6 +7650,7 @@ TEST(compression_gate_respects_threshold_setter) {
     auto gate = agent::make_compression_gate(cc);
     gate->set_threshold(0.9);
     agent::Config cfg;
+    // Reserved budget: 100000 - 16384 = 83616; 90% of it is 75254.
     cfg.context_size = 100000;
     cfg.turn_counter = 25;
     cfg.user_turn_counter = cfg.turn_counter;
@@ -7652,9 +7658,9 @@ TEST(compression_gate_respects_threshold_setter) {
     ctx.push(msg("system", "s"));
     ctx.push(msg("user", "u"));
     ctx.push(msg("assistant", "working"));
-    cfg.prompt_tokens_used = 89000;
+    cfg.prompt_tokens_used = 74000; // ~88.5% of the reserved budget
     ASSERT_FALSE(gate->should_compress(ctx, cfg));
-    cfg.prompt_tokens_used = 91000;
+    cfg.prompt_tokens_used = 76000; // ~90.9%
     ASSERT(gate->should_compress(ctx, cfg));
 }
 
@@ -9746,7 +9752,11 @@ TEST(compression_gate_min_turns_zero_passes_immediately) {
     cc.cooldown_turns = 0;
     auto gate = agent::make_compression_gate(cc);
     agent::Config cfg;
-    cfg.context_size = 1000;
+    // The window must exceed the completion reservation (16384) or the
+    // reserved budget is negative and the gate stays disabled. 17384 - 16384
+    // = 1000 reserved budget: 3 user msgs of 200 chars are 162 tokens = 16.2%,
+    // above the 0.01 threshold.
+    cfg.context_size = 17384;
     agent::Context ctx;
     for (int i = 0; i < 3; ++i)
         ctx.push(msg("user", std::string(200, 'a')));
@@ -10450,14 +10460,18 @@ TEST(compression_gate_unknown_window_never_auto_fires) {
 
 TEST(compression_gate_ignores_the_turn_floor_near_saturation) {
     // A short history that is nearly full has nowhere left to grow: the message
-    // floor (10) must not block it at 95% utilisation.
+    // floor (10) must not block it at 95% utilisation. The window must exceed
+    // the completion reservation (16384) or the reserved budget is negative.
+    // 17384 - 16384 = 1000 reserved budget: the 3700-char user message plus
+    // the assistant reply are 934 conversation tokens = 93.4%, above the 90%
+    // saturation point that bypasses the floor.
     agent::CompressionConfig cc;
     cc.threshold = 0.7;
     cc.min_turns = 10;
     auto gate = agent::make_compression_gate(cc);
     agent::Config cfg;
-    cfg.context_size = 1000;
-    cfg.prompt_tokens_used = 950; // 95%: saturated
+    cfg.context_size = 17384;
+    cfg.prompt_tokens_used = 950; // 95% of the reserved budget (1000)
     cfg.user_turn_counter = 2;    // past the first-turn cooldown special case
     agent::Context ctx;
     ctx.push(msg("system", "s"));
@@ -10521,16 +10535,19 @@ TEST(compression_gate_rearms_on_growth_inside_one_turn) {
 
 TEST(compression_gate_hermetic_conditions) {
     // The exact gate inputs of the k-01 hermetic scenario (runner's
-    // context_size=4096, 10 context messages, turn 4, 3000 tokens used).
+    // context_size=4096, 10 context messages, turn 4, 3000 tokens used). The
+    // window must exceed the completion reservation (16384) or the reserved
+    // budget is negative and the gate stays disabled, so the window is raised
+    // to 100000 and the prompt scaled to stay above the threshold.
     agent::CompressionConfig cc;
     cc.cooldown_turns = 20;
     cc.min_turns = 10;
     auto gate = agent::make_compression_gate(cc);
     agent::Config cfg;
-    cfg.context_size = 4096;
+    cfg.context_size = 100000;
     cfg.turn_counter = 4;
     cfg.user_turn_counter = cfg.turn_counter;
-    cfg.prompt_tokens_used = 3000;
+    cfg.prompt_tokens_used = 73000; // ~87% of the reserved budget (83616)
     agent::Context ctx;
     ctx.push(msg("system", "sys"));
     ctx.push(msg("user", "what is in a.txt"));
