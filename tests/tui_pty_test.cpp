@@ -1132,15 +1132,16 @@ TEST(shell_tab_click_switches_and_the_close_cell_closes) {
 
     const size_t mark = tui.raw.size();
     tui.send("\x0e"); // Ctrl+N: a second session tab
-    if (!require(wait_since(tui, mark, " 2 chat   \u00d7", 8000), "Ctrl+N did not add a tab", tui))
+    if (!require(wait_since(tui, mark, "\u25022 chat   \u00d7", 8000), "Ctrl+N did not add a tab",
+                 tui))
         return;
 
     send_click(tui, sgr, 4, 0); // inside the first tab
     if (!require(wait_for_window_list(tui, 1, 2), "clicking the first tab did not switch", tui))
         return;
 
-    // The rail is one row with no caps: margin, mark, two spaces, then
-    // " 1 pty-beta   × " (16 columns from x=4, now with a trailing pad). Tab 2
+    // The rail is one row with dividers: margin, mark, two spaces, then
+    // "│1 pty-beta   × " (16 columns from x=4, with a trailing pad). Tab 2
     // ("chat") starts at 20 and is 12 wide: its close target spans the left
     // pad (29), the glyph (30) and the right pad (31).
     send_click(tui, sgr, 22, 0);
@@ -3610,7 +3611,7 @@ TEST(approval_in_a_background_window_names_its_session) {
     if (!require(sheet.find("Allow once (") == std::string::npos,
                  "the countdown is repeated inside the verdicts", tui))
         return;
-    for (const char* key : {"[1-4] Pick", "[Up/Down] Move", "[Enter] Confirm", "[Esc] Cancel"}) {
+    for (const char* key : {"[1-4] Pick", "[Up/Dn] Move", "[Enter] Confirm", "[Esc] Cancel"}) {
         if (!require(sheet.find(key) != std::string::npos,
                      std::string("the approval footer is missing ") + key, tui))
             return;

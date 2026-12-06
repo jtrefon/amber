@@ -58,7 +58,7 @@ DialogView approval_view(const ApprovalModel& model, int timeout_sec) {
     DialogView view;
     view.title = "Approve action?";
     view.footer_keys = {
-        {"1-4", "Pick"}, {"Up/Down", "Move"}, {"Enter", "Confirm"}, {"Esc", "Cancel"}};
+        {"1-4", "Pick"}, {"Up/Dn", "Move"}, {"Enter", "Confirm"}, {"Esc", "Cancel"}};
     view.options = approval_options();
     view.selected_option = model.selection();
     view.status = approval_status(timeout_sec, model.remaining_sec());
