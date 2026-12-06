@@ -4851,7 +4851,10 @@ TEST(profile_commands_switch_the_connection_and_mask_the_key) {
     // Completion: the switch drawer offers the stored names, and accepting the
     // row runs the same parent action a typed name would.
     tui.send("/profile switch w");
-    if (!require(tui.wait_for("switch to work-model on work-gateway", 10000),
+    // ncurses can reuse the "switch to" cells from the preceding drawer row.
+    // The model/provider suffix identifies the offer; accepting it must still
+    // switch to the exact profile below.
+    if (!require(tui.wait_for("work-model on work-gateway", 10000),
                  "the switch drawer did not offer the profile", tui))
         return;
     tui.send("\t");
