@@ -21,7 +21,7 @@ correctness gates and the live-model runs are manual.
 |---|---|---|
 | Hermetic scenarios | `make bench-check` | 48 gated cells in the last report, 0 additive |
 | CLI journeys | `make agent-e2e-check` | 24 journeys |
-| TUI journeys | `make tui-agent-e2e` | 27 journeys |
+| TUI journeys | `make tui-agent-e2e` | 28 journeys |
 | Long-horizon repositories | `make long-horizon-check` | 5 journeys |
 | Policy matrix | `make policy-matrix-check` | 7 zoo policies on `zoo` |
 | Trace replay | `make trace-check` | 23 provider fixtures + one real-client scenario |
