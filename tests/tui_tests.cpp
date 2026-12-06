@@ -2859,6 +2859,14 @@ TEST(markdown_normalize_keeps_pipe_prose_and_code_literal) {
     ASSERT_EQ(tui::markdown_normalize::normalize(md), md);
 }
 
+TEST(markdown_normalize_table_ends_at_thematic_break) {
+    const std::string md = "| A | B |\n|---|---|\n| x | y |\n_ _ _\n"
+                           "| C | D | E |\n|---|---|---|\n| 1 | 2 | 3 |";
+    ASSERT_EQ(tui::markdown_normalize::normalize(md),
+              "| A | B |\n|---|---|\n| x | y |\n_ _ _\n\n"
+              "| C | D | E |\n|---|---|---|\n| 1 | 2 | 3 |");
+}
+
 TEST(markdown_normalize_keeps_crlf_and_escaped_pipe) {
     const std::string md = "| A | B |\r\n|---|------------|\r\n| a \\| b | c |\r\n";
     ASSERT_EQ(tui::markdown_normalize::normalize(md), md);

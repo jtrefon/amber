@@ -177,7 +177,7 @@ non-standard markdown (missing delimiters, missing blank lines, ragged columns).
 - **Given**: A three-column model-emitted table with a 12+ dash delimiter cell,
   optionally aligned with colons, with or without outer pipes.
 - **Expected**: The normalizer preserves the delimiter and all body cells,
-  including Unicode and escaped pipes. The renderer emits a single framed
+  including Unicode, escaped pipes and short body rows without pipes. The renderer emits a single framed
   table and no stray horizontal rule or literal Markdown delimiter.
 - **Regression guard**: `markdown_table_long_delimiter_keeps_body_rows`,
   `markdown_table_optional_outer_pipes_preserve_alignment`,

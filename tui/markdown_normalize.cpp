@@ -162,10 +162,18 @@ std::vector<std::string> split_lines(const std::string& md) {
     return lines;
 }
 
+bool standalone_rule(View s) {
+    s = trim(s);
+    if (s.size() < 3 || View("-*_=+").find(s.front()) == View::npos)
+        return false;
+    const char marker = s.front();
+    return std::all_of(s.begin(), s.end(), [marker](char c) { return c == marker; });
+}
+
 bool starts_other_block(View s) {
     const View t = trim(s);
-    return quote(t) || heading(t) || after_list_marker(t) != t || t.substr(0, 3) == "```" ||
-           t.substr(0, 3) == "~~~";
+    return quote(t) || heading(t) || after_list_marker(t) != t || standalone_rule(t) ||
+           t.substr(0, 3) == "```" || t.substr(0, 3) == "~~~" || (!t.empty() && t.front() == '<');
 }
 
 bool table_row(View s) {
@@ -198,7 +206,7 @@ std::string make_delimiter_row(size_t cols) {
 
 std::string pad_table_row(View row, size_t cols) {
     const size_t current = table_cells(row).size();
-    if (current >= cols)
+    if (current >= cols || !has_pipe(row))
         return std::string(row);
     const bool delimiter = is_delimiter_row(row);
     std::string s(trim(row));
@@ -211,9 +219,15 @@ std::string pad_table_row(View row, size_t cols) {
     return s;
 }
 
+// A GFM body row can consist of one cell without any pipes. Leave such
+// lines to md4c rather than treating their contents as decorative prose.
+bool table_continuation(View s) {
+    return !is_blank(s) && !indented(s) && !starts_other_block(s);
+}
+
 size_t table_end(const std::vector<std::string>& lines, size_t start) {
     size_t end = start + 1;
-    while (end < lines.size() && table_row(lines[end]))
+    while (end < lines.size() && table_continuation(lines[end]))
         ++end;
     return end;
 }
