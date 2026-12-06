@@ -49,13 +49,15 @@ std::filesystem::path canonical_path(const std::filesystem::path& path) {
     std::error_code ec;
     std::filesystem::path resolved = std::filesystem::weakly_canonical(path, ec);
     if (ec)
-        return std::filesystem::absolute(path).lexically_normal();
+        return {};
     return resolved;
 }
 
 bool inside_path(const std::filesystem::path& root, const std::filesystem::path& path) {
-    const std::filesystem::path relative =
-        canonical_path(path).lexically_relative(canonical_path(root));
+    const std::filesystem::path resolved = canonical_path(path);
+    if (resolved.empty())
+        return false;
+    const std::filesystem::path relative = resolved.lexically_relative(canonical_path(root));
     const bool comparable = !relative.empty();
     if (!comparable)
         return false;
