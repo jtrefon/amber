@@ -2656,6 +2656,20 @@ TEST(status_bar_layout_gauge_uses_surplus_columns) {
     ASSERT_EQ(gauge_cells(20, 14), 0);
 }
 
+TEST(status_bar_layout_preserves_profile_before_gauge_fill) {
+    const std::vector<BarSeg> segs = {
+        {"[q   0]", 0, 0, agent::StatusAlign::Left, "queue"},
+        {"[s1/1]", 0, 3, agent::StatusAlign::Left, "window"},
+        {" [work-gateway|work-model @work]", 0, 4, agent::StatusAlign::Left, "model"},
+        {" write ", 0, 0, agent::StatusAlign::Left, "mode"},
+        {"  lag 100ms", 0, 8, agent::StatusAlign::Left, "lag"},
+    };
+    const auto p = tui::status_bar_layout::plan(segs, 80);
+    ASSERT_EQ(p.left.size(), 4u);
+    ASSERT_EQ(p.left[2].text, segs[2].text);
+    ASSERT_EQ(p.left[3].id, "mode");
+}
+
 TEST(status_bar_layout_splits_by_alignment) {
     std::vector<BarSeg> segs = {
         {"left1", 0, 0, agent::StatusAlign::Left, {}},
