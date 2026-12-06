@@ -388,6 +388,45 @@ TEST(markdown_repairs_table_missing_delimiter_row) {
     ASSERT_TRUE(all.find('3') != std::string::npos);
 }
 
+// The table must contain every cell, not merely a correctly framed header.
+TEST(markdown_table_long_delimiter_keeps_body_rows) {
+    const std::string md = "Summary of the three-layer fix:\n"
+                           "| Layer | Commit | What it does |\n"
+                           "|-------|--------|---------------------------|\n"
+                           "| Reserve completion | 70896835 | Budget corrections |\n"
+                           "| Capture finish reason | 06ba7a2e | Provider telemetry |\n"
+                           "| Recover truncation | 39a7eec2 | Bounded continuation |";
+    const auto lines = tui::md::render(md);
+    std::string table;
+    int rows = 0;
+    for (const auto& line : lines) {
+        ASSERT_FALSE(line.is_hr);
+        if (!line.is_table)
+            continue;
+        ++rows;
+        for (const auto& run : line.runs)
+            table += run.text;
+    }
+    ASSERT_EQ(rows, 7);
+    ASSERT(table.find("70896835") != std::string::npos);
+    ASSERT(table.find("06ba7a2e") != std::string::npos);
+    ASSERT(table.find("39a7eec2") != std::string::npos);
+}
+
+TEST(markdown_table_optional_outer_pipes_preserve_alignment) {
+    const std::string md = "Name | Commit | Detail\n"
+                           ":------------ | :------------: | ------------:\n"
+                           "Alpha | 70896835 | 日本語文字列\n";
+    const auto lines = tui::md::render(md);
+    ASSERT_EQ(lines.size(), 6u);
+    ASSERT(lines[3].is_table);
+    std::string body;
+    for (const auto& run : lines[3].runs)
+        body += run.text;
+    ASSERT(body.find("日本語文字列") != std::string::npos);
+    ASSERT(body.find("70896835") != std::string::npos);
+}
+
 TEST(table_lines_survive_rewrap_without_reflow) {
     // Regression: table rows are pre-formatted with box-drawing characters and
     // column padding. They must pass through rich::rewrap_all verbatim —
@@ -2738,6 +2777,61 @@ TEST(markdown_normalize_pads_ragged_table) {
 
 TEST(markdown_normalize_splits_glued_separator_run) {
     ASSERT_EQ(tui::markdown_normalize::normalize("text------------"), "text\n\n------------");
+}
+
+TEST(markdown_normalize_preserves_long_table_delimiters) {
+    for (int length : {11, 12, 13, 40}) {
+        const std::string md = "| A | B |\n|---|:" + std::string(length, '-') + ":|\n| x | y |";
+        ASSERT_EQ(tui::markdown_normalize::normalize(md), md);
+    }
+}
+
+TEST(markdown_normalize_preserves_unicode_and_inline_code_cells) {
+    const std::string md = "| Label | Value |\n|---|---|\n"
+                           "| Japanese | 日本語文字列 |\n"
+                           "| Separator | `------------` |";
+    ASSERT_EQ(tui::markdown_normalize::normalize(md), md);
+}
+
+TEST(markdown_normalize_preserves_fenced_code_and_resumes_after_close) {
+    const std::string code = "````markdown\n| A | B |\n| x | y | z |\n"
+                             "command------------\n```\n日本語文字列\n````";
+    const std::string table = "intro\n| A | B |\n| x | y |";
+    ASSERT_EQ(tui::markdown_normalize::normalize(code + "\n" + table),
+              code + "\nintro\n\n| A | B |\n|---|---|\n| x | y |");
+}
+
+TEST(markdown_normalize_preserves_unclosed_tilde_fence) {
+    const std::string md = "~~~text\ntext------------\n| A | B |\n| x | y | z |";
+    ASSERT_EQ(tui::markdown_normalize::normalize(md), md);
+}
+
+TEST(markdown_normalize_preserves_non_ascii_prose) {
+    const std::string md = "Translate 日本語文字列 to Polish.\n"
+                           "Text `------------` is code, not a separator.";
+    ASSERT_EQ(tui::markdown_normalize::normalize(md), md);
+}
+
+TEST(markdown_normalize_repairs_ragged_table_without_outer_pipes) {
+    const std::string md = "A | B\n--- | ---\nx | y | z";
+    const auto lines = tui::md::render(md);
+    ASSERT_EQ(lines.size(), 6u);
+    ASSERT(lines[3].is_table);
+    std::string body;
+    for (const auto& run : lines[3].runs)
+        body += run.text;
+    ASSERT(body.find('z') != std::string::npos);
+}
+
+TEST(markdown_normalize_keeps_pipe_prose_and_code_literal) {
+    const std::string md = "a | b is ordinary text\nc | d is also text\n\n"
+                           "    | A | B |\n    | x | y | z |\n    text------------";
+    ASSERT_EQ(tui::markdown_normalize::normalize(md), md);
+}
+
+TEST(markdown_normalize_keeps_crlf_and_escaped_pipe) {
+    const std::string md = "| A | B |\r\n|---|------------|\r\n| a \\| b | c |\r\n";
+    ASSERT_EQ(tui::markdown_normalize::normalize(md), md);
 }
 
 // --- InfoDialogLayout (L1): info popup geometry and scroll hints ---
