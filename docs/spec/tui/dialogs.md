@@ -261,8 +261,9 @@ The footer replaces the bottom border line; it is not a body row.
   width. The deadline denies; it never confirms the selected option.
 - Width 62 preferred (range 58–78); height grows only for the summary. At 80×24
   the full sheet is at most 78 wide and 22 tall including the shadow.
-- Keys: `1`–`4` select and accept immediately; Tab/Left/Right move; Enter
-  accepts the selection; Esc denies.
+- Keys: `1`–`4` select and accept immediately; Down/Tab/Right move forward;
+  Up/Shift+Tab/Left move back; Enter accepts the selection; Esc denies.
+  The deadline is checked before handling modal input as well as during idle ticks.
 
 ### 4.8 Other sheets
 

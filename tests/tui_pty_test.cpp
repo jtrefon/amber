@@ -3624,8 +3624,8 @@ TEST(approval_in_a_background_window_names_its_session) {
     fs::remove(marker_file, ec);
     tui.send("\x1bOB"); // Down in application keypad mode.
     tui.send("\r");
-    if (!require(tui.wait_for("approval: allowed session", 10000), "the selected verdict was not accepted",
-                 tui))
+    if (!require(tui.wait_for("approval: allowed session", 10000),
+                 "the selected verdict was not accepted", tui))
         return;
     tui.send("/window list\r");
     if (!require(tui.wait_for("1:pty-beta*", 8000), "the approval stole the active window", tui))

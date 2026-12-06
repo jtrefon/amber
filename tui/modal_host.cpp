@@ -39,10 +39,26 @@ std::string approval_status(int timeout_sec, int remaining) {
     return "auto-deny in " + std::to_string(std::max(0, remaining)) + "s";
 }
 
+int approval_move(int ch) {
+    switch (ch) {
+    case '\t':
+    case keys::kRight:
+    case keys::kDown:
+        return 1;
+    case keys::kBtab:
+    case keys::kLeft:
+    case keys::kUp:
+        return -1;
+    default:
+        return 0;
+    }
+}
+
 DialogView approval_view(const ApprovalModel& model, int timeout_sec) {
     DialogView view;
     view.title = "Approve action?";
-    view.footer_keys = {{"1-4", "Pick"}, {"Tab", "Move"}, {"Enter", "Confirm"}, {"Esc", "Cancel"}};
+    view.footer_keys = {
+        {"1-4", "Pick"}, {"Up/Down", "Move"}, {"Enter", "Confirm"}, {"Esc", "Cancel"}};
     view.options = approval_options();
     view.selected_option = model.selection();
     view.status = approval_status(timeout_sec, model.remaining_sec());
@@ -213,8 +229,9 @@ agent::Approval ModalHost::approve(const std::string& summary, int timeout_sec, 
     const Outcome outcome = run(
         view,
         [&](int ch) {
-            if (ch == '\t' || ch == keys::kRight || ch == keys::kLeft) {
-                model.select(model.selection() + (ch == keys::kLeft ? -1 : 1));
+            const int move = approval_move(ch);
+            if (move != 0) {
+                model.select(model.selection() + move);
             } else if (ch >= '1' && ch <= '4') {
                 model.select(ch - '1');
                 view.selected_option = model.selection();
@@ -237,6 +254,7 @@ agent::Approval ModalHost::approve(const std::string& summary, int timeout_sec, 
             view.status = approval_status(timeout_sec, model.remaining_sec());
             return false;
         });
+    model.poll();
     if (outcome == Outcome::Cancel || model.timed_out())
         return model.resolve(-1);
     return model.resolve(model.selection());
@@ -280,15 +298,12 @@ DialogKey ModalHost::loop(const std::function<PaintedDialog(Size)>& painter,
         terminal.overlay(painted.surface, painted.x, painted.y, painted.cursor_x, painted.cursor_y);
         terminal.set_timeout(poll_ms);
         const int key = terminal.read_key();
-        if (key == keys::kResize)
-            continue;
-        if (key == keys::kNone) {
-            if (tick && tick()) {
-                terminal.close_overlay();
-                return DialogKey::Cancel;
-            }
-            continue;
+        if (tick && tick()) {
+            terminal.close_overlay();
+            return DialogKey::Cancel;
         }
+        if (key == keys::kResize || key == keys::kNone)
+            continue;
         const DialogKey action = handler(key);
         if (action == DialogKey::Accept || action == DialogKey::Cancel) {
             terminal.close_overlay();
