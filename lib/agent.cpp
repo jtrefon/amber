@@ -598,6 +598,14 @@ Message Agent::chat_once(const std::vector<std::shared_ptr<Tool>>& tools) {
     record_stats(stats);
     publish_llm_response(stats);
 
+    // A response cut off at the token ceiling is not a complete turn. The
+    // notice rides the user channel so the user sees it and the model sees it
+    // on the next turn; the loop treats the turn as continuable (see
+    // advance_turn), bounded to one automatic continuation per user turn.
+    if (stats.finish_reason == "length")
+        inject_harness_note("[harness] the response was cut off at the token limit "
+                            "(finish_reason=length); the turn may be incomplete.");
+
     // Whatever the client had to do to the request (a window the server
     // clamped, calls it had to drop) reaches the model before its next word.
     for (const auto& note : client_->take_notices())
@@ -1013,6 +1021,7 @@ bool Agent::advance_turn(Turn& turn, const std::vector<std::shared_ptr<Tool>>& t
     const std::string content = reply.content;
     const bool notice = reply.harness;
     const std::string failure = reply.failure_detail;
+    const std::string finish = reply.finish_reason;
     push_reply(std::move(reply));
 
     if (!tc.is_null() && !tc.empty())
@@ -1028,6 +1037,15 @@ bool Agent::advance_turn(Turn& turn, const std::vector<std::shared_ptr<Tool>>& t
     }
     if (content.empty())
         return fold_silent_reply(turn);
+
+    // A response cut off at the token ceiling is not a complete turn. The
+    // truncated text is already in the context (push_reply above); the loop asks
+    // the model to continue from where it stopped. This is bounded to one
+    // automatic continuation per user turn: a second truncation ends the turn
+    // and leaves the decision to the user, so a model that keeps hitting the cap
+    // cannot loop.
+    if (finish == "length" && turn.claim_truncation_continuation())
+        return false;
 
     turn.close_with(content); // the model's own reply is the turn's close
     return true;

@@ -120,5 +120,6 @@
       }
     }
   },
-  "context_size": 4096
+  "context_size": 4096,
+  "max_tokens": 512
 }

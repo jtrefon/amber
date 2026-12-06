@@ -86,12 +86,18 @@ private:
     }
 
     bool threshold_exceeded(const Context& context, const Config& agent_cfg) const {
-        // The budget is the window the model actually has: the active
-        // model's probed context or an explicit config, clamped by anything
-        // the server taught us via an overflow rejection. An unknown window
-        // disables auto-compression — the gate never guesses (no arbitrary
-        // fallback budget); /compress and the 400-overflow learner cover it.
-        auto budget = static_cast<double>(agent_cfg.context_size);
+        // The budget is the window the model actually has MINUS the completion
+        // it still needs: the active model's probed context or an explicit
+        // config, clamped by anything the server taught us via an overflow
+        // rejection, less the completion reservation the request will send. An
+        // endpoint that advertises only a window (llama.cpp publishes n_ctx and
+        // no output ceiling) would otherwise let the prompt grow to its
+        // threshold while the model still needs tokens to answer, and the
+        // response is cut off mid-thought. An unknown window disables
+        // auto-compression — the gate never guesses (no arbitrary fallback
+        // budget); /compress and the 400-overflow learner cover it.
+        auto budget = static_cast<double>(agent_cfg.context_size) -
+                      static_cast<double>(completion_reservation(agent_cfg));
         if (budget <= 0)
             return false;
         double tokens = agent_cfg.prompt_tokens_used > 0

@@ -387,3 +387,52 @@ TEST(gemini_request_carries_thinking_config) {
     json none = d->build_chat_body(quiet, {user_msg("x")}, {}, false);
     ASSERT_FALSE(none["generationConfig"].contains("thinkingConfig"));
 }
+
+TEST(gemini_parse_completion_captures_finish_reason) {
+    auto d = make_gemini_dialect();
+    // "MAX_TOKENS" means the completion hit the ceiling mid-thought.
+    const std::string raw = R"({
+        "candidates": [{
+            "content": {"parts": [{"text": "truncated mid"}], "role": "model"},
+            "finishReason": "MAX_TOKENS"
+        }]
+    })";
+    agent::Message m = d->parse_completion(raw);
+    ASSERT_EQ(m.finish_reason, "MAX_TOKENS");
+
+    // A normal stop is captured too.
+    const std::string done = R"({
+        "candidates": [{
+            "content": {"parts": [{"text": "done"}], "role": "model"},
+            "finishReason": "STOP"
+        }]
+    })";
+    ASSERT_EQ(d->parse_completion(done).finish_reason, "STOP");
+
+    // A response with no finishReason leaves it empty (unknown, never guessed).
+    const std::string bare = R"({
+        "candidates": [{
+            "content": {"parts": [{"text": "x"}], "role": "model"}
+        }]
+    })";
+    ASSERT_EQ(d->parse_completion(bare).finish_reason, "");
+}
+
+TEST(gemini_stream_captures_finish_reason) {
+    auto d = make_gemini_dialect();
+    Message out;
+    out.role = "assistant";
+    auto decoder = d->make_decoder(out, [](const StreamChunk&) {}, "");
+
+    // A content chunk with no finishReason, then a terminal chunk carrying it.
+    const std::string chunk1 =
+        "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"cut off\"}]}}]}\n\n";
+    const std::string chunk2 =
+        "data: {\"candidates\":[{\"content\":{\"parts\":[]},\"finishReason\":\"MAX_TOKENS\"}]}\n\n";
+    decoder->on_write(chunk1.data(), 1, chunk1.size());
+    decoder->on_write(chunk2.data(), 1, chunk2.size());
+    decoder->finalize();
+
+    ASSERT_EQ(out.finish_reason, "MAX_TOKENS");
+    ASSERT_EQ(out.content, std::string("cut off"));
+}
