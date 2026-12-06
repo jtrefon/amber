@@ -1,268 +1,306 @@
 #include "tui/markdown_normalize.h"
 
 #include <algorithm>
-#include <cctype>
 #include <cstddef>
+#include <string_view>
 #include <vector>
 
 namespace tui::markdown_normalize {
 
 namespace {
 
-bool is_blank(const std::string& s) {
-    return std::all_of(s.begin(), s.end(), [](unsigned char c) { return std::isspace(c); });
+using View = std::string_view;
+
+View trim(View s) {
+    const size_t first = s.find_first_not_of(" \t\r");
+    if (first == View::npos)
+        return {};
+    return s.substr(first, s.find_last_not_of(" \t\r") - first + 1);
 }
 
-bool is_heading(const std::string& s) {
-    size_t i = 0;
-    while (i < s.size() && (s[i] == ' ' || s[i] == '#'))
-        ++i;
-    return i > 0 && i < s.size() && s[i] != '#';
+bool is_blank(View s) {
+    return trim(s).empty();
 }
 
-// A table row: starts (modulo indent) with '|' and has a second '|'.
-bool is_table_row(const std::string& s) {
-    size_t i = 0;
-    while (i < s.size() && s[i] == ' ')
-        ++i;
-    if (i >= s.size() || s[i] != '|')
-        return false;
-    return s.find('|', i + 1) != std::string::npos;
+bool escaped(View s, size_t i) {
+    size_t start = i;
+    while (start > 0 && s[start - 1] == '\\')
+        --start;
+    return (i - start) % 2 != 0;
 }
 
-// A delimiter row (|---|), possibly indented. One definition for both passes —
-// they used to carry identical copies.
-bool is_delimiter_row(const std::string& s) {
-    size_t i = 0;
-    while (i < s.size() && (s[i] == ' ' || s[i] == '|'))
-        ++i;
-    if (i == 0)
-        return false;
-    bool ok = true, saw = false;
-    for (size_t j = i; j < s.size(); ++j) {
-        const char c = s[j];
-        if (c == '|' || c == ' ' || c == ':' || c == '-') {
-            saw = true;
+bool pipe_at(View s, size_t i) {
+    return s[i] == '|' && !escaped(s, i);
+}
+
+bool has_pipe(View s) {
+    for (size_t i = s.find('|'); i != View::npos; i = s.find('|', i + 1))
+        if (pipe_at(s, i))
+            return true;
+    return false;
+}
+
+// Optional outside pipes are framing, not cells. Escaped pipes are content.
+std::vector<View> table_cells(View s) {
+    s = trim(s);
+    if (!s.empty() && s.front() == '|')
+        s.remove_prefix(1);
+    if (!s.empty() && pipe_at(s, s.size() - 1))
+        s.remove_suffix(1);
+    std::vector<View> cells;
+    size_t start = 0;
+    for (size_t i = 0; i < s.size(); ++i) {
+        if (!pipe_at(s, i))
             continue;
-        }
-        ok = false;
-        break;
+        cells.push_back(s.substr(start, i - start));
+        start = i + 1;
     }
-    return ok && saw;
+    cells.push_back(s.substr(start));
+    return cells;
 }
 
-// A rule glyph: '-' or '=', or any non-ASCII byte (box-drawing / bullets).
-bool is_rule_char(char c) {
-    if (static_cast<unsigned char>(c) >= 0x80)
-        return true;
-    return c == '-' || c == '=';
+bool delimiter_cell(View cell) {
+    cell = trim(cell);
+    if (!cell.empty() && cell.front() == ':')
+        cell.remove_prefix(1);
+    if (!cell.empty() && cell.back() == ':')
+        cell.remove_suffix(1);
+    return !cell.empty() && std::all_of(cell.begin(), cell.end(), [](char c) { return c == '-'; });
 }
 
-bool is_rule_run(const std::string& s) {
-    return !s.empty() && std::all_of(s.begin(), s.end(), is_rule_char);
-}
-
-std::vector<std::string> split_lines(const std::string& md) {
-    std::vector<std::string> in;
-    std::string line;
-    for (char i : md) {
-        if (i == '\n') {
-            in.push_back(line);
-            line.clear();
-        } else {
-            line += i;
-        }
-    }
-    if (!line.empty())
-        in.push_back(line);
-    return in;
-}
-
-// A long run of rule glyphs (- ─ ━ ═) glued onto a paragraph (a model that emits
-// ");─------─" instead of a blank line + rule). Splits it onto its own line so
-// is_separator_line() turns it into a clean horizontal rule. Other decorative
-// runs (7777, ...., ||||) are handled standalone by is_separator_line(); only
-// genuine rule-glyph runs are split here.
-std::vector<std::string> split_sep_runs(const std::string& s) {
-    constexpr size_t kMinRun = 12;
-    std::vector<std::string> parts;
-    std::string text, run;
-    bool broke = false;
-    for (char c : s) {
-        if (is_rule_char(c)) {
-            run += c;
-            continue;
-        }
-        if (run.size() >= kMinRun) {
-            if (!text.empty())
-                parts.push_back(text);
-            parts.push_back(run);
-            text.clear();
-            broke = true;
-        } else if (!run.empty()) {
-            text += run;
-        }
-        run.clear();
-        text += c;
-    }
-    if (run.size() >= kMinRun) {
-        if (!text.empty()) {
-            parts.push_back(text);
-            text.clear();
-        }
-        parts.push_back(run);
-        broke = true;
-    } else if (!run.empty()) {
-        text += run;
-    }
-    if (!broke)
-        return {s};
-    if (!text.empty())
-        parts.push_back(text);
-    return parts;
-}
-
-// Pass 1: line-level repairs — separator runs, table spacing, missing delimiters.
-// Columns a table row declares, counting unescaped pipes.
-int count_cols(const std::string& s);
-
-// A delimiter row (|---||---|) wide enough for `cols` columns.
-std::string make_delimiter_row(int cols) {
-    std::string sep;
-    for (int c = 0; c < cols; ++c)
-        sep += "|---";
-    sep += '|';
-    return sep;
-}
-
-// Repair a table the model emitted without a delimiter row (|---|): md4c needs
-// one or the rows collapse into garbage. Only at the start of a table block, so
-// we do not emit a delimiter before every body row. Returns true when the caller
-// should insert one.
-bool needs_delimiter_row(const std::vector<std::string>& in, const std::vector<std::string>& out,
-                         size_t i) {
-    const std::string& l = in[i];
-    if (!is_table_row(l) || i + 1 >= in.size())
+bool is_delimiter_row(View s) {
+    if (!has_pipe(s))
         return false;
-    size_t n = i + 1;
-    while (n < in.size() && is_blank(in[n]))
-        ++n;
-    if (n >= in.size() || !is_table_row(in[n]) || is_delimiter_row(in[n]))
-        return false;
-    const bool prev_is_table =
-        !out.empty() && (is_table_row(out.back()) || is_delimiter_row(out.back()));
-    return !prev_is_table;
+    const auto cells = table_cells(s);
+    return std::all_of(cells.begin(), cells.end(), delimiter_cell);
 }
 
-std::vector<std::string> repair_lines(const std::vector<std::string>& in) {
-    std::vector<std::string> out;
-    for (size_t i = 0; i < in.size(); ++i) {
-        const std::string& l = in[i];
-        const std::vector<std::string> parts = split_sep_runs(l);
-        if (parts.size() > 1) {
-            for (const auto& p : parts) {
-                if (is_rule_run(p))
-                    out.emplace_back(""); // blank line so it renders as a rule
-                out.push_back(p);
-            }
-            continue;
-        }
-        // Insert a blank line before a table row that directly follows prose, a
-        // heading, or another table row (md4c needs the break to detect it).
-        if (is_table_row(l) && i > 0) {
-            const std::string& prev = in[i - 1];
-            if (!is_blank(prev) && !is_heading(prev) && !is_table_row(prev))
-                out.emplace_back("");
-        }
-        if (needs_delimiter_row(in, out, i)) {
-            out.push_back(l);
-            out.push_back(make_delimiter_row(std::max(1, count_cols(l))));
-            continue;
-        }
-        out.push_back(l);
-    }
-    return out;
-}
-
-// Columns a table row declares, counting unescaped pipes.
-int count_cols(const std::string& s) {
-    int pipes = 0;
-    for (size_t i = 0; i < s.size(); ++i)
-        if (s[i] == '|' && (i == 0 || s[i - 1] != '\\'))
-            ++pipes;
-    if (pipes == 0)
-        return 0;
+bool indented(View s) {
     const size_t first = s.find_first_not_of(' ');
-    const size_t last = s.find_last_not_of(' ');
-    if (first == std::string::npos || last == std::string::npos)
-        return 0;
-    const bool starts_pipe = s[first] == '|';
-    const bool ends_pipe = s[last] == '|';
-    if (starts_pipe && ends_pipe)
-        return std::max(0, pipes - 1);
-    if (starts_pipe || ends_pipe)
-        return pipes;
-    return pipes + 1;
+    return first != View::npos && (first >= 4 || s[first] == '\t');
 }
 
-// Pass 2: pad ragged tables where the header has fewer columns than body rows.
-// The LLM sometimes emits `| Vuln | Real path |` (2 cols) followed by 5-col body
-// rows; md4c then locks the table to 2 cols and the extra cells are lost,
-// appearing as raw `| ... |` paragraphs. Expand every row to the block's max.
-// Widen one ragged row to `max_cols`, keeping a delimiter row's --- cells.
-std::string pad_table_row(const std::string& row, int max_cols) {
-    std::string s = row;
-    const size_t f = s.find_first_not_of(' ');
-    const size_t l = s.find_last_not_of(' ');
-    if (f == std::string::npos)
-        return s;
-    const bool delim = is_delimiter_row(row);
-    s = s.substr(f, l - f + 1);
-    if (s.front() != '|')
-        s.insert(0, "| ");
-    if (s.back() != '|')
-        s += " |";
-    int cur = count_cols(s);
-    while (cur < max_cols) {
-        s += delim ? "---|" : " |";
-        ++cur;
-    }
+bool heading(View s) {
+    s = trim(s);
+    return !s.empty() && s.front() == '#';
+}
+
+bool quote(View s) {
+    s = trim(s);
+    return !s.empty() && s.front() == '>';
+}
+
+// Detect a fence following an optional list marker. Fenced blocks, including
+// unfinished streaming replies, are literal: neither pass may repair them.
+View after_list_marker(View s) {
+    if (s.size() >= 2 && View("-+*").find(s[0]) != View::npos && s[1] == ' ')
+        return trim(s.substr(2));
+    const size_t end = s.find_first_not_of("0123456789");
+    if (end != View::npos && end > 0 && end + 1 < s.size() &&
+        View(".)").find(s[end]) != View::npos && s[end + 1] == ' ')
+        return trim(s.substr(end + 2));
     return s;
 }
 
-void pad_ragged_tables(std::vector<std::string>& out) {
-    for (size_t i = 0; i < out.size();) {
-        if (!is_table_row(out[i]) && !is_delimiter_row(out[i])) {
-            ++i;
-            continue;
-        }
-        const size_t start = i;
-        while (i < out.size() && (is_table_row(out[i]) || is_delimiter_row(out[i])))
-            ++i;
-        const size_t end = i;
-        int max_cols = 0;
-        for (size_t k = start; k < end; ++k)
-            if (!is_blank(out[k]))
-                max_cols = std::max(max_cols, count_cols(out[k]));
-        if (max_cols <= 0)
-            continue;
-        for (size_t k = start; k < end; ++k)
-            if (!is_blank(out[k]) && count_cols(out[k]) < max_cols)
-                out[k] = pad_table_row(out[k], max_cols);
+size_t marker_length(View s, char marker) {
+    const size_t n = s.find_first_not_of(marker);
+    return n == View::npos ? s.size() : n;
+}
+
+struct Fence {
+    char marker = 0;
+    size_t length = 0;
+    size_t closing_indent = 3;
+
+    bool closes(View s) const {
+        const size_t n = marker_length(s, marker);
+        return n >= length && trim(s.substr(n)).empty();
     }
+
+    bool opens(View s) {
+        if (s.empty() || View("`~").find(s.front()) == View::npos)
+            return false;
+        const size_t n = marker_length(s, s.front());
+        if (n < 3 || (s.front() == '`' && s.substr(n).find('`') != View::npos))
+            return false;
+        marker = s.front();
+        length = n;
+        return true;
+    }
+
+    bool valid_close_indent(View s) const {
+        const size_t leading = s.find_first_not_of(' ');
+        return leading != View::npos && leading <= closing_indent && s[leading] != '\t';
+    }
+
+    bool protects(View s) {
+        if (marker != 0) {
+            if (valid_close_indent(s) && closes(trim(s)))
+                marker = 0;
+            return true;
+        }
+        const View t = trim(s);
+        const View candidate = after_list_marker(t);
+        if (indented(s) || !opens(candidate))
+            return false;
+        // Top-level closers allow up to three spaces; inside a list, the
+        // container's continuation indentation precedes those spaces.
+        closing_indent =
+            candidate.data() == t.data() ? 3 : static_cast<size_t>(candidate.data() - s.data()) + 3;
+        return true;
+    }
+};
+
+std::vector<std::string> split_lines(const std::string& md) {
+    std::vector<std::string> lines;
+    size_t start = 0;
+    for (size_t i = md.find('\n'); i != std::string::npos; i = md.find('\n', start)) {
+        lines.push_back(md.substr(start, i - start));
+        start = i + 1;
+    }
+    lines.push_back(md.substr(start));
+    return lines;
+}
+
+bool starts_other_block(View s) {
+    const View t = trim(s);
+    return quote(t) || heading(t) || after_list_marker(t) != t || t.substr(0, 3) == "```" ||
+           t.substr(0, 3) == "~~~";
+}
+
+bool table_row(View s) {
+    return !indented(s) && !starts_other_block(s) && has_pipe(s);
+}
+
+bool explicit_pipe_row(View s) {
+    const View t = trim(s);
+    return table_row(s) && !t.empty() && t.front() == '|';
+}
+
+// Optional outer pipes are recognized only with a real delimiter. Without
+// one, require two explicit pipe rows; ordinary prose containing pipes is
+// deliberately left alone.
+bool starts_table(const std::vector<std::string>& lines, size_t i) {
+    if (i + 1 >= lines.size() || !table_row(lines[i]) || is_delimiter_row(lines[i]))
+        return false;
+    const auto& next = lines[i + 1];
+    if (table_row(next) && is_delimiter_row(next))
+        return true;
+    return explicit_pipe_row(lines[i]) && explicit_pipe_row(next);
+}
+
+std::string make_delimiter_row(size_t cols) {
+    std::string sep;
+    for (size_t c = 0; c < cols; ++c)
+        sep += "|---";
+    return sep + '|';
+}
+
+std::string pad_table_row(View row, size_t cols) {
+    const size_t current = table_cells(row).size();
+    if (current >= cols)
+        return std::string(row);
+    const bool delimiter = is_delimiter_row(row);
+    std::string s(trim(row));
+    if (s.front() != '|')
+        s.insert(0, "| ");
+    if (!pipe_at(s, s.size() - 1))
+        s += " |";
+    for (size_t k = current; k < cols; ++k)
+        s += delimiter ? "---|" : " |";
+    return s;
+}
+
+size_t table_end(const std::vector<std::string>& lines, size_t start) {
+    size_t end = start + 1;
+    while (end < lines.size() && table_row(lines[end]))
+        ++end;
+    return end;
+}
+
+size_t widest_table_row(const std::vector<std::string>& lines, size_t start, size_t end) {
+    size_t cols = 0;
+    for (size_t i = start; i < end; ++i)
+        cols = std::max(cols, table_cells(lines[i]).size());
+    return cols;
+}
+
+// Work on the whole block before emitting any row, so md4c receives the same
+// column count in the header, delimiter and all body rows.
+size_t append_table(const std::vector<std::string>& lines, size_t i,
+                    std::vector<std::string>& out) {
+    const size_t end = table_end(lines, i);
+    const size_t cols = widest_table_row(lines, i, end);
+    if (!out.empty() && !is_blank(out.back()) && !heading(out.back()))
+        out.emplace_back();
+    out.push_back(pad_table_row(lines[i], cols));
+    if (!is_delimiter_row(lines[i + 1]))
+        out.push_back(make_delimiter_row(cols));
+    for (size_t k = i + 1; k < end; ++k)
+        out.push_back(pad_table_row(lines[k], cols));
+    return end;
+}
+
+// Match real horizontal-rule glyphs, never arbitrary UTF-8 bytes. Only a
+// trailing run is a candidate; a dash run inside text or code is content.
+size_t rule_suffix_bytes(View s) {
+    if (!s.empty() && View("-=").find(s.back()) != View::npos)
+        return 1;
+    for (View glyph : {View("─"), View("━"), View("═")})
+        if (s.size() >= glyph.size() && s.substr(s.size() - glyph.size()) == glyph)
+            return glyph.size();
+    return 0;
+}
+
+size_t trailing_rule_start(View s) {
+    constexpr size_t kMinGlyphs = 12;
+    size_t pos = s.size();
+    size_t glyphs = 0;
+    while (const size_t n = rule_suffix_bytes(s.substr(0, pos))) {
+        pos -= n;
+        ++glyphs;
+    }
+    return glyphs >= kMinGlyphs ? pos : s.size();
+}
+
+void append_prose(const std::string& line, std::vector<std::string>& out) {
+    const size_t pos = trailing_rule_start(line);
+    if (pos == 0 || pos == line.size() || has_pipe(line) || line.find('`') != std::string::npos) {
+        out.push_back(line);
+        return;
+    }
+    out.push_back(line.substr(0, pos));
+    out.emplace_back();
+    out.push_back(line.substr(pos));
+}
+
+std::vector<std::string> repair_lines(const std::vector<std::string>& lines) {
+    std::vector<std::string> out;
+    Fence fence;
+    for (size_t i = 0; i < lines.size();) {
+        const auto& line = lines[i];
+        if (fence.protects(line) || indented(line) || quote(line)) {
+            out.push_back(line);
+            ++i;
+        } else if (starts_table(lines, i)) {
+            i = append_table(lines, i, out);
+        } else {
+            append_prose(line, out);
+            ++i;
+        }
+    }
+    return out;
 }
 
 } // namespace
 
 std::string normalize(const std::string& md) {
-    std::vector<std::string> out = repair_lines(split_lines(md));
-    pad_ragged_tables(out);
-
+    const auto out = repair_lines(split_lines(md));
     std::string res;
     for (size_t i = 0; i < out.size(); ++i) {
-        res += out[i];
-        if (i + 1 < out.size())
+        if (i != 0)
             res += '\n';
+        res += out[i];
     }
     return res;
 }

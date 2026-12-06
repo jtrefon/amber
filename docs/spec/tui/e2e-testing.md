@@ -96,12 +96,13 @@ scripted deque or a responder (so a journey can inspect the request and answer
 per path), an `extra_settings` string, a `prepare` hook that runs before startup
 (skills/MCP/plugins) and `root_api_base` for a versioned dialect.
 
-The 27 journeys are:
+The journeys are:
 
 | Journey | What it proves |
 |---|---|
 | `read-edit-verify` | prompt → read → patch → read back → answer; workspace and request count |
 | `context` | the second turn sees the first turn's tool result |
+| `markdown-table` | buffered and split SSE replies render all cells and a header/body divider despite long Markdown delimiters |
 | `approval-denied` | a denied bash call still allows the write fallback |
 | `approval-allowed` | the dialog's allow path runs the command and writes its marker |
 | `cancel` | `/stop` cancels a slow tool; no partial artifact; the next turn works |

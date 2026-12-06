@@ -7,6 +7,8 @@
 // no blank line before them (md4c requires one), tables missing their delimiter
 // row, ragged tables whose header has fewer columns than the body, and stray
 // separator runs (model-emitted "─------─" rules) glued onto a paragraph.
+// Repairs confirmed table blocks before prose-only rule normalization; fenced
+// code, indented code, blockquote lines and literal Unicode are not rewritten.
 // Returns markdown md4c can parse into proper tables / horizontal rules.
 // No ncurses, no parser state.
 namespace tui::markdown_normalize {

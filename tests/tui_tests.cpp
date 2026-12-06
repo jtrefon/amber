@@ -2806,6 +2806,23 @@ TEST(markdown_normalize_preserves_unclosed_tilde_fence) {
     ASSERT_EQ(tui::markdown_normalize::normalize(md), md);
 }
 
+TEST(markdown_normalize_ignores_indented_fence_lookalike) {
+    const std::string md = "```text\n    ```\n| A | B |\n| x | y | z |\n```";
+    ASSERT_EQ(tui::markdown_normalize::normalize(md), md);
+}
+
+TEST(markdown_normalize_keeps_fence_inside_list_literal) {
+    const std::string md = "10. ```text\n    | A | B |\n    | x | y | z |\n    ```";
+    ASSERT_EQ(tui::markdown_normalize::normalize(md), md);
+}
+
+TEST(markdown_normalize_does_not_consume_code_or_list_after_table) {
+    const std::string md = "| A | B |\n|---|---|\n| x | y |\n"
+                           "- item | with | pipes |\n\n"
+                           "```shell | example\n| x | y | z |\n```";
+    ASSERT_EQ(tui::markdown_normalize::normalize(md), md);
+}
+
 TEST(markdown_normalize_preserves_non_ascii_prose) {
     const std::string md = "Translate 日本語文字列 to Polish.\n"
                            "Text `------------` is code, not a separator.";
