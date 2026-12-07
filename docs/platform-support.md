@@ -32,7 +32,7 @@ A terminal that is not listed is not supported. Silence is not a support claim.
 
 | Terminal / multiplexer | `TERM` | Status | Evidence / steps |
 |---|---|---|---|
-| bare pty (journey harness) | `xterm-256color` | Gated | `make tui-agent-e2e` (27 journeys) and `./tui_pty_test ./amber`; the harness sets 80x24, and tests that need another size ask for it. |
+| bare pty (journey harness) | `xterm-256color` | Gated | `make tui-agent-e2e` (28 journeys) and `./tui_pty_test ./amber`; the harness sets 80x24, and tests that need another size ask for it. |
 | tmux | `screen-256color` / `tmux-256color` | Gated (macOS and Linux) | `tests/tmux_smoke.sh ./amber` in `build-and-test-macos`; `make terminal-smoke` in the Linux `tui-agent-e2e` job. Locally `make terminal-smoke` or `./tests/tmux_smoke.sh ./amber`. |
 | Terminal.app (macOS) | `xterm-256color` | Manual | Procedure below; record in #698. |
 | iTerm2 (macOS) | `xterm-256color` | Manual | Procedure below; also check Option/Alt mapping and mouse reporting. |
@@ -48,7 +48,7 @@ A terminal that is not listed is not supported. Silence is not a support claim.
 - `tui_pty_test` pins the interface: keys, dialogs, drawers, redraws, the quit
   path and the exit-ready marker, at 80x24 and at the larger sizes a test asks
   for.
-- `tui_agent_e2e_test` pins the workflows: 27 journeys through `main()`, the
+- `tui_agent_e2e_test` pins the workflows: 28 journeys through `main()`, the
   plugin runtime, real tools and a loopback endpoint on `xterm-256color`.
 - `tests/tmux_smoke.sh` drives the real binary in a real tmux pane
   (`screen-256color`) and asserts the welcome prompt and a typed `/window list`.
