@@ -4352,6 +4352,21 @@ TEST(cli_path_is_empty_when_neither_exists) {
     ASSERT_EQ(bench::resolve_cli_path(bin + "/amber-bench", cwd), std::string());
 }
 
+TEST(cli_path_is_absolute_from_a_relative_working_directory) {
+    const std::string dir = tmp_dir("cli_relative_cwd");
+    const std::string checkout = dir + "/amber-cli";
+    write_file(checkout, "#!/bin/sh\n");
+    fs::permissions(checkout,
+                    fs::perms::owner_exec | fs::perms::group_exec | fs::perms::others_exec,
+                    fs::perm_options::add);
+    // The driver changes the child's directory before exec, so a relative
+    // resolution would point at the scenario workspace instead of the binary.
+    const fs::path relative = fs::relative(dir, fs::current_path());
+    const std::string resolved = bench::resolve_cli_path("", relative.string());
+    ASSERT_TRUE(fs::path(resolved).is_absolute());
+    ASSERT(fs::equivalent(resolved, checkout));
+}
+
 TEST(binary_driver_requires_an_executable) {
     std::string err;
     ASSERT(bench::run_binary_scenarios({}, "", err).empty());
