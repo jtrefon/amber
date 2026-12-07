@@ -5,8 +5,13 @@ Define the priority ordering and field-level override rules when multiple config
 sources (file, env, flags, auto-detect) contribute to the final `Config` state.
 
 ### Ownership
-- **Source files**: `src/main.cpp` (CLI merge — lines 38–98), `tui/tui_main.cpp` (TUI merge — lines 39–77), `lib/config.cpp` (`load()`, `apply_environment()`, `save_global()`, `save_settings()`, `validate()`)
-- **Test files**: `tests/run_tests.cpp` — config merge and intent preservation tests (lines 166–260)
+- **Source files**: `src/main.cpp` (`parse_args`, `load_run_config`,
+  `apply_cli_config_overrides`), `tui/tui_main.cpp` (`parse_tui_args`,
+  `apply_global_config`, `apply_tui_cli_overrides`), `lib/config.cpp` (`load()`,
+  `apply_environment()`, `save_global()`, `save_settings()`, `validate()`)
+- **Test files**: `tests/run_tests.cpp` (config merge and intent preservation),
+  `tests/bench_test.cpp` (`binary_driver_cli_flags_beat_the_workspace_amber_conf`),
+  `tests/tui_pty_test.cpp` (`tui_cli_flags_beat_the_workspace_amber_conf`)
 
 ---
 
@@ -97,13 +102,11 @@ sources (file, env, flags, auto-detect) contribute to the final `Config` state.
 
 - **Depends on**: `config/file-config.md`, `config/cli-config.md`, `config/ui-config.md`
 - **Depended on by**: `llm-client/model-probe.md` (auto-detect)
-- **Test coverage**: `tests/run_tests.cpp`: `config_save_preserves_autodetect_intent` (204), `config_blank_model_and_zero_context_stay_auto` (166), `autodetect_fills_only_auto_fields` (697), `workspace_config_never_overrides_a_selected_provider`
+- **Test coverage**: `tests/run_tests.cpp`: `config_save_preserves_autodetect_intent` (204), `config_blank_model_and_zero_context_stay_auto` (166), `autodetect_fills_only_auto_fields` (697), `workspace_config_never_overrides_a_selected_provider`;
+  `tests/bench_test.cpp`: `binary_driver_cli_flags_beat_the_workspace_amber_conf`;
+  `tests/tui_pty_test.cpp`: `tui_cli_flags_beat_the_workspace_amber_conf`.
 
 ### Known gaps
 
-1. **`--config FILE` is read at a different point in each host** — after the
-   provider selection in the CLI (so the file's `api_base` wins), before it in the
-   TUI (so the selected provider wins). `amber.conf` itself is now symmetric: both
-   hosts load it through `load_workspace_defaults`.
-2. **No validation at merge time** — Invalid values from any source are only caught by `validate()` at the end.
-3. **`save_settings()` omits `show_reasoning`** — Runtime-only toggle is not persisted across sessions.
+1. **No validation at merge time** — Invalid values from any source are only caught by `validate()` at the end.
+2. **`save_settings()` omits `show_reasoning`** — Runtime-only toggle is not persisted across sessions.

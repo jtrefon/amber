@@ -6,8 +6,12 @@ Process command-line flags for both the headless CLI (`amber-cli`) and the TUI
 by environment variables.
 
 ### Ownership
-- **Source files**: `src/main.cpp` (CLI flag parsing — lines 63–85), `tui/tui_main.cpp` (TUI flag parsing — lines 29–38), `lib/config.cpp` (flag application)
-- **Test files**: No direct flag-parsing tests.
+- **Source files**: `src/main.cpp` (`parse_args`, `load_run_config`,
+  `apply_cli_config_overrides`), `tui/tui_main.cpp` (`parse_tui_args`,
+  `apply_tui_cli_overrides`), `lib/config.cpp` (flag application)
+- **Test files**: `tests/bench_test.cpp`
+  (`binary_driver_cli_flags_beat_the_workspace_amber_conf`),
+  `tests/tui_pty_test.cpp` (`tui_cli_flags_beat_the_workspace_amber_conf`).
 
 ---
 
@@ -26,7 +30,7 @@ by environment variables.
 1. `--model` sets `model_explicit = true`.
 2. `--config FILE` loads an additional config file over the current state.
 3. `--yes` / `--yolo` enables auto-approval (CLI only).
-4. `--no-stream` disables SSE streaming (TUI only).
+4. `--no-stream` disables SSE streaming in both hosts.
 5. CLI flags override file config but are overridden by environment variables.
 
 ---
@@ -75,10 +79,11 @@ by environment variables.
 
 - **Depends on**: `config/merge-semantics.md`
 - **Depended on by**: `config/ui-config.md`
-- **Test coverage**: No direct tests.
+- **Test coverage**: `tests/bench_test.cpp`
+  (`binary_driver_cli_flags_beat_the_workspace_amber_conf`),
+  `tests/tui_pty_test.cpp` (`tui_cli_flags_beat_the_workspace_amber_conf`).
 
 ### Known gaps
 
-1. **`--no-stream` only in TUI** — CLI has no equivalent flag. Must use `AMBER_STREAM=0` env var.
-2. **No `--temperature` or `--max-tokens` flags** — These can only be set via config file or env var.
-3. **No `--verbose` or `--debug` flag** — Debug logging requires config file or env var.
+1. **No `--temperature` or `--max-tokens` flags** — These can only be set via config file or env var.
+2. **No `--verbose` or `--debug` flag** — Debug logging requires config file or env var.

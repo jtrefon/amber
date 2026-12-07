@@ -1,6 +1,11 @@
+// posix_spawn_file_actions_addchdir_np is declared behind __USE_GNU on glibc.
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
 #include "bench/binary_driver.h"
 
 #include <fcntl.h>
+#include <spawn.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -14,6 +19,7 @@
 #include <optional>
 #include <system_error>
 
+#include "agent/git_exec.h"
 #include "bench/client_filters.h"
 #include "bench/report.h"
 #include "bench/runner.h"
@@ -110,36 +116,54 @@ bool file_contains(const fs::path& path, const std::string& marker) {
 // normal cancellation path instead of killing the process. The deadline is the
 // scenario's wall budget plus slack: a stuck CLI fails with a message rather
 // than hanging the suite.
+//
+// posix_spawn sets the environment, the output files and the working directory
+// before exec, so none of this code runs in the child of a fork.
 pid_t spawn_cli(const std::string& cli_path, const std::vector<std::string>& args,
                 const fs::path& ws) {
-    const pid_t pid = fork();
-    if (pid < 0)
-        return -1;
-    if (pid == 0) {
-        setenv("AMBER_WORKSPACE", ws.string().c_str(), 1);
-        const std::string xdg = (ws / "xdg").string();
-        setenv("XDG_CONFIG_HOME", (xdg + "/config").c_str(), 1);
-        setenv("XDG_STATE_HOME", (xdg + "/state").c_str(), 1);
-        setenv("XDG_CACHE_HOME", (xdg + "/cache").c_str(), 1);
-        setenv("HOME", ws.string().c_str(), 1);
-        // A surface scenario's first turn may call an MCP tool; wait for the
-        // plugin's auto-connect before the prompt runs.
-        setenv("AMBER_MCP_WAIT_MS", "5000", 1);
-        const int out = open((ws / "out.txt").c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
-        const int err_file = open((ws / "err.txt").c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
-        if (out >= 0)
-            dup2(out, STDOUT_FILENO);
-        if (err_file >= 0)
-            dup2(err_file, STDERR_FILENO);
-        std::vector<char*> argv;
-        argv.push_back(const_cast<char*>(cli_path.c_str()));
-        for (const auto& arg : args)
-            argv.push_back(const_cast<char*>(arg.c_str()));
-        argv.push_back(nullptr);
-        execvp(cli_path.c_str(), argv.data());
-        _exit(127);
-    }
-    return pid;
+    std::vector<char*> argv;
+    argv.reserve(args.size() + 2);
+    argv.push_back(const_cast<char*>(cli_path.c_str()));
+    for (const auto& arg : args)
+        argv.push_back(const_cast<char*>(arg.c_str()));
+    argv.push_back(nullptr);
+    // A surface scenario's first turn may call an MCP tool; wait for the
+    // plugin's auto-connect before the prompt runs.
+    std::vector<std::string> env_storage =
+        agent::child_environment({{"AMBER_WORKSPACE", ws.string()},
+                                  {"XDG_CONFIG_HOME", (ws / "xdg" / "config").string()},
+                                  {"XDG_STATE_HOME", (ws / "xdg" / "state").string()},
+                                  {"XDG_CACHE_HOME", (ws / "xdg" / "cache").string()},
+                                  {"HOME", ws.string()},
+                                  {"AMBER_MCP_WAIT_MS", "5000"}});
+    std::vector<char*> envp;
+    envp.reserve(env_storage.size() + 1);
+    for (auto& entry : env_storage)
+        envp.push_back(entry.data());
+    envp.push_back(nullptr);
+
+    posix_spawn_file_actions_t actions;
+    posix_spawn_file_actions_init(&actions);
+    posix_spawn_file_actions_addopen(&actions, STDOUT_FILENO, (ws / "out.txt").c_str(),
+                                     O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    posix_spawn_file_actions_addopen(&actions, STDERR_FILENO, (ws / "err.txt").c_str(),
+                                     O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    // The scenario workspace is the CLI's cwd: a caller's amber.conf must not
+    // redirect the scripted endpoint. macOS 26 deprecates the `_np` spelling in
+    // favour of a macOS 26-only call, but amber still runs on macOS 11.
+#ifdef __APPLE__
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+#endif
+    posix_spawn_file_actions_addchdir_np(&actions, ws.c_str());
+#ifdef __APPLE__
+#pragma clang diagnostic pop
+#endif
+    pid_t pid = -1;
+    const int spawned =
+        posix_spawn(&pid, cli_path.c_str(), &actions, nullptr, argv.data(), envp.data());
+    posix_spawn_file_actions_destroy(&actions);
+    return spawned == 0 ? pid : -1;
 }
 
 // Poll until the process exits. The cancel marker turns the wait into the
@@ -178,9 +202,17 @@ int wait_for_cli(pid_t pid, const fs::path& ws, const std::string& cancel_marker
 
 int run_cli(const std::string& cli_path, const std::vector<std::string>& args, const fs::path& ws,
             const std::string& cancel_marker, long timeout_ms, std::string& err) {
-    const pid_t pid = spawn_cli(cli_path, args, ws);
+    // The child moves into the scenario workspace before exec, so the binary
+    // path has to be absolute first.
+    std::error_code ec;
+    const std::string exe = fs::absolute(cli_path, ec).string();
+    if (ec || exe.empty()) {
+        err = "cannot resolve amber-cli: " + ec.message();
+        return -1;
+    }
+    const pid_t pid = spawn_cli(exe, args, ws);
     if (pid < 0) {
-        err = "fork failed";
+        err = "cannot start amber-cli";
         return -1;
     }
     return wait_for_cli(pid, ws, cancel_marker, timeout_ms, err);
@@ -630,10 +662,10 @@ std::string resolve_cli_path(const std::string& exe_path, const std::string& cwd
     if (!exe_path.empty()) {
         const fs::path beside = fs::path(exe_path).parent_path() / "amber-cli";
         if (executable(beside))
-            return beside.string();
+            return fs::absolute(beside).string();
     }
     const fs::path checkout = fs::path(cwd) / "amber-cli";
-    return executable(checkout) ? checkout.string() : std::string();
+    return executable(checkout) ? fs::absolute(checkout).string() : std::string();
 }
 
 std::vector<BinaryE2eResult> run_binary_scenarios(const std::vector<Scenario>& scenarios,

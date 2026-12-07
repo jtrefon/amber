@@ -163,6 +163,18 @@ private:
 
 // --- CLI surface ------------------------------------------------------------
 
+// Config fields a CLI flag sets. They are applied after amber.conf so an
+// explicit flag beats the project file, and before --config/env so those
+// higher-priority layers still win.
+struct CliConfigOverrides {
+    std::optional<std::string> api_base;
+    std::optional<std::string> api_key;
+    std::optional<std::string> model;
+    std::optional<std::string> system_prompt_path;
+    std::optional<std::string> tools_prompt_path;
+    std::optional<bool> stream;
+};
+
 // What the command line asked for, beyond the Config it fills in.
 struct CliArgs {
     std::string prompt;
@@ -180,6 +192,7 @@ struct CliArgs {
     std::string mcp_prompt_name;
     std::string mcp_prompt_args;
     std::vector<std::string> enable_plugins;
+    CliConfigOverrides overrides;
 };
 
 using NextArg = std::function<std::string(const char*)>;
@@ -198,18 +211,17 @@ int parse_wait_tasks(const std::string& value) {
                                                                       : -1;
 }
 
-bool apply_value_flag(const std::string& a, const NextArg& next, agent::Config& cfg, CliArgs& out) {
+bool apply_value_flag(const std::string& a, const NextArg& next, CliArgs& out) {
     if (a == "--api-base")
-        cfg.api_base = next("");
+        out.overrides.api_base = next("");
     else if (a == "--api-key")
-        cfg.api_key = next("");
-    else if (a == "--model") {
-        cfg.model = next("");
-        cfg.model_explicit = true;
-    } else if (a == "--system")
-        cfg.system_prompt_path = next("");
+        out.overrides.api_key = next("");
+    else if (a == "--model")
+        out.overrides.model = next("");
+    else if (a == "--system")
+        out.overrides.system_prompt_path = next("");
     else if (a == "--tools")
-        cfg.tools_prompt_path = next("");
+        out.overrides.tools_prompt_path = next("");
     else if (a == "--config")
         out.config_file = next("");
     else if (a == "--wait-tasks")
@@ -241,7 +253,7 @@ bool apply_switch_flag(const std::string& a, agent::Config& cfg, CliArgs& out) {
         cfg.mode = agent::AgentMode::Yolo;
         out.auto_approve = true;
     } else if (a == "--no-stream")
-        cfg.stream = false;
+        out.overrides.stream = false;
     else if (a == "--mcp-list")
         out.mcp_list_only = true;
     else
@@ -286,7 +298,7 @@ std::optional<int> parse_args(int argc, char** argv, agent::Config& cfg, CliArgs
             out.mcp_prompt_args = collect_mcp_args(argc, argv, i);
             continue;
         }
-        if (apply_value_flag(a, next, cfg, out) || apply_switch_flag(a, cfg, out))
+        if (apply_value_flag(a, next, out) || apply_switch_flag(a, cfg, out))
             continue;
         append_prompt_word(out, a);
     }
@@ -672,14 +684,36 @@ int run_mcp_surfaces(agent::Config& cfg, const CliArgs& args, bool no_plugins) {
     }
 }
 
+void apply_cli_config_overrides(agent::Config& cfg, const CliArgs& args) {
+    const CliConfigOverrides& overrides = args.overrides;
+    if (overrides.api_base) {
+        cfg.api_base = *overrides.api_base;
+        cfg.api_base_from_provider = false;
+    }
+    if (overrides.api_key)
+        cfg.api_key = *overrides.api_key;
+    if (overrides.model) {
+        cfg.model = *overrides.model;
+        cfg.model_explicit = true;
+    }
+    if (overrides.system_prompt_path)
+        cfg.system_prompt_path = *overrides.system_prompt_path;
+    if (overrides.tools_prompt_path)
+        cfg.tools_prompt_path = *overrides.tools_prompt_path;
+    if (overrides.stream)
+        cfg.stream = *overrides.stream;
+}
+
 // The project config is a base layer: a selected provider owns the endpoint
-// (load_workspace_defaults), a model saved to the global config outranks the
-// project's, and --config plus env vars layer on top.
+// (load_workspace_defaults), an explicit CLI flag beats the project file, a
+// model saved to the global config outranks the project's, and --config plus
+// env vars layer on top.
 void load_run_config(agent::Config& cfg, const CliArgs& args, const agent::GlobalConfig& global) {
     std::ifstream def("amber.conf");
     if (def)
         cfg.load_workspace_defaults("amber.conf");
     agent::apply_global_model(cfg, global);
+    apply_cli_config_overrides(cfg, args);
     // An explicit --config may edit the connection, but a profile name alone
     // would desync the name from the connection; the global config and the
     // project pin are the two paths that select a profile.

@@ -31,8 +31,9 @@ struct BinaryE2eResult {
 };
 
 // Where the amber-cli the driver executes lives: beside amber-bench for an
-// install, otherwise the working directory of a source checkout. Empty when
-// neither is an executable file.
+// install, otherwise the working directory of a source checkout. The result is
+// absolute because the driver changes the child's directory before exec. Empty
+// when neither is an executable file.
 //
 // There is deliberately no environment override. The driver exists to run the
 // binary the build produced, and a path taken from the environment would let

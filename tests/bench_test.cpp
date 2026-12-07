@@ -4352,6 +4352,21 @@ TEST(cli_path_is_empty_when_neither_exists) {
     ASSERT_EQ(bench::resolve_cli_path(bin + "/amber-bench", cwd), std::string());
 }
 
+TEST(cli_path_is_absolute_from_a_relative_working_directory) {
+    const std::string dir = tmp_dir("cli_relative_cwd");
+    const std::string checkout = dir + "/amber-cli";
+    write_file(checkout, "#!/bin/sh\n");
+    fs::permissions(checkout,
+                    fs::perms::owner_exec | fs::perms::group_exec | fs::perms::others_exec,
+                    fs::perm_options::add);
+    // The driver changes the child's directory before exec, so a relative
+    // resolution would point at the scenario workspace instead of the binary.
+    const fs::path relative = fs::relative(dir, fs::current_path());
+    const std::string resolved = bench::resolve_cli_path("", relative.string());
+    ASSERT_TRUE(fs::path(resolved).is_absolute());
+    ASSERT(fs::equivalent(resolved, checkout));
+}
+
 TEST(binary_driver_requires_an_executable) {
     std::string err;
     ASSERT(bench::run_binary_scenarios({}, "", err).empty());
@@ -4361,12 +4376,68 @@ TEST(binary_driver_requires_an_executable) {
     ASSERT(err.find("not executable") != std::string::npos);
 }
 
+// A test that moves the process cwd has to put it back, including when an
+// ASSERT unwinds the test.
+struct ScopedCwd {
+    explicit ScopedCwd(const fs::path& next) : saved(fs::current_path()) { fs::current_path(next); }
+    ~ScopedCwd() {
+        std::error_code ec;
+        fs::current_path(saved, ec);
+    }
+    ScopedCwd(const ScopedCwd&) = delete;
+    ScopedCwd& operator=(const ScopedCwd&) = delete;
+
+    fs::path saved;
+};
+
+TEST(binary_driver_ignores_the_callers_amber_conf) {
+    const fs::path repo = fs::current_path();
+    const std::string dir = tmp_dir("driver_caller_conf");
+    write_file(dir + "/amber.conf", "api_base=http://127.0.0.1:9/v1\nmodel=decoy\n");
+    // The in-process reference run still needs the prompts and the command tree;
+    // only its cwd is deliberately hostile.
+    std::error_code ec;
+    fs::create_directory_symlink(repo / "prompts", fs::path(dir) / "prompts", ec);
+    ASSERT_FALSE(ec);
+    fs::create_symlink(repo / "completions.json", fs::path(dir) / "completions.json", ec);
+    ASSERT_FALSE(ec);
+    const std::string cli = fs::absolute("./amber-cli").string();
+    ScopedCwd cwd(dir);
+    std::string err;
+    const std::vector<bench::BinaryE2eResult> results =
+        bench::run_binary_scenarios({read_scenario("e2e-caller-conf")}, cli, err);
+    ASSERT_EQ(err, "");
+    ASSERT_EQ(results.size(), 1u);
+    ASSERT_EQ(results[0].error, std::string());
+    ASSERT(results[0].ok);
+    ASSERT_EQ(results[0].actual_tools.size(), 1u);
+    ASSERT_EQ(results[0].actual_tools[0], std::string("read"));
+}
+
+TEST(binary_driver_cli_flags_beat_the_workspace_amber_conf) {
+    Scenario scenario = read_scenario("e2e-cli-precedence");
+    // A project file is a base layer: the explicit --api-base/--model flags
+    // must still point the binary at the scripted endpoint.
+    scenario.setup["files"]["amber.conf"] = "api_base=http://127.0.0.1:9/v1\nmodel=decoy\n";
+    scenario.request_log_contains = {"\"model\":\"fake\""};
+    std::string err;
+    const std::vector<bench::BinaryE2eResult> results =
+        bench::run_binary_scenarios({scenario}, "./amber-cli", err);
+    ASSERT_EQ(err, "");
+    ASSERT_EQ(results.size(), 1u);
+    ASSERT_EQ(results[0].error, std::string());
+    ASSERT(results[0].ok);
+    ASSERT_EQ(results[0].actual_tools.size(), 1u);
+    ASSERT_EQ(results[0].actual_tools[0], std::string("read"));
+}
+
 TEST(binary_driver_runs_a_read_scenario) {
     std::string err;
     const std::vector<bench::BinaryE2eResult> results =
         bench::run_binary_scenarios({read_scenario("e2e-binary-read")}, "./amber-cli", err);
     ASSERT_EQ(err, "");
     ASSERT_EQ(results.size(), 1u);
+    ASSERT_EQ(results[0].error, std::string());
     ASSERT(results[0].ok);
     ASSERT_EQ(results[0].actual_tools.size(), 1u);
     ASSERT_EQ(results[0].actual_tools[0], std::string("read"));
