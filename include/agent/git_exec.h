@@ -12,6 +12,11 @@ struct GitResult {
     std::string output; // merged stdout + stderr
 };
 
+// The parent environment with `overrides` applied. Built before spawning:
+// setenv in a forked child of a multithreaded process is not async-signal-safe.
+std::vector<std::string>
+child_environment(const std::vector<std::pair<std::string, std::string>>& overrides);
+
 // Run `git -C <repo> <args...>` with argv exec — never a shell string, because
 // model-supplied names can reach it — and capture merged stdout+stderr: git's
 // own refusals are the messages the user ends up reading.
