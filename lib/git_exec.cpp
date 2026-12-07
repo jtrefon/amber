@@ -89,9 +89,8 @@ child_environment(const std::vector<std::pair<std::string, std::string>>& overri
         const std::size_t equals = text.find('=');
         const std::string key = text.substr(0, equals);
         bool overridden = false;
-        for (const auto& [name, value] : overrides) {
-            (void)value;
-            if (name == key) {
+        for (const auto& candidate : overrides) {
+            if (candidate.first == key) {
                 overridden = true;
                 break;
             }
