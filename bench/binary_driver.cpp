@@ -149,8 +149,16 @@ pid_t spawn_cli(const std::string& cli_path, const std::vector<std::string>& arg
     posix_spawn_file_actions_addopen(&actions, STDERR_FILENO, (ws / "err.txt").c_str(),
                                      O_WRONLY | O_CREAT | O_TRUNC, 0600);
     // The scenario workspace is the CLI's cwd: a caller's amber.conf must not
-    // redirect the scripted endpoint.
+    // redirect the scripted endpoint. macOS 26 deprecates the `_np` spelling in
+    // favour of a macOS 26-only call, but amber still runs on macOS 11.
+#ifdef __APPLE__
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+#endif
     posix_spawn_file_actions_addchdir_np(&actions, ws.c_str());
+#ifdef __APPLE__
+#pragma clang diagnostic pop
+#endif
     pid_t pid = -1;
     const int spawned =
         posix_spawn(&pid, cli_path.c_str(), &actions, nullptr, argv.data(), envp.data());
