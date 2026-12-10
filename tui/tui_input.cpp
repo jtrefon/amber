@@ -4431,13 +4431,13 @@ void Tui::test_connection(bool announce) {
     (void)announce;
 }
 
-std::string Tui::prompt_api_key(const std::string& reason) {
+std::string Tui::prompt_api_key(const std::string&) {
     // Runs on the UI thread (EventRouter::resolve_api_key). This is the
     // provider editor, not a second two-field prompt: that prompt started on
     // the provider name, and Enter confirmed the seeded key. The switch only
     // opens the editor while the key is empty, so an expired token had no way
-    // back in. Esc returns "" and the turn degrades.
-    (void)reason;
+    // back in. Esc returns "" and the turn degrades. The reason is the hook's
+    // text; the form titles itself, so the parameter is intentionally unused.
     const std::string provider = cfg_.provider_name.empty() ? "custom" : cfg_.provider_name;
     agent::Provider existing;
     if (auto found = providers_->find(provider))
