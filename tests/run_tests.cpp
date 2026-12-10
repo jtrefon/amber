@@ -2679,6 +2679,38 @@ TEST(responses_body_replays_system_calls_and_tool_results) {
     ASSERT_EQ(body["stream"].get<bool>(), true);
 }
 
+// With tools advertised the Responses body carries them flat, and an assistant
+// turn that called a tool but wrote no text emits the call alone rather than an
+// empty message item.
+TEST(responses_body_advertises_tools_and_omits_empty_assistant_text) {
+    agent::ToolRegistry r;
+    agent::JobService jobs;
+    agent::TodoStore todos;
+    agent::register_default_tools(r, jobs, todos);
+
+    auto d = agent::make_dialect("openai");
+    agent::Config cfg;
+    cfg.model = "savant";
+    cfg.model_api = "responses";
+
+    agent::Message assistant;
+    assistant.role = "assistant";
+    assistant.tool_calls =
+        agent::json::array({agent::json{{"id", "call_1"},
+                                        {"type", "function"},
+                                        {"function", {{"name", "bash"}, {"arguments", "{}"}}}}});
+
+    const agent::json body = d->build_chat_body(cfg, {assistant}, r.snapshot_tools(), false);
+    const agent::json& input = body["input"];
+    ASSERT_EQ(input.size(), 1u);
+    ASSERT_EQ(input[0]["type"].get<std::string>(), "function_call");
+    ASSERT(body["tools"].is_array());
+    ASSERT_EQ(body["tools"][0]["type"].get<std::string>(), "function");
+    ASSERT(!body["tools"][0].contains("function"));
+    ASSERT_EQ(body["tool_choice"].get<std::string>(), "auto");
+    ASSERT_EQ(body["stream"].get<bool>(), false);
+}
+
 // A message item may carry its text as a plain string instead of the content
 // parts array; both must reach the transcript.
 TEST(responses_message_reads_a_string_content_item) {
@@ -2790,19 +2822,21 @@ TEST(responses_stream_ignores_events_it_cannot_use) {
     auto d = agent::make_dialect("openai");
     agent::Message out;
     auto decoder = d->make_decoder(out, [](const agent::StreamChunk&) {}, "");
-    const char* events[] = {
+    const std::string bad_usage =
+        "data: {\"type\":\"response.completed\",\"response\":{\"usage\":{\""
+        "\"input_tokens\":\"many\",\"output_tokens\":true}}}\n\n";
+    const std::string events[] = {
         "data: {\"type\":7}\n\n",
         "data: {\"type\":\"ping\"}\n\n",
         "data: {\"type\":\"response.output_text.delta\"}\n\n",
         "data: {\"type\":\"response.output_text.delta\",\"delta\":9}\n\n",
         "data: {\"type\":\"response.output_text.delta\",\"delta\":\"ok\"}\n\n",
         "data: {\"type\":\"response.output_item.added\",\"item\":{\"type\":\"message\"}}\n\n",
-        "data: {\"type\":\"response.completed\",\"response\":{\"usage\":{"
-        "\"input_tokens\":\"many\",\"output_tokens\":true}}}\n\n",
+        bad_usage,
         "data: {\"type\":\"response.completed\",\"response\":{}}\n\n",
     };
-    for (const char* ev : events)
-        decoder->on_write(ev, std::string(ev).size(), 1);
+    for (const std::string& ev : events)
+        decoder->on_write(ev.c_str(), ev.size(), 1);
     decoder->finalize();
     ASSERT_EQ(out.content, std::string("ok"));
     ASSERT(out.tool_calls.is_null());
