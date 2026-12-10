@@ -137,6 +137,14 @@ const char* up() {
 const char* down() {
     return utf8() ? "\u2193" : "v";
 }
+const char* cached() {
+    // Anticlockwise arrow: the prefix served again. One column, not an emoji,
+    // so a narrow terminal does not spend two cells on it.
+    return utf8() ? "\u21ba" : "@";
+}
+const char* lag() {
+    return utf8() ? "\u23f1" : ":";
+}
 const char* chevron_up() {
     return utf8() ? "\u25b2" : "^";
 }

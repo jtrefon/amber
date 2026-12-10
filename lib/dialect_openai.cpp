@@ -283,11 +283,30 @@ long read_usage_token(const json& usage, const char* key) {
 // OpenAI-compatible endpoints report the cache hit under
 // usage.prompt_tokens_details.cached_tokens (the prompt_tokens count already
 // includes those tokens). Absent means the provider does not report it.
+struct CacheDetails {
+    long read = -1;
+    long write = -1;
+};
+
+// Chat completions use prompt_tokens_details. The Responses API uses
+// input_tokens_details. Both counts are subsets of the upstream total.
+// cache_write_tokens is a creation, not the discount.
+CacheDetails read_cache_details(const json& usage) {
+    CacheDetails out;
+    for (const char* key : {"prompt_tokens_details", "input_tokens_details"}) {
+        auto it = usage.find(key);
+        if (it == usage.end() || !it->is_object())
+            continue;
+        if (out.read < 0)
+            out.read = read_usage_token(*it, "cached_tokens");
+        if (out.write < 0)
+            out.write = read_usage_token(*it, "cache_write_tokens");
+    }
+    return out;
+}
+
 long read_cached_tokens(const json& usage) {
-    auto it = usage.find("prompt_tokens_details");
-    if (it == usage.end() || !it->is_object())
-        return -1;
-    return read_usage_token(*it, "cached_tokens");
+    return read_cache_details(usage).read;
 }
 
 // Reasoning tokens are billed as output and are INCLUDED in completion_tokens.
@@ -656,6 +675,11 @@ protected:
             prompt_tokens_ = usage["input_tokens"].get<long>();
         if (usage.contains("output_tokens") && usage["output_tokens"].is_number())
             completion_tokens_ = usage["output_tokens"].get<long>();
+        const CacheDetails cache = read_cache_details(usage);
+        if (cache.read >= 0)
+            cache_read_tokens_ = cache.read;
+        if (cache.write >= 0)
+            cache_write_tokens_ = cache.write;
         if (!out_.finish_reason.empty())
             return;
         const bool calls = out_.tool_calls.is_array() && !out_.tool_calls.empty();
@@ -898,8 +922,14 @@ public:
         if (resp.contains("usage") && resp["usage"].is_object()) {
             const json& u = resp["usage"];
             usage.prompt = read_usage_token(u, "prompt_tokens");
+            if (usage.prompt < 0)
+                usage.prompt = read_usage_token(u, "input_tokens");
             usage.completion = read_usage_token(u, "completion_tokens");
-            usage.cache_read = read_cached_tokens(u);
+            if (usage.completion < 0)
+                usage.completion = read_usage_token(u, "output_tokens");
+            const CacheDetails cache = read_cache_details(u);
+            usage.cache_read = cache.read;
+            usage.cache_write = cache.write;
             usage.reasoning_tokens = read_reasoning_tokens(u);
         }
         return usage;

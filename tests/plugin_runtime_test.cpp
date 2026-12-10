@@ -7,6 +7,7 @@
 #include "agent/dialect.h"
 #include "agent/context_shape.h"
 #include "agent/extensions.h"
+#include "agent/statusbar.h"
 #include "agent/plugin.h"
 #include "agent/plugin_console.h"
 #include "agent/plugin_runtime.h"
@@ -2953,7 +2954,10 @@ TEST(cache_plugin_renders_a_rolling_window_and_hides_unsupported_providers) {
                 return segment.text;
         return {};
     };
-    ASSERT_EQ(render_cache(), std::string("  cache 80%"));
+    const auto cache_bar = [](const std::string& rest) {
+        return std::string("  ") + agent::bar::cached() + rest;
+    };
+    ASSERT_EQ(render_cache(), cache_bar("80%"));
 
     const auto& commands = runtime.commands().all();
     const auto command = std::find_if(commands.begin(), commands.end(), [](const auto& entry) {
@@ -2966,7 +2970,7 @@ TEST(cache_plugin_renders_a_rolling_window_and_hides_unsupported_providers) {
     // The Hermes-style setting changes the headline to call hit rate; one hit
     // out of one call is 100%, while token reuse remains in the detail.
     ASSERT_TRUE(runtime.settings().set("cache", "metric", "calls"));
-    ASSERT_EQ(render_cache(), std::string("  cache 100%"));
+    ASSERT_EQ(render_cache(), cache_bar("100%"));
     ASSERT_TRUE(runtime.settings().set("cache", "samples", "4"));
 
     // A provider without counters hides the segment rather than showing 0%.
@@ -2994,7 +2998,7 @@ TEST(cache_plugin_renders_a_rolling_window_and_hides_unsupported_providers) {
     response.cache_read_tokens = 0;
     response.cache_write_tokens = 0;
     events.publish(response);
-    ASSERT_EQ(render_cache(), std::string("  cache cold"));
+    ASSERT_EQ(render_cache(), cache_bar("cold"));
 }
 
 TEST(cache_plugin_reads_settings_from_disk_and_saves_changes) {
@@ -3089,7 +3093,7 @@ TEST(cache_plugin_ttl_states_and_empty_detail) {
                 return segment.text;
         return {};
     };
-    ASSERT_EQ(render_cache(), std::string("  cache 80%"));
+    ASSERT_EQ(render_cache(), std::string("  ") + agent::bar::cached() + "80%");
 
     f.cfg.prompt_cache_ttl = "off";
     ASSERT_TRUE(render_cache().empty());
@@ -3134,7 +3138,7 @@ TEST(cache_plugin_bar_tones_and_session_blocks) {
     response.cache_read_tokens = 0;
     response.cache_write_tokens = 0;
     events.publish(response);
-    ASSERT_EQ(segment().text, std::string("  cache 0%"));
+    ASSERT_EQ(segment().text, std::string("  ") + agent::bar::cached() + "0%");
     ASSERT(segment().tone == StatusTone::Warn);
 
     // One cached call in three is 33% token reuse: Dim, between the bounds.
@@ -3142,7 +3146,7 @@ TEST(cache_plugin_bar_tones_and_session_blocks) {
     events.publish(response);
     response.cache_read_tokens = 100;
     events.publish(response);
-    ASSERT_EQ(segment().text, std::string("  cache 33%"));
+    ASSERT_EQ(segment().text, std::string("  ") + agent::bar::cached() + "33%");
     ASSERT(segment().tone == StatusTone::Dim);
 
     // A cache-creating call after a reset is warming, not 0%.
@@ -3151,7 +3155,7 @@ TEST(cache_plugin_bar_tones_and_session_blocks) {
     response.cache_read_tokens = 0;
     response.cache_write_tokens = 1000;
     events.publish(response);
-    ASSERT_EQ(segment().text, std::string("  cache warm"));
+    ASSERT_EQ(segment().text, std::string("  ") + agent::bar::cached() + "warm");
     ASSERT(segment().tone == StatusTone::Dim);
 
     // Each tracked session gets its own block; the headless owner (empty id)

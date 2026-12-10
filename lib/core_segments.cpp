@@ -149,14 +149,16 @@ StatusText render_position(const StatusSnapshot& s) {
 }
 
 StatusText render_lag(const StatusSnapshot& s) {
+    // One space: the stopwatch's right edge sits on the first digit otherwise.
+    const std::string mark = std::string("  ") + bar::lag() + " ";
     if (s.latency_ms < 0)
-        return StatusText{"  lag " + dashed(bar::emdash()), StatusTone::Dim};
+        return StatusText{mark + dashed(bar::emdash()), StatusTone::Dim};
     StatusTone tone = StatusTone::Dim;
     if (s.latency_ms > 5000)
         tone = StatusTone::Crit;
     else if (s.latency_ms > 1000)
         tone = StatusTone::Warn;
-    return StatusText{"  lag " + compact::duration_ms(s.latency_ms), tone};
+    return StatusText{mark + compact::duration_ms(s.latency_ms), tone};
 }
 
 StatusText render_tps(const StatusSnapshot& s) {
@@ -165,11 +167,19 @@ StatusText render_tps(const StatusSnapshot& s) {
     return StatusText{"  " + compact::count(std::lround(s.tps)) + " t/s", StatusTone::Dim};
 }
 
+// Upstream is the wire, not the context fill. When the provider reported a
+// cache, the first number is the full-price delta and the second is the
+// discounted reread. Downstream is generated tokens and is never split.
 StatusText render_tokens(const StatusSnapshot& s) {
-    const std::string up =
-        s.usage.measured ? compact::count(s.usage.prompt_tokens) : dashed(bar::emdash());
     const std::string down =
         s.usage.measured ? compact::count(s.usage.completion_tokens) : dashed(bar::emdash());
+    std::string up = dashed(bar::emdash());
+    if (s.usage.measured) {
+        const UpstreamSplit split = upstream_split(s.usage);
+        up = compact::count(split.split ? split.full : s.usage.prompt_tokens);
+        if (split.split)
+            up += std::string(" ") + bar::cached() + compact::count(split.cached);
+    }
     return StatusText{"  " + dashed(bar::up()) + up + " " + dashed(bar::down()) + down,
                       StatusTone::Dim};
 }

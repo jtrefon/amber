@@ -28,8 +28,11 @@ plugin accumulates observer spend per owner.
   server-reported count.
 - Counters are `long` (64-bit on the supported platforms); formatting uses
   `agent::compact::count` (k/m/b/t), so a readout never widens with magnitude.
-- `↑` is the sum of per-request prompt tokens; `↓` is the sum of completions.
-  Neither is derived from the context size.
+- `↑` is upstream on the wire. When the provider reported a cache it is
+  the full-price delta (`prompt − cache_read − cache_write`) and the
+  discounted reread (`cache_read`); otherwise it is the upstream total.
+  `↓` is generated tokens and is never a cache figure. Neither number is
+  the context fill.
 - The bar shows the active chat window's tree total. A resource viewer shows
   that resource's own usage (a worker row reads its `TaskRecord`).
 
