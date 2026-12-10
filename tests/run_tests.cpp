@@ -62,6 +62,7 @@
 #include <unistd.h>
 #include <sys/stat.h>
 #include <arpa/inet.h>
+#include <netinet/tcp.h>
 #include <sys/socket.h>
 #include "agent/plugins_bundled.h"
 
@@ -933,6 +934,28 @@ TEST(cold_start_adopts_the_session_header_after_plugins_exist) {
     ASSERT_EQ(cfg.model, std::string("kept-model"));
 
     std::filesystem::remove_all("/tmp/amber_xdg_cold_go");
+    unsetenv("XDG_CONFIG_HOME");
+}
+
+// A config with no stored flavor takes the provider's. The header adoption
+// above leaves the flavor already filled, so this is the empty-flavor arm.
+TEST(adopt_provider_preset_fills_an_empty_flavor) {
+    setenv("XDG_CONFIG_HOME", "/tmp/amber_xdg_flavor_adopt", 1);
+    std::filesystem::remove_all("/tmp/amber_xdg_flavor_adopt");
+    agent::Provider file;
+    file.name = "custom";
+    file.api_base = "https://example.test/v1";
+    file.flavor = "openai";
+    auto svc = agent::make_default_provider_service(agent::Config{});
+    ASSERT(svc->save(file));
+
+    agent::Config cfg;
+    cfg.provider_name = "custom";
+    cfg.flavor.clear();
+    agent::adopt_provider_preset(cfg);
+    ASSERT_EQ(cfg.flavor, std::string("openai"));
+
+    std::filesystem::remove_all("/tmp/amber_xdg_flavor_adopt");
     unsetenv("XDG_CONFIG_HOME");
 }
 
@@ -3357,6 +3380,48 @@ int spawn_stall_server(int port) {
     return fd;
 }
 
+// Two SSE keep-alives with a gap between them. The decoder's progress clock
+// starts on the first write and expires on the second, which is the transport
+// path that turns a stalled gateway into a retryable timeout.
+void serve_drip_sse(int fd) {
+    const int client = accept(fd, nullptr, nullptr);
+    if (client < 0)
+        return;
+    int one = 1;
+    setsockopt(client, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
+#if defined(SO_NOSIGPIPE)
+    setsockopt(client, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
+#endif
+    drain_request(client);
+    const std::string ping = ": ping\n\n";
+    const std::string head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n"
+                             "Content-Length: " +
+                             std::to_string(ping.size() * 2) + "\r\n\r\n" + ping;
+    const int flags = MSG_NOSIGNAL;
+    send(client, head.data(), head.size(), flags);
+    usleep(80000);
+    send(client, ping.data(), ping.size(), flags);
+    close(client);
+}
+
+// Joins the drip server even when an assertion throws, so a failed test does
+// not destroy a still-running std::thread.
+struct DripServer {
+    int fd = -1;
+    std::thread worker;
+    DripServer() = default;
+    DripServer(const DripServer&) = delete;
+    DripServer& operator=(const DripServer&) = delete;
+    DripServer(DripServer&&) = delete;
+    DripServer& operator=(DripServer&&) = delete;
+    ~DripServer() {
+        if (fd >= 0)
+            close(fd);
+        if (worker.joinable())
+            worker.join();
+    }
+};
+
 // Serve every connection after a fixed hold and count the requests. Lets the
 // single-flight tests observe whether concurrent fetchers issued duplicate
 // HTTP requests (hits > 1 means coalescing failed).
@@ -4167,6 +4232,70 @@ TEST(llm_streaming_error_event_shapes) {
     p->on_write(sse.data(), sse.size(), 1);
     p->finalize();
     ASSERT_EQ(p->stream_error(), std::string("first"));
+}
+
+// The remaining error shapes: a detail field when message is absent or not
+// text, an empty error with no usable fallback, and a non-string error_type.
+// Each is a branch the string/object/scalar cases above do not take.
+TEST(llm_streaming_error_event_uses_detail_and_ignores_non_strings) {
+    auto decode = [](const std::string& payload) {
+        agent::Message m;
+        auto p =
+            agent::make_dialect("openai")->make_decoder(m, [](const agent::StreamChunk&) {}, "");
+        const std::string sse = "data: " + payload + "\n\ndata: [DONE]\n\n";
+        p->on_write(sse.data(), sse.size(), 1);
+        p->finalize();
+        return p->stream_error();
+    };
+
+    ASSERT_EQ(decode(R"({"error":{"detail":"from-detail"}})"), std::string("from-detail"));
+    ASSERT_EQ(decode(R"({"error":{"message":1,"detail":"from-detail"}})"),
+              std::string("from-detail"));
+    ASSERT(decode(R"({"error":{"message":1}})").find('1') != std::string::npos);
+    ASSERT_EQ(decode(R"({"error":""})"), std::string());
+    ASSERT_EQ(decode(R"({"error":"","message":false})"), std::string());
+    ASSERT_EQ(decode(R"({"error":"boom","error_type":7})"), std::string("boom"));
+}
+
+// `error: null` is not a failure. The event falls through and a content delta
+// in the same chunk is still the model's text.
+TEST(llm_streaming_null_error_keeps_the_content) {
+    agent::Message m;
+    auto p = agent::make_dialect("openai")->make_decoder(m, [](const agent::StreamChunk&) {}, "");
+    const std::string sse =
+        "data: {\"error\":null,\"choices\":[{\"delta\":{\"content\":\"kept\"}}]}\n\n"
+        "data: [DONE]\n\n";
+    p->on_write(sse.data(), sse.size(), 1);
+    p->finalize();
+
+    ASSERT(p->stream_error().empty());
+    ASSERT_EQ(m.content, std::string("kept"));
+}
+
+// Keep-alives that keep arriving after the progress deadline are a dead
+// upstream. The transport must raise a retryable timeout, not an empty reply.
+TEST(stalled_keepalive_stream_is_a_retryable_timeout) {
+    DripServer drip;
+    drip.fd = bind_listener(8971);
+    ASSERT(drip.fd >= 0);
+    drip.worker = std::thread(serve_drip_sse, drip.fd);
+
+    agent::Config cfg;
+    cfg.api_base = "http://127.0.0.1:8971/v1";
+    auto dialect = agent::make_dialect("openai");
+    agent::Message out;
+    auto decoder = dialect->make_decoder(out, [](const agent::StreamChunk&) {}, "");
+    decoder->set_progress_timeout_ms(15);
+    long status = 0;
+    bool threw = false;
+    try {
+        agent::stream_completion(cfg, *dialect, "{}", *decoder, nullptr, status);
+    } catch (const agent::ApiError& e) {
+        threw = true;
+        ASSERT(e.retryable);
+        ASSERT(std::string(e.what()).find("stopped sending SSE events") != std::string::npos);
+    }
+    ASSERT(threw);
 }
 
 // Keep-alive comments count as bytes for curl's low-speed watchdog, so a

@@ -156,11 +156,11 @@ void install_signal_handlers() {
             } catch (const std::exception& e) {
                 const std::string message =
                     std::string("amber: terminating after uncaught exception: ") + e.what() + "\n";
-                ::write(STDERR_FILENO, message.data(), message.size());
+                [[maybe_unused]] auto w = ::write(STDERR_FILENO, message.data(), message.size());
             } catch (...) {
                 const char* message =
                     "amber: terminating after an uncaught non-standard exception\n";
-                ::write(STDERR_FILENO, message, std::strlen(message));
+                [[maybe_unused]] auto w = ::write(STDERR_FILENO, message, std::strlen(message));
             }
         }
         std::signal(SIGABRT, SIG_DFL);
