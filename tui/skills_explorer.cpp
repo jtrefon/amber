@@ -659,7 +659,7 @@ bool SkillsExplorer::source_url_of(const SkillRow& row) {
     // The link escape is best-effort for the terminal's own scrollback; the
     // plain URL always reaches the transcript.
     if (supports_osc8(env_or_empty("TERM"), env_or_empty("TERM_PROGRAM")))
-        std::fputs(osc8_link(url, url).c_str(), stderr);
+        std::fputs(osc8_link(url, url).c_str(), stderr); // hygiene-allow: OSC 8 is zero-width
     queue_transcript("source: " + url);
     last_status_ = "source: " + url;
     return true;
@@ -671,7 +671,7 @@ bool SkillsExplorer::copy_current(const SkillRow& row) {
     const bool copied =
         !sequence.empty() && supports_osc8(env_or_empty("TERM"), env_or_empty("TERM_PROGRAM"));
     if (copied)
-        std::fputs(sequence.c_str(), stderr);
+        std::fputs(sequence.c_str(), stderr); // hygiene-allow: OSC 52 goes to the tty
     queue_transcript((copied ? "copied: " : "copy: ") + payload);
     last_status_ = (copied ? "copied: " : "copy: ") + payload;
     return true;

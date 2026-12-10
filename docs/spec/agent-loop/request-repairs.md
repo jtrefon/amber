@@ -85,12 +85,16 @@ and a registration line, not an edit to the loop.
 - **Given**: an HTTP 401/403 from the provider
 - **Input**: a request
 - **Expected**: the failure is recorded as `auth`; the host is asked for a
-  replacement key for this stage. With a key, it is adopted and the retry keeps
-  the tools; without one, no repair applies and the turn degrades as before
+  replacement key for this stage. A different non-empty key is adopted and the
+  retry keeps the tools. An empty answer, or the key that was just rejected, is
+  not a repair: the turn degrades and the one-shot retry is not spent on the
+  same token
 - **Regression guard**: `repair_api_key_swaps_the_key`,
   `repair_api_key_declines_when_the_host_has_none`,
   `agent_loop_auth_401_recovers_with_new_key`,
-  `agent_loop_auth_401_declined_key_degrades`
+  `agent_loop_auth_401_declined_key_degrades`,
+  `agent_loop_auth_401_same_key_is_not_a_repair`,
+  `replaces_rejected_key_refuses_the_token_the_server_just_refused`
 
 #### [RP-04] A fourth repair joins without touching the loop
 

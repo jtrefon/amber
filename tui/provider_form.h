@@ -14,9 +14,17 @@ namespace tui {
 // with /set model context, not a provider-form field (a provider default that
 // an existing pin outranks was the bug in #290).
 //
-// Shared by /provider, the settings screen and /profile add: all three edit a
-// connection, and a second field list would drift from this one.
-bool edit_provider_form(agent::Config& cfg, const std::string& title);
+// Shared by /provider, the settings screen, /profile add and the 401 prompt:
+// all of them edit a connection, and a second field list would drift from this
+// one. `replace_key`, when non-empty, is the token the endpoint just rejected.
+// Confirming that same value keeps the form open: the switch path only opens
+// this editor while the key is empty, so a rejected token has nowhere else to go.
+bool edit_provider_form(agent::Config& cfg, const std::string& title,
+                        const std::string& replace_key);
+
+inline bool edit_provider_form(agent::Config& cfg, const std::string& title) {
+    return edit_provider_form(cfg, title, std::string());
+}
 
 // One per-provider action, derived from the /provider command tree. The
 // provider picker renders these rows instead of a C++ verb list; a capability

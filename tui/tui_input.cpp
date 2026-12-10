@@ -2544,6 +2544,10 @@ bool SlashDispatcher::ensure_provider_ready(const std::string& a, agent::Provide
         tui_.append_line(P_STATUS, "error: " + sel.error);
         return false;
     }
+    // A missing key is the first-run editor. A key that is present but wrong
+    // is not this branch: the switch must not pop the form on every select,
+    // and the 401 path (prompt_api_key) reopens the same editor and refuses
+    // to store the rejected token again. /provider edit is the manual path.
     if (sel.provider.requires_key && sel.provider.api_key.empty() && !sel.warning.empty()) {
         if (!prompt_provider_key(a, sel.provider))
             return false;
@@ -4428,40 +4432,32 @@ void Tui::test_connection(bool announce) {
 }
 
 std::string Tui::prompt_api_key(const std::string& reason) {
-    // Runs on the UI thread (EventRouter::resolve_api_key). Seed the form
-    // from the active provider's current values so only the key needs
-    // typing; Esc/Cancel returns "" (the agent then degrades gracefully).
+    // Runs on the UI thread (EventRouter::resolve_api_key). This is the
+    // provider editor, not a second two-field prompt: that prompt started on
+    // the provider name, and Enter confirmed the seeded key. The switch only
+    // opens the editor while the key is empty, so an expired token had no way
+    // back in. Esc returns "" and the turn degrades.
+    (void)reason;
     const std::string provider = cfg_.provider_name.empty() ? "custom" : cfg_.provider_name;
-    agent::Config prov_cfg;
+    agent::Provider existing;
+    if (auto found = providers_->find(provider))
+        existing = *found;
+    agent::Config prov_cfg = agent::provider_edit_seed(cfg_, existing);
     prov_cfg.provider_name = provider;
-    prov_cfg.api_base = cfg_.api_base;
-    prov_cfg.api_key = cfg_.api_key;
-    prov_cfg.model = cfg_.model;
-    prov_cfg.model_explicit = cfg_.model_explicit;
-    prov_cfg.context_size = cfg_.context_size;
-    prov_cfg.context_explicit = cfg_.context_explicit;
-
-    std::vector<FieldSpec> fields = {
-        {"Provider", provider, false},
-        {"API Key", prov_cfg.api_key, true},
-    };
-    if (!form_edit("API key required", fields))
+    const std::string rejected = prov_cfg.api_key;
+    if (!edit_provider_form(prov_cfg, "Replace API key", rejected))
         return "";
-    std::string key = fields[1].value;
-    if (key.empty())
-        return ""; // blank = cancel
-    prov_cfg.api_key = key;
+    if (!agent::replaces_rejected_key(rejected, prov_cfg.api_key))
+        return "";
 
-    // Persist to the provider's own config file (overlays the preset on
-    // restart) and to the global config, exactly like the provider editor.
-    auto sel = providers_->find(provider);
-    agent::Provider existing = sel ? *sel : agent::Provider{};
     providers_->save(agent::provider_from_edit(existing, prov_cfg, existing.builtin));
-    cfg_.api_key = key;
+    cfg_.api_base = prov_cfg.api_base;
+    cfg_.api_key = prov_cfg.api_key;
+    cfg_.model = prov_cfg.model;
+    cfg_.model_explicit = prov_cfg.model_explicit;
     cfg_.provider_name = provider;
     cfg_.save_global(agent::global_config_path());
-    (void)reason;
-    return key;
+    return prov_cfg.api_key;
 }
 
 // Build the provider picker rows: one per provider (the active one marked, with

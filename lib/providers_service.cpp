@@ -146,6 +146,14 @@ ProviderSelection ProviderService::select(const std::string& name) const {
                     "add or amber.conf)";
         return sel;
     }
+    // A file that was written before the form validated its URL (or edited by
+    // hand) would otherwise reach curl, which answers "URL using bad/illegal
+    // format or missing URL" without naming the provider or the field.
+    if (const std::string base_error = api_base_error(p->api_base); !base_error.empty()) {
+        sel.error = "provider '" + name + "': " + base_error + " (edit it with /provider edit " +
+                    name + ")";
+        return sel;
+    }
     if (p->requires_key && p->api_key.empty())
         sel.warning = "provider '" + name + "' requires an API key";
     return sel;

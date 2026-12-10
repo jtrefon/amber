@@ -2887,6 +2887,56 @@ TEST(agent_loop_auth_401_declined_key_degrades) {
     ASSERT(notice);
 }
 
+// The 401 form's OK button used to return the key already on the connection.
+// The repair is one-shot, so that retry spent the only chance on the token the
+// server had just refused and the editor never came back. The same key is a
+// decline, not a repair: no second client, no "replaced" announcement.
+TEST(agent_loop_auth_401_same_key_is_not_a_repair) {
+    agent::Workspace::set_root(cwd());
+    agent::Config cfg = loop_cfg();
+    cfg.api_key = "sk-stale";
+    agent::ToolRegistry reg;
+    auto script = std::make_shared<std::deque<agent_test::FakeReply>>();
+    agent_test::FakeReply auth_err;
+    auth_err.error = "HTTP 401 from LLM server: invalid api key";
+    auth_err.retryable = false;
+    script->push_back(std::move(auth_err));
+    push_text(script, "the key was rejected; a new one is needed.");
+    bool prompted = false;
+    std::vector<std::string> seen_keys;
+
+    auto factory = [&](const agent::Config& c) {
+        seen_keys.push_back(c.api_key);
+        auto f = std::make_unique<SharedScriptFake>();
+        f->script = script;
+        return std::unique_ptr<agent::LLMClient>(std::move(f));
+    };
+    agent::AgentHooks hooks;
+    hooks.on_api_key = [&prompted](const std::string&) {
+        prompted = true;
+        return std::string("sk-stale");
+    };
+    agent::Agent ag(cfg, reg, hooks, agent::AgentDeps{{}, {}, {}, {}, {}, factory, {}});
+
+    std::string reply = ag.run("hi");
+    ASSERT(prompted);
+    ASSERT_EQ(seen_keys.size(), 1u);
+    ASSERT_EQ(seen_keys[0], "sk-stale");
+    ASSERT_EQ(reply, "the key was rejected; a new one is needed.");
+    bool replaced = false;
+    bool notice = false;
+    for (const auto& m : ag.context().get_all()) {
+        if (!m.harness)
+            continue;
+        if (m.content.find("has been replaced") != std::string::npos)
+            replaced = true;
+        if (m.content.find("1 attempt") != std::string::npos)
+            notice = true;
+    }
+    ASSERT(!replaced);
+    ASSERT(notice);
+}
+
 // The parent delegates one task; the sub-agent completes it with its own
 // context and the parent receives the sub-agent's final reply.
 // A client whose chat blocks until the test releases it, so the sub-agent holds
@@ -5256,6 +5306,65 @@ TEST(agent_owner_id_sets_the_client_session_id) {
     ag.set_session_id("conv-9");
     ASSERT_EQ(raw->session_id, std::string("conv-9"));
     ASSERT_EQ(ag.config_snapshot()->session_id, std::string("conv-9"));
+}
+
+// A provider that routes by conversation names its session header, and the
+// name travels on the resolved connection. A switch at runtime rebuilds the
+// client from that connection; dropping the name there left the router with no
+// id and the very next turn became HTTP 400 MissingSessionID (OpenCode Go),
+// while the same provider had worked from startup.
+TEST(agent_provider_switch_carries_the_session_header) {
+    agent::Config cfg = loop_cfg();
+    cfg.session_header.clear();
+    agent::ToolRegistry reg;
+    std::vector<std::string> built_headers;
+    agent::AgentDeps deps;
+    deps.client_factory = [&built_headers](const agent::Config& c) {
+        built_headers.push_back(c.session_header);
+        return std::make_unique<agent_test::FakeLLMClient>();
+    };
+    agent::Agent ag(cfg, reg, {}, std::move(deps));
+    ag.set_owner_id("conv-42");
+
+    agent::Config resolved = cfg;
+    resolved.provider_name = "opencode_go";
+    resolved.api_base = "https://opencode.ai/zen/go/v1";
+    resolved.session_header = "x-opencode-session";
+    ag.set_provider(resolved, "glm-5.2");
+
+    ASSERT_FALSE(built_headers.empty());
+    ASSERT_EQ(built_headers.back(), std::string("x-opencode-session"));
+    ASSERT_EQ(ag.config_snapshot()->session_header, std::string("x-opencode-session"));
+
+    // A provider that asks for no routing header clears the previous name, so
+    // one gateway's header is never sent to the next endpoint.
+    resolved.provider_name = "kilocode";
+    resolved.session_header.clear();
+    ag.set_provider(resolved, "meta/muse-ember-1.1:free");
+    ASSERT_TRUE(ag.config_snapshot()->session_header.empty());
+}
+
+// The rebuilt client is a new object; the conversation id it must present is
+// the agent's, so the switch has to hand it over explicitly.
+TEST(agent_provider_switch_keeps_the_conversation_id) {
+    agent::Config cfg = loop_cfg();
+    agent::ToolRegistry reg;
+    std::vector<agent_test::FakeLLMClient*> clients;
+    agent::AgentDeps deps;
+    deps.client_factory = [&clients](const agent::Config&) {
+        auto client = std::make_unique<agent_test::FakeLLMClient>();
+        clients.push_back(client.get());
+        return client;
+    };
+    agent::Agent ag(cfg, reg, {}, std::move(deps));
+    ag.set_owner_id("conv-42");
+
+    agent::Config resolved = cfg;
+    resolved.api_base = "https://opencode.ai/zen/go/v1";
+    ag.set_provider(resolved, "glm-5.2");
+
+    ASSERT_FALSE(clients.empty());
+    ASSERT_EQ(clients.back()->session_id, std::string("conv-42"));
 }
 
 TEST(agent_drains_inbox_before_the_first_request) {

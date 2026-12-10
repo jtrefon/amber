@@ -32,6 +32,20 @@ is recalculated every frame from `getmaxyx(stdscr)`.
 4. The drawer overlay floats above the input line, starting at `chat_top()` and growing upward.
 5. Terminal resize is detected every frame — no `SIGWINCH` handler.
 6. Canvas is a separate ncurses `WINDOW*` (subwindow), recreated on resize.
+7. **The shell owns the terminal for as long as curses is started.** Every cell
+   the user sees is written by `framework.doupdate()`; no module writes text to
+   `stdout`/`stderr` behind it, including progress and diagnostic text, and
+   including child processes that inherited the tty (an external plugin's
+   `stderr` is redirected to `/dev/null` for this reason). A raw write lands on
+   whatever cell the cursor last painted, and a trailing newline on the bottom
+   row scrolls the whole screen up while ncurses keeps painting at its old
+   coordinates: the top border leaves the screen, the input line drops out of
+   the view and no repaint puts the frame back. `make hygiene`
+   (`tools/hygiene_gate.py`, check `terminal-write`) is the guard: a TUI module
+   that writes to `stdout`/`stderr` fails it. The only text writers are
+   `tui_main.cpp` before `initscr` and the restored terminal on the way out, and
+   the two OSC escape calls in `skills_explorer.cpp`, which must bypass curses
+   and are zero-width, so they are acknowledged inline.
 
 ---
 

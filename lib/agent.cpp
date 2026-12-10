@@ -14,6 +14,7 @@
 #include "agent/dispatch.h"
 #include "agent/tools.h"
 #include "agent/model_probe.h"
+#include "agent/provider_health.h"
 #include "agent/data_path.h"
 #include "agent/workspace.h"
 #include "agent/worktree.h"
@@ -257,6 +258,14 @@ void Agent::set_provider(const Config& resolved, const std::string& model) {
     cfg_.api_base = resolved.api_base;
     cfg_.api_key = resolved.api_key;
     cfg_.flavor = resolved.flavor;
+    // The header name travels with the provider definition, exactly like the
+    // dialect: a gateway that routes by conversation names it, every other
+    // provider names none. Copying it (rather than keeping the outgoing one) is
+    // what makes a runtime switch to OpenCode Go carry x-opencode-session, and a
+    // switch away stop sending it. Without this the header survived only when
+    // the provider was already active at startup, and the next turn became
+    // HTTP 400 MissingSessionID.
+    cfg_.session_header = resolved.session_header;
     // Sampling belongs to the connection: a profile carries it, and the
     // provider-switch callers pass the live values, so this is a no-op there.
     cfg_.temperature = resolved.temperature;
@@ -282,6 +291,11 @@ void Agent::set_provider(const Config& resolved, const std::string& model) {
     cfg_.previous_response_id.clear();
     cfg_.prompt_tokens_used = -1;
     client_ = make_client(cfg_, client_factory_);
+    // The rebuilt client is a new object: the conversation id belongs to the
+    // agent (the host owns the window), so the switch hands it over. A client
+    // left with no id is what the same gateway answers with MissingSessionID.
+    if (client_)
+        client_->set_session_id(cfg_.session_id);
     publish_config();
 }
 
@@ -825,7 +839,12 @@ public:
         if (agent_.hooks_.on_status)
             agent_.hooks_.on_status(reason + " - requesting a new key");
         const std::string key = agent_.hooks_.on_api_key(reason);
-        if (!key.empty() && agent_.hooks_.on_debug)
+        // The prompt's OK button used to hand back the key that had just
+        // failed. That is not a repair, and the retry is one-shot, so accepting
+        // it left no second chance to type a different token.
+        if (!replaces_rejected_key(agent_.cfg_.api_key, key))
+            return "";
+        if (agent_.hooks_.on_debug)
             agent_.hooks_.on_debug("auth: key updated, retrying " + std::string(stage));
         return key;
     }

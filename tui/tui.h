@@ -139,11 +139,10 @@ public:
     void settings_screen();
     void send(const std::string& prompt);
 
-    // Prompt for an API key for the active provider (UI thread, secret
-    // field), persist it to the provider's config file, and return the
-    // entered key — or "" when the user cancels. Called from
-    // EventRouter::resolve_api_key in response to an AgentHooks::on_api_key
-    // request (401/403 or keyless provider switch).
+    // Reopen the provider editor for a rejected key (UI thread). Persists a
+    // different key to the provider file and returns it, or "" when the user
+    // cancels or confirms the key the endpoint just refused. Called from
+    // EventRouter::resolve_api_key on an AgentHooks::on_api_key request.
     std::string prompt_api_key(const std::string& reason);
 
     // ---- plugin user-interaction port (§8) -------------------------------

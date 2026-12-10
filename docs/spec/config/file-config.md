@@ -28,6 +28,15 @@ TUI, overrideable by CLI flags, env vars, and server auto-detection.
 3. Values may be optionally double-quote-wrapped; quotes are stripped.
 4. `model` set to empty string means auto-detect (`model_explicit = false`).
 5. `context_size` set to `0` means auto-detect (`context_explicit = false`).
+6. One validator judges `api_base`, and every writer and reader of a connection
+   uses it: `Config::validate()`, the provider form and `ProviderService::select()`
+   all call `api_base_error()`, so a value one of them refuses cannot reach curl
+   through another. It refuses an empty value, a missing `http://`/`https://`
+   scheme, any whitespace or control byte, a bare scheme with no host, and a
+   trailing `/`. A space in the endpoint is the case that motivated it: a pasted
+   sentence after the URL was saved by the provider form, and the only symptom
+   was curl's `URL using bad/illegal format or missing URL`, which names neither
+   the provider nor the field.
 
 ---
 
@@ -120,6 +129,22 @@ experience store (spec: `docs/spec/memory/`). `experience_*` keys already exist;
 - **Input**: First `Agent` construction in the project
 - **Expected**: Project store seeded once from the legacy file; legacy file untouched; subsequent runs use the project store (see `skills/agent-skills.md` [AS-09]).
 - **On failure**: Learned skills disappear after upgrade.
+
+#### [FC-11] A saved endpoint that cannot address a URL is refused by name
+
+- **Given**: `~/.config/amber/providers/opencode_zen.conf` holds
+  `api_base=https://opencode.ai/zen/v1Synchronize with main at <sha>.`
+- **Input**: `/set provider opencode_zen`, or the same selection at startup from
+  the global config's `provider=`
+- **Expected**: The selection is refused with
+  `provider 'opencode_zen': api_base contains whitespace or a control character
+  ... (edit it with /provider edit opencode_zen)`;
+  startup pushes the same text into `Config::warnings`, which the host prints
+  before the terminal starts. The form keeps itself open with that reason instead
+  of saving the value.
+- **On failure**: The endpoint reaches curl, which reports
+  `URL using bad/illegal format or missing URL` with no field named, on the next
+  turn instead of at selection.
 
 ---
 

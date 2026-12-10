@@ -197,10 +197,17 @@ driven by an OpenAI-compatible LLM API.
 - `make hygiene` is a **cliff** (`tools/hygiene_gate.py`): no `using namespace`
   in a header, no raw `new`/`delete` in owned source, `lib/` and
   `include/agent/` do not `#include` from `tui/`, `src/`, `tools/` or
-  `plugins/` — there is no composition-root exception any more — and a
+  `plugins/` — there is no composition-root exception any more — a TUI module
+  does not write to `stdout`/`stderr` itself (curses owns the screen; a stray
+  `fprintf` lands on the last painted cell and a trailing newline scrolls the
+  frame out from under ncurses, which is a live-session corruption with no crash
+  to point at, and `tui_main.cpp` is the entry point that owns the terminal
+  before `initscr` and after the guard restores it), and a
   source file's first line is functional (no SPDX/copyright boilerplate). Every
-  header also compiles on its own. All of these measured clean first (0 / 1
-  acknowledged / 0 layering / 0 boilerplate / 0 failing headers; the
+  header also compiles on its own. All of these measured clean first (0 / 3
+  acknowledged / 0 layering / 0 terminal-write / 0 boilerplate / 0 failing
+  headers; the two acknowledgements besides the private constructor are the
+  zero-width OSC escape writes, which have to bypass ncurses; the
   self-containment check prints how many it compiled), so there are no baselines
   — only zero to stay at. A finding is suppressed by
   acknowledging it inline (`// hygiene-allow: private ctor`), matched **on that

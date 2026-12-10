@@ -193,6 +193,34 @@ TEST(config_validate_accepts_defaults) {
     ASSERT_TRUE(c.validate().empty());
 }
 
+// One validator for every writer and reader of a connection: the same reason
+// has to come out of Config::validate(), the provider form and the provider
+// file. A space in the URL reached curl as "URL using bad/illegal format or
+// missing URL", which names neither the provider nor the field: the provider
+// form had saved a pasted sentence after the endpoint.
+TEST(config_validate_names_what_is_wrong_with_the_api_base) {
+    // The api_base line validate() produced for a value, or empty when it
+    // accepted it. Other problems are filtered out so the assertion is about
+    // the endpoint alone.
+    const auto reason = [](const std::string& base) {
+        agent::Config c;
+        c.api_base = base;
+        for (const auto& problem : c.validate())
+            if (problem.rfind("api_base", 0) == 0)
+                return problem;
+        return std::string();
+    };
+
+    ASSERT(reason("").find("empty") != std::string::npos);
+    ASSERT(reason("localhost:8000/v1").find("http") != std::string::npos);
+    ASSERT(reason("http://localhost:8000/v1/").find("trailing") != std::string::npos);
+    ASSERT(reason("https://opencode.ai/zen/v1Synchronize with main at abc123").find("whitespace") !=
+           std::string::npos);
+    ASSERT(reason("https://").find("host") != std::string::npos);
+    ASSERT(reason("https://opencode.ai/zen/v1").empty());
+    ASSERT(reason("http://localhost:8000/v1").empty());
+}
+
 TEST(config_validate_flags_problems) {
     agent::Config c;
     c.api_base = "localhost:8000/v1"; // missing scheme

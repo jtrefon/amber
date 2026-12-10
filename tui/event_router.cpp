@@ -428,10 +428,9 @@ void EventRouter::resolve_ask(const AgentEvent& ev) {
 }
 
 void EventRouter::resolve_api_key(const AgentEvent& ev) {
-    // Runs on the UI thread. Prompt for the key with the same secret form
-    // used by the provider editor, persist it to the active provider's
-    // config, then hand the key back to the waiting agent worker. An empty
-    // result means the user cancelled (Esc).
+    // Runs on the UI thread. The provider editor persists a different key and
+    // hands it to the waiting agent worker. An empty result means the user
+    // cancelled, or confirmed the key the endpoint just refused.
     if (!ev.owner_id.empty() && !tui_.window_manager_->by_owner_id(ev.owner_id)) {
         tui_.append_line(P_STATUS, "API key request cancelled: the worker's owner window closed");
         if (ev.api_key_promise)

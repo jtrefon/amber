@@ -104,11 +104,16 @@ dialect.
 - **Expected**: No credential header when the key is empty; exactly one
   protocol-shaped credential header when set. A provider that named a
   conversation header (`cfg.session_header`) gets exactly one such header, with
-  the host's id, and never a header with an empty value.
+  the host's id, and never a header with an empty value. Both travel through a
+  runtime provider switch: `Agent::set_provider()` copies the header from the
+  resolved definition and hands the live conversation id to the rebuilt client,
+  because a client that keeps the outgoing header — or is rebuilt without the
+  id — turns the next turn into the gateway's `400 MissingSessionID`.
 - **Regression guard**: `apply_auth_emits_bearer_only_with_key`,
   `openai_auth_carries_the_provider_session_header`,
-  `openai_session_header_reaches_the_wire` (openai), `anthropic_auth_headers`
-  tests.
+  `openai_session_header_reaches_the_wire` (openai), `anthropic_auth_headers`,
+  `agent_provider_switch_carries_the_session_header` and
+  `agent_provider_switch_keeps_the_conversation_id` (switch path).
 
 #### [DL-06] Error classification per protocol
 

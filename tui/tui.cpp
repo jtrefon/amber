@@ -51,7 +51,9 @@
 
 #include <clocale>
 #include <csignal>
+#include <cstring>
 #include <ctime>
+#include <exception>
 #include <functional>
 
 namespace tui {
@@ -118,9 +120,16 @@ static void signal_handler(int sig) {
 // Uncaught exceptions (any thread, including a detached worker) reach
 // std::terminate -> SIGABRT, which is the case that used to leave mouse
 // reporting on and drag-to-select dead.
+//
+// Re-raising with the default disposition is what makes the death observable.
+// `_exit()` here restored the terminal and then vanished: no crash report, no
+// log line, no exit status a caller could read as anything but a normal 128+sig
+// quit, so a real defect left nothing to diagnose.
 static void fatal_signal_handler(int sig) {
     g_terminal_guard.restore();
-    _exit(128 + sig);
+    std::signal(sig, SIG_DFL);
+    std::raise(sig);
+    _exit(128 + sig); // unreachable when the re-raise takes effect
 }
 
 // The signal handler restores the terminal and defers the workspace save to the
@@ -134,7 +143,27 @@ void install_signal_handlers() {
     std::signal(SIGABRT, fatal_signal_handler);
     std::signal(SIGSEGV, fatal_signal_handler);
     std::set_terminate([]() {
+        // The exception message is the only description of an uncaught throw,
+        // and it dies with the process unless it reaches the terminal. Restore
+        // first, then report through write(), then let the default SIGABRT
+        // disposition produce a crash report instead of a silent _exit().
+        const std::exception_ptr failure = std::current_exception();
         g_terminal_guard.restore();
+        if (failure) {
+            try {
+                std::rethrow_exception(failure);
+            } catch (const std::exception& e) {
+                const std::string message =
+                    std::string("amber: terminating after uncaught exception: ") + e.what() + "\n";
+                ::write(STDERR_FILENO, message.data(), message.size());
+            } catch (...) {
+                const char* message =
+                    "amber: terminating after an uncaught non-standard exception\n";
+                ::write(STDERR_FILENO, message, std::strlen(message));
+            }
+        }
+        std::signal(SIGABRT, SIG_DFL);
+        std::raise(SIGABRT);
         _exit(128 + SIGABRT);
     });
 }

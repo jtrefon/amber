@@ -38,6 +38,10 @@ to the global config and provider store.
    “auto” instead of pinning the seeded value.
 5. Connection test probes the selected provider, not the active connection.
 6. `/provider delete` asks for confirmation and refuses the active provider.
+7. A rejected or expired key is edited in this same form. `/provider <name>`
+   opens it only while the key is missing. A 401/403 reopens it, and confirming
+   the rejected token does not save or count as a repair. `/provider edit` is
+   the manual path for a stored key.
 
 ---
 
@@ -87,6 +91,18 @@ to the global config and provider store.
 - **Input**: Enter
 - **Expected**: `cmd_provider("openrouter")` → `cfg_.apply_provider("openrouter")` → sets `api_base`, `model`. Saves global config.
 - **On failure**: Unknown provider name.
+
+#### [SU-07] A rejected key is replaced in the provider editor
+
+- **Given**: The active provider's key was refused (HTTP 401/403)
+- **Input**: The 401 prompt
+- **Expected**: The provider editor opens (`Replace API key`), not a second
+  two-field dialog. Enter on the seeded key leaves the form open. A different
+  key is saved and returned to the waiting turn. Esc cancels.
+- **On failure**: The prompt confirms the rejected key, the one-shot repair
+  retries it, and the editor does not come back.
+- **Regression guard**: `replaces_rejected_key_refuses_the_token_the_server_just_refused`,
+  `agent_loop_auth_401_same_key_is_not_a_repair`
 
 ---
 
