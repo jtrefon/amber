@@ -2232,8 +2232,17 @@ void SlashDispatcher::cmd_model_set(const std::string& arg) {
     tui_.cfg_.model = arg;
     tui_.cfg_.model_explicit = true;
     agent::apply_model_capabilities(tui_.cfg_, choice.caps);
-    if (tui_.win().agent)
+    if (tui_.win().agent) {
         tui_.win().agent->set_model(arg, choice.caps);
+        // The gauge and the next launch read cfg_, not only the agent. A model
+        // change clears a pin inside the agent; saving the old pin here would
+        // put it straight back.
+        if (const auto now = tui_.win().agent->config_snapshot()) {
+            tui_.cfg_.context_size = now->context_size;
+            tui_.cfg_.context_explicit = now->context_explicit;
+            tui_.cfg_.context_limit = now->context_limit;
+        }
+    }
     std::string global = agent::global_config_path();
     tui_.cfg_.save_global(global);
     tui_.providers_->remember_model(tui_.cfg_.provider_name, arg);

@@ -958,6 +958,13 @@ void RenderEngine::tick_clock() {
     present_frame(false);
 }
 
+void RenderEngine::tick_status() {
+    dirty_ = true;
+    begin_frame();
+    draw_status_bar();
+    present_frame(false);
+}
+
 namespace {
 
 int role_pair(input_line_layout::Role r) {

@@ -116,6 +116,11 @@ public:
     // schedules anything itself: segments are pure reads of the moment they
     // are painted.
     void tick_clock();
+    // Repaint the status row without touching the transcript. A wallet fetch
+    // finishes on a detached thread after the turn has gone idle; the clock
+    // tick does not draw this row, so the new reading would sit until the
+    // next key.
+    void tick_status();
     void draw_input(const std::string& s, size_t cursor = 0, const std::string& shadow = "");
     void draw_drawer(const std::string& input);
     void sync_chat_canvas(bool show_working) const;

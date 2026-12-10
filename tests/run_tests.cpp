@@ -2536,6 +2536,71 @@ TEST(probe_parse_model_list_malformed) {
     ASSERT(agent::make_dialect("openai")->parse_model_list_response(R"({"data":[]})").empty());
 }
 
+// subq-savant advertises only the Responses API. A chat-completions body is
+// what the gateway translates into the input/N/output 400.
+TEST(responses_only_model_uses_the_native_request) {
+    const std::string listing =
+        R"({"data":[{"id":"subq-savant-1.4-free","limit":{"context":4194304},)"
+        R"("api":{"responses":{"base_url":"https://opencode.ai/inference/go/openai/v1"}}},)"
+        R"({"id":"deepseek-v4.1-flash","api":{"chat-completions":{}}}]})";
+    auto d = agent::make_dialect("openai");
+    auto models = d->parse_model_list_response(listing);
+    ASSERT_EQ(models.size(), 2u);
+    ASSERT_EQ(models[0].api, std::string("responses"));
+    ASSERT_EQ(models[0].api_base, std::string("https://opencode.ai/inference/go/openai/v1"));
+    ASSERT(models[1].api.empty());
+
+    auto info = d->parse_models_response(listing, "subq-savant-1.4-free");
+    ASSERT_EQ(info.api, std::string("responses"));
+
+    agent::Config cfg;
+    cfg.api_base = "https://opencode.ai/zen/go/v1";
+    cfg.model = "subq-savant-1.4-free";
+    cfg.model_api = "responses";
+    cfg.model_api_base = models[0].api_base;
+    ASSERT_EQ(d->chat_url(cfg),
+              std::string("https://opencode.ai/inference/go/openai/v1/responses"));
+
+    agent::Message user;
+    user.role = "user";
+    user.content = "hi";
+    agent::Message tool;
+    tool.role = "tool";
+    tool.tool_call_id = "call_1";
+    tool.content = "status=ok";
+    class ProbeTool : public agent::Tool {
+    public:
+        std::string name() const noexcept override { return "bash"; }
+        std::string description() const noexcept override { return "run"; }
+        agent::json parameters_schema() const override { return agent::json::object(); }
+        agent::ToolResult execute(const agent::json&) const override { return {true, "", ""}; }
+    };
+    std::vector<std::shared_ptr<agent::Tool>> tools{std::make_shared<ProbeTool>()};
+    json body = d->build_chat_body(cfg, {user, tool}, tools, true);
+    ASSERT(!body.contains("messages"));
+    ASSERT_EQ(body["input"][0]["content"].get<std::string>(), "hi");
+    ASSERT_EQ(body["input"][1]["type"].get<std::string>(), "function_call_output");
+    ASSERT(body["input"][1]["output"].is_string());
+    ASSERT_EQ(body["tools"][0]["name"].get<std::string>(), "bash");
+    ASSERT(!body["tools"][0].contains("function"));
+
+    const std::string raw =
+        R"({"output":[{"type":"message","content":[{"type":"output_text","text":"hello"}]},)"
+        R"({"type":"function_call","name":"bash","call_id":"c1","arguments":"{}"}]})";
+    agent::Message parsed = d->parse_completion(raw);
+    ASSERT_EQ(parsed.content, std::string("hello"));
+    ASSERT_EQ(parsed.finish_reason, std::string("tool_calls"));
+    ASSERT_EQ(parsed.tool_calls[0]["function"]["name"].get<std::string>(), "bash");
+
+    agent::Message streamed;
+    auto decoder = d->make_decoder(streamed, [](const agent::StreamChunk&) {}, "");
+    const std::string ev =
+        "data: {\"type\":\"response.output_text.delta\",\"delta\":\"yo\"}\n\n";
+    decoder->on_write(ev.c_str(), ev.size(), 1);
+    decoder->finalize();
+    ASSERT_EQ(streamed.content, std::string("yo"));
+}
+
 // A gateway that lists `anthropic/claude-*` often reports only the id. The
 // documented family fills limits and the thinking contract, so the picker and
 // the request are not left blank; a non-Claude id stays unknown.

@@ -577,34 +577,37 @@ TEST(agent_set_model_carries_capabilities) {
     ASSERT(snapshot->model_supported_parameters.empty());
 }
 
-// A user pin survives a model switch, a provider switch and a catalogue push.
+// A pin stays across a provider switch and a catalogue push of the same model.
+// Changing to a model that reports its own window adopts that window.
 TEST(agent_user_pin_survives_context_resolution) {
     agent::Workspace::set_root(cwd());
     agent::Config cfg = loop_cfg();
+    cfg.model = "big";
     cfg.context_size = 200000;
     cfg.context_explicit = true;
     agent::ToolRegistry reg;
     auto fake = std::make_unique<agent_test::FakeLLMClient>();
     agent::Agent ag(cfg, reg, {}, agent::AgentDeps{{}, {}, {}, {}, std::move(fake), {}, {}});
 
-    ag.set_model("big", caps(524288));
+    agent::Config resolved = cfg;
+    resolved.provider_name = "other";
+    resolved.context_size = 0;
+    ag.set_provider(resolved, "big");
     auto snapshot = ag.config_snapshot();
     ASSERT(snapshot != nullptr);
     ASSERT_EQ(snapshot->context_size, 200000);
     ASSERT_TRUE(snapshot->context_explicit);
 
-    agent::Config resolved = cfg;
-    resolved.provider_name = "other";
-    resolved.context_size = 0;
-    ag.set_provider(resolved, "big");
-    snapshot = ag.config_snapshot();
-    ASSERT(snapshot != nullptr);
-    ASSERT_EQ(snapshot->context_size, 200000);
-
     ag.set_context_window(1);
     snapshot = ag.config_snapshot();
     ASSERT(snapshot != nullptr);
     ASSERT_EQ(snapshot->context_size, 200000);
+
+    ag.set_model("bigger", caps(1000000));
+    snapshot = ag.config_snapshot();
+    ASSERT(snapshot != nullptr);
+    ASSERT_EQ(snapshot->context_size, 1000000);
+    ASSERT_FALSE(snapshot->context_explicit);
 }
 
 // The server's loaded window is a ceiling. A pin may ask for less, never more:
@@ -699,9 +702,9 @@ TEST(agent_set_provider_adopts_the_profile_connection) {
     ASSERT_FALSE(snapshot->model_explicit);
 }
 
-// A user pin is independent of the catalogue: it survives a model switch, and
-// clearing it resolves the CURRENT model's known window (0 when unknown), not
-// the pin it replaced.
+// A pin lowers the model it was set on. Selecting a different model adopts
+// that model's window; clearing a pin resolves the current model's known
+// window, not the pin it replaced.
 TEST(agent_pin_and_clear_context_window) {
     agent::Workspace::set_root(cwd());
     agent::Config cfg = loop_cfg();
@@ -720,12 +723,20 @@ TEST(agent_pin_and_clear_context_window) {
     ASSERT_EQ(snapshot->context_size, 32768);
     ASSERT_TRUE(snapshot->context_explicit);
 
-    ag.set_model("second", caps(524288));
+    // Same model: the pin stays.
+    ag.set_model("first", caps(65536));
     snapshot = ag.config_snapshot();
     ASSERT(snapshot != nullptr);
     ASSERT_EQ(snapshot->context_size, 32768);
     ASSERT_TRUE(snapshot->context_explicit);
 
+    ag.set_model("second", caps(524288));
+    snapshot = ag.config_snapshot();
+    ASSERT(snapshot != nullptr);
+    ASSERT_EQ(snapshot->context_size, 524288);
+    ASSERT_FALSE(snapshot->context_explicit);
+
+    ag.pin_context_window(32768);
     ag.clear_context_pin();
     snapshot = ag.config_snapshot();
     ASSERT(snapshot != nullptr);

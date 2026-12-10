@@ -166,7 +166,7 @@ public:
             std::make_unique<PromptBlockCapability>("block", priority_, [this] { return text_; }));
         caps.push_back(std::make_unique<StatusSegmentCapability>(
             "block_seg", priority_, /*drop_priority=*/0,
-            [this](const StatusSnapshot&) { return StatusText{text_, StatusTone::Dim}; }));
+            [this](const StatusSnapshot&) { return StatusText{text_, StatusTone::Dim, {}}; }));
         return caps;
     }
 
@@ -3940,6 +3940,33 @@ TEST(wallet_segment_shows_closest_window) {
     ASSERT(seg->runs[1].tone == StatusTone::Hot);
     ASSERT(seg->runs[3].tone == StatusTone::Dim);
     ASSERT(seg->runs[5].tone == StatusTone::Dim);
+}
+
+TEST(wallet_meter_shows_a_fractional_first_percent) {
+    ScratchConfig scratch("wallet_first_percent");
+    Fixture f;
+    QuotaProbePlugin::fixed_snapshot = WalletSnapshot{};
+    WalletWindow window;
+    window.label = "5h";
+    window.percent_used = 0.4;
+    QuotaProbePlugin::fixed_snapshot.windows = {window};
+
+    PluginRuntime runtime(f.tools, f.cfg, f.ws);
+    runtime.add(std::make_shared<QuotaProbePlugin>());
+    runtime.start();
+    Config live;
+    live.provider_name = "quotaprobe";
+    live.api_key = "key";
+    runtime.attach_config(live);
+    runtime.perform_wallet_refresh();
+
+    std::optional<StatusSegment> seg;
+    for (const auto& s : runtime.status().render(StatusSnapshot{}))
+        if (s.id == "wallet")
+            seg = s;
+    ASSERT(seg.has_value());
+    ASSERT_EQ(seg->text, std::string("[1%h]"));
+    ASSERT(seg->tone == StatusTone::Dim);
 }
 
 TEST(wallet_meter_steps_through_yellow_amber_and_red) {

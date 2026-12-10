@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <filesystem>
 #include <fstream>
 #include <stdexcept>
@@ -445,6 +446,16 @@ void append_run(StatusText& out, std::string text, StatusTone tone) {
     out.runs.push_back(StatusRun{std::move(text), tone});
 }
 
+// The bar is whole percents. A fraction under 1 is the first percent the
+// provider has started to count; truncating it paints 0 until the window
+// crosses 1.0, which is the reading the user just watched stay stuck.
+int meter_percent(double percent) {
+    if (percent <= 0)
+        return 0;
+    const int rounded = static_cast<int>(std::lround(percent));
+    return rounded < 1 ? 1 : rounded;
+}
+
 StatusText meter_text(const std::vector<WalletWindow>& windows) {
     std::vector<MeterReading> readings;
     for (const auto& window : windows) {
@@ -453,8 +464,9 @@ StatusText meter_text(const std::vector<WalletWindow>& windows) {
             continue;
         MeterReading reading;
         reading.rank = window_duration_rank(window.label);
-        reading.body = std::to_string(static_cast<int>(window.percent_used)) + "%" + letter;
-        reading.tone = meter_tone(window.percent_used);
+        const int shown = meter_percent(window.percent_used);
+        reading.body = std::to_string(shown) + "%" + letter;
+        reading.tone = meter_tone(shown);
         readings.push_back(std::move(reading));
     }
     if (readings.empty())

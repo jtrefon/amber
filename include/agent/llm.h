@@ -87,6 +87,11 @@ struct ServerInfo {
     std::vector<std::string> supported_parameters;
     std::string verbosity;                     // advertised default, empty when silent
     std::vector<std::string> verbosity_levels; // advertised levels, empty when silent
+    // "responses" when the listing's only text API is the Responses API.
+    // Empty means chat completions. `api_base` is that API's own base when
+    // the listing names one; empty keeps the provider base.
+    std::string api;
+    std::string api_base;
 };
 
 // The completion ask the model will actually accept: the configured budget
@@ -132,6 +137,10 @@ struct ModelInfo {
     std::vector<std::string> supported_parameters;
     std::string verbosity;
     std::vector<std::string> verbosity_levels;
+    // "responses" when this entry has no chat-completions API. `api_base` is
+    // the responses base the listing named.
+    std::string api;
+    std::string api_base;
 };
 
 // The capability set a model hand-off carries. A struct rather than another
@@ -145,16 +154,18 @@ struct ModelCapabilities {
     std::vector<std::string> supported_parameters;
     std::string verbosity;
     std::vector<std::string> verbosity_levels;
+    std::string api;
+    std::string api_base;
 };
 
 inline ModelCapabilities capabilities_of(const ModelInfo& m) {
     return {m.context,   m.max_output,      m.reasoning, m.line, m.supported_parameters,
-            m.verbosity, m.verbosity_levels};
+            m.verbosity, m.verbosity_levels, m.api,      m.api_base};
 }
 
 inline ModelCapabilities capabilities_of(const ServerInfo& s) {
-    return {s.context_size,         s.max_output, s.reasoning,       s.line,
-            s.supported_parameters, s.verbosity,  s.verbosity_levels};
+    return {s.context_size,         s.max_output, s.reasoning,       s.line, s.supported_parameters,
+            s.verbosity,            s.verbosity_levels, s.api, s.api_base};
 }
 
 inline ModelCapabilities capabilities_of(const Config& c) {
@@ -164,12 +175,14 @@ inline ModelCapabilities capabilities_of(const Config& c) {
             c.model_line,
             c.model_supported_parameters,
             c.model_verbosity,
-            c.model_verbosity_levels};
+            c.model_verbosity_levels,
+            c.model_api,
+            c.model_api_base};
 }
 
 inline bool has_capabilities(const ModelCapabilities& c) {
     return c.context > 0 || c.max_output > 0 || c.reasoning.supported || !c.line.empty() ||
-           !c.supported_parameters.empty();
+           !c.supported_parameters.empty() || !c.api.empty();
 }
 
 // Documented Claude family defaults. A listing is authoritative; these fill
@@ -378,6 +391,8 @@ inline void apply_model_capabilities(Config& cfg, const ModelCapabilities& c) {
     cfg.model_reasoning = c.reasoning;
     cfg.model_verbosity = c.verbosity;
     cfg.model_verbosity_levels = c.verbosity_levels;
+    cfg.model_api = c.api;
+    cfg.model_api_base = c.api_base;
 }
 
 // The reasoning levels the protocol understands. A listing narrows this set;
