@@ -110,6 +110,15 @@ TEST(status_registry_skips_segments_that_decline) {
     ASSERT_TRUE(out[0].tone == StatusTone::Good);
 }
 
+TEST(status_text_partial_init_leaves_runs_empty) {
+    // The default initializer on `runs` is what keeps StatusText{"x", tone}
+    // a fully-initialized aggregate under -Wmissing-field-initializers.
+    const StatusText t{"x", StatusTone::Good};
+    ASSERT_EQ(t.text, std::string("x"));
+    ASSERT_TRUE(t.tone == StatusTone::Good);
+    ASSERT_TRUE(t.runs.empty());
+}
+
 TEST(status_registry_carries_drop_priority) {
     StatusRegistry registry;
     registry.add("plug", "keep", 100, 0,
