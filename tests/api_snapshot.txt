@@ -397,7 +397,7 @@ agent::StatusSnapshot | std::string reasoning_effort;
 agent::StatusSnapshot | std::string running_tool;
 agent::StatusText | StatusTone tone = StatusTone::Dim;
 agent::StatusText | std::string text;
-agent::StatusText | std::vector<StatusRun> runs;
+agent::StatusText | std::vector<StatusRun> runs = std::vector<StatusRun>();
 agent::StatusTone::Accent
 agent::StatusTone::Banner
 agent::StatusTone::Crit

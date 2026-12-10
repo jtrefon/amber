@@ -129,7 +129,7 @@ struct StatusText {
     // When non-empty, the painter draws these in order and `text` is their
     // concatenation, so width measurement and a host that ignores runs still
     // see the whole segment.
-    std::vector<StatusRun> runs;
+    std::vector<StatusRun> runs = std::vector<StatusRun>();
 };
 
 // Tokens the session has spent, summed over completed exchanges. A compaction

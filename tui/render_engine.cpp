@@ -373,7 +373,7 @@ std::vector<RenderEngine::Seg> RenderEngine::bar_segments() const {
         const int drop = segment.id == "mode" ? 0 : segment.drop_priority;
         Seg seg{std::move(segment.text), tone_pair(segment.tone), drop, segment.align, segment.id};
         for (const auto& run : segment.runs)
-            seg.spans.push_back({run.text, tone_pair(run.tone)});
+            seg.spans.emplace_back(run.text, tone_pair(run.tone));
         segs.push_back(std::move(seg));
     }
     // Reserve the global queue slot even at zero so submitting a prompt cannot
