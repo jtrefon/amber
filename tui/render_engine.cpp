@@ -351,6 +351,8 @@ int RenderEngine::tone_pair(agent::StatusTone tone) {
         return P_GAUGE_OK;
     case agent::StatusTone::Warn:
         return P_GAUGE_WARN;
+    case agent::StatusTone::Hot:
+        return P_GAUGE_HOT;
     case agent::StatusTone::Crit:
         return P_GAUGE_CRIT;
     case agent::StatusTone::Accent:
@@ -369,8 +371,10 @@ std::vector<RenderEngine::Seg> RenderEngine::bar_segments() const {
         if (segment.zone != agent::StatusZone::Bottom)
             continue;
         const int drop = segment.id == "mode" ? 0 : segment.drop_priority;
-        segs.push_back(
-            {std::move(segment.text), tone_pair(segment.tone), drop, segment.align, segment.id});
+        Seg seg{std::move(segment.text), tone_pair(segment.tone), drop, segment.align, segment.id};
+        for (const auto& run : segment.runs)
+            seg.spans.push_back({run.text, tone_pair(run.tone)});
+        segs.push_back(std::move(seg));
     }
     // Reserve the global queue slot even at zero so submitting a prompt cannot
     // displace the other segments. Use the banner's own background.
@@ -470,6 +474,15 @@ constexpr int kGaugeShineCells = 3;
 // Paint `s` at x within the budget, clipping by display columns; advances x.
 void RenderEngine::put_segment(int y, int budget, int& x, const std::string& s, int pair) {
     put_span(y, budget, x, s, pair, 0);
+}
+
+void RenderEngine::paint_segment(int y, int budget, int& x, const Seg& segment) {
+    if (segment.spans.empty()) {
+        put_segment(y, budget, x, segment.text, segment.pair);
+        return;
+    }
+    for (const auto& span : segment.spans)
+        put_segment(y, budget, x, span.text, span.pair);
 }
 
 void RenderEngine::put_wsegment(int y, int budget, int& x, const std::wstring& ws, int pair) {
@@ -648,7 +661,7 @@ void RenderEngine::draw_right_zone(int y, int w, int right_w, const std::vector<
     for (size_t i = 0; i < right_zone.size(); ++i) {
         if (i)
             ++rx;
-        put_segment(y, w, rx, right_zone[i].text, right_zone[i].pair);
+        paint_segment(y, w, rx, right_zone[i]);
     }
 }
 
@@ -682,7 +695,7 @@ void RenderEngine::draw_status_bar() {
     for (const auto& s : plan.left) {
         if (x > 0 && x < left_budget)
             ++x;
-        put_segment(y, left_budget, x, s.text, s.pair);
+        paint_segment(y, left_budget, x, s);
     }
 
     draw_ctx_gauge(y, budget, x, window, ctx_used, frac);

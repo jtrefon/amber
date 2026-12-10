@@ -3933,9 +3933,54 @@ TEST(wallet_segment_shows_closest_window) {
     };
     auto seg = find_wallet();
     ASSERT(seg.has_value());
-    ASSERT(seg->text.find("80%") != std::string::npos);
-    ASSERT(seg->text.find("5h") != std::string::npos);
-    ASSERT(seg->tone == StatusTone::Warn);
+    ASSERT_EQ(seg->text, std::string("[80%h | 30%w | 20%m]"));
+    ASSERT(seg->tone == StatusTone::Hot);
+    ASSERT_EQ(seg->runs.size(), 7u);
+    ASSERT_EQ(seg->runs[1].text, std::string("80%h"));
+    ASSERT(seg->runs[1].tone == StatusTone::Hot);
+    ASSERT(seg->runs[3].tone == StatusTone::Dim);
+    ASSERT(seg->runs[5].tone == StatusTone::Dim);
+}
+
+TEST(wallet_meter_steps_through_yellow_amber_and_red) {
+    ScratchConfig scratch("wallet_tones");
+    Fixture f;
+    auto paint = [](double percent) {
+        WalletSnapshot snap;
+        WalletWindow window;
+        window.label = "5h";
+        window.percent_used = percent;
+        snap.windows = {window};
+        QuotaProbePlugin::fixed_snapshot = snap;
+    };
+    PluginRuntime runtime(f.tools, f.cfg, f.ws);
+    runtime.add(std::make_shared<QuotaProbePlugin>());
+    runtime.start();
+    Config live;
+    live.provider_name = "quotaprobe";
+    live.api_key = "key";
+    runtime.attach_config(live);
+
+    const auto tone_at = [&](double percent) {
+        paint(percent);
+        runtime.perform_wallet_refresh();
+        const std::string needle = std::to_string(static_cast<int>(percent)) + "%h";
+        StatusTone found = static_cast<StatusTone>(-1);
+        agent::test::wait_until([&] {
+            for (const auto& s : runtime.status().render(StatusSnapshot{})) {
+                if (s.id == "wallet" && s.text.find(needle) != std::string::npos) {
+                    found = s.tone;
+                    return true;
+                }
+            }
+            return false;
+        });
+        return found;
+    };
+    ASSERT(tone_at(69.0) == StatusTone::Dim);
+    ASSERT(tone_at(70.0) == StatusTone::Warn);
+    ASSERT(tone_at(80.0) == StatusTone::Hot);
+    ASSERT(tone_at(90.0) == StatusTone::Crit);
 }
 
 TEST(wallet_segment_breaks_ties_by_shortest_label) {
@@ -3967,7 +4012,7 @@ TEST(wallet_segment_breaks_ties_by_shortest_label) {
     };
     auto seg = find_wallet();
     ASSERT(seg.has_value());
-    ASSERT(seg->text.find("5h") != std::string::npos);
+    ASSERT_EQ(seg->text, std::string("[50%h | 50%w]"));
 }
 
 TEST(wallet_segment_hides_when_disabled) {

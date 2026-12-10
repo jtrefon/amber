@@ -187,6 +187,9 @@ private:
     // A status segment is the L1 layout's type: the bar is laid out purely
     // (status_bar_layout) and this class only paints the plan.
     using Seg = status_bar_layout::Segment;
+    // A segment with spans is painted run by run; otherwise the whole text
+    // uses one pair.
+    void paint_segment(int y, int budget, int& x, const Seg& segment);
     std::vector<Seg> bar_segments() const;
     std::vector<Seg> top_segments() const;
     std::vector<top_bar::Tab> top_tabs() const;

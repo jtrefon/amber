@@ -154,7 +154,7 @@ TEST(core_segments_render_the_expected_bar) {
     auto registry = core_registry();
     auto out = registry.render(base_snapshot());
 
-    ASSERT_EQ(text_of(out, "window"), std::string("[s2/3]"));
+    ASSERT_EQ(text_of(out, "window"), std::string("[2/3]"));
     // One cell: the provider is INSIDE it, separated by "|". "kilo-auto" is the
     // model id's VENDOR segment, so the bar naming no provider made it read as
     // if the vendor were the provider.

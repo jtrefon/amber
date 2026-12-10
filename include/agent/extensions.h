@@ -109,15 +109,27 @@ private:
 enum class StatusTone : std::uint8_t {
     Dim,    // secondary information
     Good,   // healthy / active
-    Warn,   // needs attention
-    Crit,   // at a limit
+    Warn,   // needs attention (around 70%)
+    Hot,    // high, short of the limit (around 80%; the host paints this amber)
+    Crit,   // at a limit (around 90%)
     Accent, // highlighted state the user chose
     Banner, // leading identity tag
+};
+
+// One coloured run inside a segment. The bar paints a segment in a single tone
+// unless `runs` is set, which is how a meter colours each reading on its own.
+struct StatusRun {
+    std::string text;
+    StatusTone tone = StatusTone::Dim;
 };
 
 struct StatusText {
     std::string text;
     StatusTone tone = StatusTone::Dim;
+    // When non-empty, the painter draws these in order and `text` is their
+    // concatenation, so width measurement and a host that ignores runs still
+    // see the whole segment.
+    std::vector<StatusRun> runs;
 };
 
 // Tokens the session has spent, summed over completed exchanges. A compaction
@@ -240,6 +252,7 @@ struct StatusSegment {
     int drop_priority = 0; // higher drops first when the bar is too narrow
     StatusAlign align = StatusAlign::Left;
     StatusZone zone = StatusZone::Bottom;
+    std::vector<StatusRun> runs;
 };
 
 // The status bar is composed from these, never from a hardcoded list: amber's

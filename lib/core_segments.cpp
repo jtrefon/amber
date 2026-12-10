@@ -61,7 +61,10 @@ std::unique_ptr<Capability> segment(const char* id, int priority, int drop_prior
 }
 
 StatusText render_window(const StatusSnapshot& s) {
-    return StatusText{"[s" + compact::count(s.window_index) + "/" + compact::count(s.window_count) +
+    // The leading "s" named a session when the cell also counted background
+    // queues. Those moved to their own readout, so the letter only confused
+    // the count of open windows.
+    return StatusText{"[" + compact::count(s.window_index) + "/" + compact::count(s.window_count) +
                           "]",
                       StatusTone::Banner};
 }

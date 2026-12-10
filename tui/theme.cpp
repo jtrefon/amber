@@ -45,6 +45,7 @@ constexpr PairRole kRoleMap[] = {
     {P_BRAND, Role::Brand},
     {P_GAUGE_OK, Role::GaugeOk},
     {P_GAUGE_WARN, Role::GaugeWarn},
+    {P_GAUGE_HOT, Role::GaugeHot},
     {P_GAUGE_CRIT, Role::GaugeCrit},
     {P_BAR_DIM, Role::GaugeTrack},
     {P_GAUGE_OK_HI, Role::GaugeBright},
@@ -145,6 +146,7 @@ void apply_amber(Theme& theme) {
     set(Role::Brand, role(Color::Amber, Color::Blue, true));
     set(Role::GaugeOk, role(Color::Green, Color::Blue));
     set(Role::GaugeWarn, role(Color::Yellow, Color::Blue));
+    set(Role::GaugeHot, role(Color::Amber, Color::Blue));
     set(Role::GaugeCrit, role(Color::Red, Color::Blue));
     set(Role::GaugeTrack, role(Color::Cyan, Color::Blue));
     set(Role::GaugeBright, role(Color::White, Color::Blue));
@@ -185,6 +187,7 @@ void apply_modern(Theme& theme) {
     set(Role::Brand, role(Color::Magenta, Color::Blue, true));
     set(Role::GaugeOk, role(Color::Green, Color::Blue, true));
     set(Role::GaugeWarn, role(Color::Yellow, Color::Blue, true));
+    set(Role::GaugeHot, role(Color::Amber, Color::Blue, true));
     set(Role::GaugeCrit, role(Color::Red, Color::Blue, true));
     set(Role::GaugeTrack, role(Color::Cyan, Color::Blue));
     set(Role::GaugeBright, role(Color::White, Color::Blue, true));
@@ -254,6 +257,7 @@ void apply_high_contrast(Theme& theme) {
     set(Role::Brand, role(Color::Black, Color::White, true));
     set(Role::GaugeOk, role(Color::Black, Color::White));
     set(Role::GaugeWarn, role(Color::Black, Color::White, true));
+    set(Role::GaugeHot, role(Color::Black, Color::White, true));
     set(Role::GaugeCrit, role(Color::Black, Color::White, true));
     set(Role::GaugeTrack, role(Color::Black, Color::White, false, true));
     set(Role::GaugeBright, role(Color::Black, Color::White, true));
@@ -291,6 +295,7 @@ void apply_monochrome(Theme& theme) {
     set(Role::Brand, brand);
     set(Role::GaugeOk, banner);
     set(Role::GaugeWarn, banner);
+    set(Role::GaugeHot, banner);
     RoleStyle crit = banner;
     crit.bold = true;
     set(Role::GaugeCrit, crit);
