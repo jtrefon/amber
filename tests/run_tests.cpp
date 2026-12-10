@@ -2782,6 +2782,90 @@ TEST(openai_stream_keeps_the_object_arguments_it_already_has) {
     ASSERT_EQ(arguments, std::string("{\"cmd\":\"ls\"}"));
 }
 
+// Events the Responses decoder cannot use must be ignored without disturbing
+// the turn: no type, a non-string type, a foreign type, a text delta with no
+// string payload, an item that is not a function call, and a terminal event
+// that arrives twice.
+TEST(responses_stream_ignores_events_it_cannot_use) {
+    auto d = agent::make_dialect("openai");
+    agent::Message out;
+    auto decoder = d->make_decoder(out, [](const agent::StreamChunk&) {}, "");
+    const char* events[] = {
+        "data: {\"type\":7}\n\n",
+        "data: {\"type\":\"ping\"}\n\n",
+        "data: {\"type\":\"response.output_text.delta\"}\n\n",
+        "data: {\"type\":\"response.output_text.delta\",\"delta\":9}\n\n",
+        "data: {\"type\":\"response.output_text.delta\",\"delta\":\"ok\"}\n\n",
+        "data: {\"type\":\"response.output_item.added\",\"item\":{\"type\":\"message\"}}\n\n",
+        "data: {\"type\":\"response.completed\",\"response\":{\"usage\":{"
+        "\"input_tokens\":\"many\",\"output_tokens\":true}}}\n\n",
+        "data: {\"type\":\"response.completed\",\"response\":{}}\n\n",
+    };
+    for (const char* ev : events)
+        decoder->on_write(ev, std::string(ev).size(), 1);
+    decoder->finalize();
+    ASSERT_EQ(out.content, std::string("ok"));
+    ASSERT(out.tool_calls.is_null());
+}
+
+// Both usage detail blocks may report the cache counters; the first one that
+// carries a value wins and the second must not overwrite it.
+TEST(responses_usage_reads_both_detail_blocks) {
+    auto d = agent::make_dialect("openai");
+    agent::Message out;
+    auto decoder = d->make_decoder(out, [](const agent::StreamChunk&) {}, "");
+    const std::string ev =
+        "data: {\"type\":\"response.completed\",\"response\":{\"usage\":{"
+        "\"input_tokens\":10,\"output_tokens\":2,"
+        "\"prompt_tokens_details\":{\"cached_tokens\":7,\"cache_write_tokens\":12},"
+        "\"input_tokens_details\":{\"cached_tokens\":9}}}}\n\n";
+    decoder->on_write(ev.c_str(), ev.size(), 1);
+    decoder->finalize();
+    ASSERT_EQ(decoder->prompt_tokens(), 10L);
+    ASSERT_EQ(decoder->completion_tokens(), 2L);
+    ASSERT_EQ(decoder->cache_read_tokens(), 7L);
+    ASSERT_EQ(decoder->cache_write_tokens(), 12L);
+}
+
+// A provider that sends both reasoning names keeps both, and the turn remembers
+// the first one it saw.
+TEST(completion_reads_both_reasoning_keys) {
+    const std::string raw =
+        R"({"choices":[{"message":{"role":"assistant","content":"hi","reasoning_content":"one","reasoning":"two"},"finish_reason":"stop"}]})";
+    agent::Message m = agent::make_dialect("openai")->parse_completion(raw);
+    ASSERT_EQ(m.reasoning, std::string("onetwo"));
+    ASSERT_EQ(m.reasoning_field, std::string("reasoning_content"));
+}
+
+// A listing entry may describe the Responses API loosely: a bare flag, an empty
+// node, or a node whose base_url is not a string. None of those should invent a
+// base URL.
+TEST(model_listing_handles_partial_responses_api_nodes) {
+    const std::string listing = R"({"data":[{"id":"a","api":{"responses":true}},)"
+                                R"({"id":"b","api":{"responses":{}}},)"
+                                R"({"id":"c","api":{"responses":{"base_url":5}}},)"
+                                R"({"id":"d","api":{"responses":{"base_url":"https://x/v1"}}},)"
+                                R"({"id":"e","api":{"chat-completions":{},"responses":{}}}]})";
+    auto models = agent::make_dialect("openai")->parse_model_list_response(listing);
+    ASSERT_EQ(models.size(), 5u);
+    for (std::size_t i = 0; i < 4; ++i)
+        ASSERT_EQ(models[i].api, std::string("responses"));
+    ASSERT(models[0].api_base.empty());
+    ASSERT(models[1].api_base.empty());
+    ASSERT(models[2].api_base.empty());
+    ASSERT_EQ(models[3].api_base, std::string("https://x/v1"));
+    ASSERT(models[4].api.empty());
+}
+
+// A base URL pasted with a trailing slash must not double it before /responses.
+TEST(responses_url_trims_a_trailing_slash) {
+    auto d = agent::make_dialect("openai");
+    agent::Config cfg;
+    cfg.model_api = "responses";
+    cfg.model_api_base = "https://gateway.example/v1//";
+    ASSERT_EQ(d->chat_url(cfg), std::string("https://gateway.example/v1/responses"));
+}
+
 // A gateway that lists `anthropic/claude-*` often reports only the id. The
 // documented family fills limits and the thinking contract, so the picker and
 // the request are not left blank; a non-Claude id stays unknown.
