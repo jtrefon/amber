@@ -4024,6 +4024,111 @@ TEST(llm_streaming_captures_finish_reason) {
     ASSERT_EQ(m.content, "cut off");
 }
 
+// A gateway that loses its upstream answers 200 and then streams keep-alive
+// comments (and a bare [DONE]) until the client gives up. Nothing in that body
+// is a reply, so the decoder must report that no payload arrived; the transport
+// turns that into a retryable failure instead of the model appearing to say
+// nothing.
+TEST(llm_streaming_keepalive_only_has_no_payload) {
+    agent::Message m;
+    auto p = agent::make_dialect("openai")->make_decoder(m, [](const agent::StreamChunk&) {}, "");
+    const std::string sse = ": KILO PROCESSING\n\n: KILO PROCESSING\n\ndata: [DONE]\n\n";
+    p->on_write(sse.data(), sse.size(), 1);
+    p->finalize();
+
+    ASSERT_FALSE(p->saw_payload());
+    ASSERT(p->stream_error().empty());
+    ASSERT(m.content.empty());
+    ASSERT(m.tool_calls.is_null());
+}
+
+// A gateway can report the upstream failure as an SSE error event after a 200.
+// The decoder must keep it so the transport raises a real failure; dropping it
+// leaves an empty message that reads as a silent model.
+TEST(llm_streaming_error_event_is_reported) {
+    agent::Message m;
+    auto p = agent::make_dialect("openai")->make_decoder(m, [](const agent::StreamChunk&) {}, "");
+    agent::json detail = {{"message", "upstream exploded"}, {"type", "server_error"}};
+    agent::json evt = agent::json::object({{"error", detail}, {"error_type", "upstream_error"}});
+    const std::string sse = "data: " + evt.dump() + "\n\ndata: [DONE]\n\n";
+    p->on_write(sse.data(), sse.size(), 1);
+    p->finalize();
+
+    ASSERT_TRUE(p->saw_payload());
+    ASSERT(p->stream_error().find("upstream exploded") != std::string::npos);
+    ASSERT(p->stream_error().find("upstream_error") != std::string::npos);
+    ASSERT(m.content.empty());
+}
+
+// The error field has several shapes across gateways: a bare string, an
+// object without a message, a scalar, and a top-level `message` alongside an
+// empty error. Each has to produce readable text, and the first failure has to
+// win (a later event cannot rewrite the cause of the abort).
+TEST(llm_streaming_error_event_shapes) {
+    auto decode = [](const std::string& payload) {
+        agent::Message m;
+        auto p =
+            agent::make_dialect("openai")->make_decoder(m, [](const agent::StreamChunk&) {}, "");
+        const std::string sse = "data: " + payload + "\n\ndata: [DONE]\n\n";
+        p->on_write(sse.data(), sse.size(), 1);
+        p->finalize();
+        return p->stream_error();
+    };
+
+    ASSERT_EQ(decode(R"({"error":"boom"})"), std::string("boom"));
+    ASSERT(decode(R"({"error":{"type":"upstream_died"}})").find("upstream_died") !=
+           std::string::npos);
+    ASSERT_EQ(decode(R"({"error":42})"), std::string("42"));
+    ASSERT_EQ(decode(R"({"error":"","message":"fallback"})"), std::string("fallback"));
+
+    agent::Message m;
+    auto p = agent::make_dialect("openai")->make_decoder(m, [](const agent::StreamChunk&) {}, "");
+    const std::string sse = "data: {\"error\":\"first\"}\n\n"
+                            "data: {\"error\":\"second\"}\n\n"
+                            "data: [DONE]\n\n";
+    p->on_write(sse.data(), sse.size(), 1);
+    p->finalize();
+    ASSERT_EQ(p->stream_error(), std::string("first"));
+}
+
+// Keep-alive comments count as bytes for curl's low-speed watchdog, so a
+// stalled gateway could hold the request open forever. The decoder measures
+// progress itself: after the deadline without a real event it aborts the
+// write, which the transport maps to a retryable stall.
+TEST(llm_streaming_stalled_keepalives_abort_the_transfer) {
+    agent::Message m;
+    auto p = agent::make_dialect("openai")->make_decoder(m, [](const agent::StreamChunk&) {}, "");
+    p->set_progress_timeout_ms(5);
+
+    const std::string ping = ": KILO PROCESSING\n\n";
+    ASSERT_EQ(p->on_write(ping.data(), ping.size(), 1), ping.size());
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+
+    const std::string late = "data: {\"choices\":[{\"delta\":{\"content\":\"late\"}}]}\n\n";
+    ASSERT_EQ(p->on_write(late.data(), late.size(), 1), std::size_t(0));
+    ASSERT_TRUE(p->progress_expired());
+    ASSERT(m.content.empty());
+}
+
+// A non-positive deadline disables the watchdog (the transport's own no-bytes
+// timeout still applies). The switch exists so the default cannot be lowered
+// into a false positive without a way to turn it off.
+TEST(llm_streaming_progress_watchdog_can_be_disabled) {
+    agent::Message m;
+    auto p = agent::make_dialect("openai")->make_decoder(m, [](const agent::StreamChunk&) {}, "");
+    p->set_progress_timeout_ms(0);
+
+    const std::string ping = ": KILO PROCESSING\n\n";
+    ASSERT_EQ(p->on_write(ping.data(), ping.size(), 1), ping.size());
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+
+    const std::string data = "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\n";
+    ASSERT_EQ(p->on_write(data.data(), data.size(), 1), data.size());
+    p->finalize();
+    ASSERT_FALSE(p->progress_expired());
+    ASSERT_EQ(m.content, "ok");
+}
+
 // The stream decoder must survive being constructed with a plain `auto` lambda
 // sink. The constructor binds its ChunkSink member to the caller's sink
 // object; an `auto` lambda converts to a temporary std::function, so the

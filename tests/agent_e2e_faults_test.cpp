@@ -222,6 +222,24 @@ TEST(agent_fault_matrix_endpoint) {
                         "\n\n"};
         return r;
     };
+    // A dead upstream behind a gateway: HTTP 200, then keep-alive comments and
+    // a bare [DONE] with no event. The transport must treat it as a retryable
+    // transport failure instead of the model replying with nothing.
+    auto empty_stream = [] {
+        bench::EndpointReply r;
+        r.content_type = "text/event-stream";
+        r.sse_chunks = {": KILO PROCESSING\n\n", ": KILO PROCESSING\n\n", "data: [DONE]\n\n"};
+        return r;
+    };
+    // The same upstream failure, reported as an in-stream error event.
+    auto error_stream = [] {
+        bench::EndpointReply r;
+        r.content_type = "text/event-stream";
+        r.sse_chunks = {R"(data: {"error":{"message":"upstream exploded"}})"
+                        "\n\n",
+                        "data: [DONE]\n\n"};
+        return r;
+    };
     std::vector<Case> cases;
     cases.push_back({"429 retry", {status(429), reply("done")}, false, "done", 2});
     cases.push_back({"429 with retry-after", {status(429, 1), reply("done")}, false, "done", 2});
@@ -231,6 +249,8 @@ TEST(agent_fault_matrix_endpoint) {
     cases.push_back({"malformed JSON", {malformed()}, false, "malformed", 0});
     cases.push_back({"empty reply", {reply(""), reply("")}, false, "no usable reply", 0});
     cases.push_back({"truncated SSE", {truncated()}, true, "partial", 0});
+    cases.push_back({"empty SSE stream retry", {empty_stream(), reply("done")}, true, "done", 2});
+    cases.push_back({"in-stream error retry", {error_stream(), reply("done")}, true, "done", 2});
     cases.push_back({"exhausted retries",
                      {status(503), status(503), status(503), reply("done")},
                      false,
@@ -265,6 +285,41 @@ TEST(agent_fault_matrix_endpoint) {
         }
         endpoint.stop();
     }
+}
+
+// A 200 with no SSE payload must not be mistaken for a silent model: it is a
+// dead upstream behind the gateway, and the error text has to say so. This is
+// the direct proof that the retry policy sees a retryable ApiError (the matrix
+// above proves the retry then succeeds).
+TEST(gateway_empty_stream_is_a_retryable_failure) {
+    bench::EndpointReply empty;
+    empty.content_type = "text/event-stream";
+    empty.sse_chunks = {": KILO PROCESSING\n\n", "data: [DONE]\n\n"};
+    bench::ScriptedEndpoint endpoint({empty});
+    ASSERT(endpoint.start());
+
+    agent::Config cfg = fault_cfg();
+    cfg.api_base = endpoint.base_url();
+    cfg.model = "fake";
+    agent::HttpLLMClient client(cfg);
+    std::vector<agent::Message> messages(1);
+    messages[0].role = "user";
+    messages[0].content = "hi";
+    std::vector<std::shared_ptr<agent::Tool>> tools;
+    std::function<void(const agent::StreamChunk&)> sink;
+
+    bool threw = false;
+    try {
+        client.chat_stream(messages, tools, sink, nullptr);
+    } catch (const agent::ApiError& e) {
+        threw = true;
+        ASSERT(e.retryable);
+        ASSERT(std::string(e.what()).find("empty SSE stream") != std::string::npos);
+    } catch (const std::exception& e) {
+        std::cerr << "expected ApiError, got: " << e.what() << "\n";
+    }
+    ASSERT(threw);
+    endpoint.stop();
 }
 
 TEST(agent_fault_matrix_loop) {

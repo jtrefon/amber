@@ -199,6 +199,23 @@ void curl_exec(const Config& cfg, const Dialect& dialect, const std::string& pay
     }
 }
 
+// Try to learn context_size from an HTTP 400 overflow rejection. The rejection
+// is the runtime truth — it clamps even an explicitly configured window (e.g. a
+// model whose trained n_ctx exceeds the server's actual --ctx-size). The host
+// pulls the learned value via LLMClient::learned_context_size().
+void learn_context_size(Config& cfg, const Dialect& dialect, long status, const std::string& body) {
+    if (status != 400)
+        return;
+    int learned = dialect.context_overflow_hint(body);
+    if (learned <= 0)
+        return;
+    // Runtime fact, not a user override. LearnedWindowCapture reads the
+    // changed size, and the host clamps with it via learned_context_size();
+    // marking it explicit here would let a later save_global() freeze the
+    // server's n_ctx as a pin.
+    cfg.context_size = learned;
+}
+
 } // namespace
 
 HeaderList::~HeaderList() {
@@ -237,21 +254,7 @@ std::string post_completion(Config& cfg, const Dialect& dialect, const std::stri
     if (total)
         *total = out.total;
     if (out.status < 200 || out.status >= 300) {
-        // Try to learn context_size from HTTP 400 overflow errors. The
-        // rejection is the runtime truth — it clamps even an explicitly
-        // configured window (e.g. a model whose trained n_ctx exceeds the
-        // server's actual --ctx-size). The host pulls the learned value via
-        // LLMClient::learned_context_size().
-        if (out.status == 400) {
-            int learned = dialect.context_overflow_hint(response);
-            if (learned > 0) {
-                cfg.context_size = learned;
-                // Runtime fact, not a user override. LearnedWindowCapture reads
-                // the changed size, and the host clamps with it via
-                // learned_context_size(); marking it explicit here would let a
-                // later save_global() freeze the server's n_ctx as a pin.
-            }
-        }
+        learn_context_size(cfg, dialect, out.status, response);
         bool retryable = dialect.is_retryable(out.status, response);
         throw ApiError(out.status, retryable, describe_http_error(out.status, response),
                        out.retry_after_ms);
@@ -259,31 +262,66 @@ std::string post_completion(Config& cfg, const Dialect& dialect, const std::stri
     return response;
 }
 
+namespace {
+
+// Raise the decoder's recorded failure (a stalled stream or an in-stream
+// gateway error) as the retryable ApiError the retry policy understands.
+// Returns when the transport failure is not one the decoder can explain, so
+// the caller rethrows the original error.
+void raise_stream_failure(const StreamDecoder& decoder) {
+    if (decoder.progress_expired())
+        throw ApiError(504, true,
+                       "the LLM gateway stopped sending SSE events for " +
+                           std::to_string(decoder.progress_timeout_ms() / 1000) + "s");
+    if (!decoder.stream_error().empty())
+        throw ApiError(502, true,
+                       "the LLM gateway reported an error mid-stream: " + decoder.stream_error());
+}
+
+// A 2xx is not proof of a reply: a gateway in front of a dead upstream answers
+// 200 and streams keep-alive comments (or an error event) until the client
+// gives up. Both used to reach the agent as an empty message and were reported
+// as the model saying nothing; they are transport failures, and transient
+// ones.
+void require_stream_payload(const StreamDecoder& decoder, long status) {
+    raise_stream_failure(decoder);
+    if (!decoder.saw_payload())
+        throw ApiError(502, true,
+                       "the LLM gateway returned HTTP " + std::to_string(status) +
+                           " with an empty SSE stream: no content, reasoning or tool call "
+                           "arrived");
+}
+
+} // namespace
+
 // Run a streaming completion: POST `payload`, feed response bytes to
 // `decoder`, and finalize. Fills `stats` (timings + token counts). Throws on
 // transport error.
 void stream_completion(Config& cfg, const Dialect& dialect, const std::string& payload,
                        StreamDecoder& decoder, Stats* stats, long& status_out) {
     CurlOutcome out;
-    curl_exec(cfg, dialect, payload, {true, 0}, stream_write_cb, &decoder, out, "error-stream");
+    try {
+        curl_exec(cfg, dialect, payload, {true, 0}, stream_write_cb, &decoder, out, "error-stream");
+    } catch (const CancelledError&) {
+        throw;
+    } catch (const ApiError&) {
+        throw;
+    } catch (const std::runtime_error&) {
+        // The decoder aborts a stream that carries keep-alive comments but no
+        // event (CURLE_WRITE_ERROR); the helper turns that, and an in-stream
+        // error event, into a retryable ApiError instead of a cryptic curl
+        // write error.
+        raise_stream_failure(decoder);
+        throw;
+    }
     status_out = out.status;
     if (status_out < 200 || status_out >= 300) {
-        // Same overflow learning as the buffered path: the rejection teaches
-        // the runtime window regardless of any configured value.
-        if (status_out == 400) {
-            int learned = dialect.context_overflow_hint(decoder.raw_body());
-            if (learned > 0) {
-                cfg.context_size = learned;
-                // Runtime fact, not a user override. LearnedWindowCapture reads
-                // the changed size, and the host clamps with it via
-                // learned_context_size(); marking it explicit here would let a
-                // later save_global() freeze the server's n_ctx as a pin.
-            }
-        }
+        learn_context_size(cfg, dialect, status_out, decoder.raw_body());
         bool retryable = dialect.is_retryable(status_out, decoder.raw_body());
         throw ApiError(status_out, retryable, describe_http_error(status_out, decoder.raw_body()),
                        out.retry_after_ms);
     }
+    require_stream_payload(decoder, status_out);
     decoder.finalize();
     cfg.previous_response_id = decoder.response_id();
     if (stats) {

@@ -21,7 +21,7 @@ events (`content_block_delta`, …).
 |-----------|--------|
 | **Input** | `Message` history + tool schemas + per-chunk callback `std::function<void(StreamChunk)>` |
 | **Output** | Accumulated `Message` with `content`, `reasoning`, `tool_calls`. Hooks fire per-chunk: `on_token`, `on_reasoning`, `on_state`. |
-| **Error states** | Connection drop → exception caught by `chat_with_retry()`. HTTP 4xx/5xx → throw with body excerpt. Malformed SSE → dropped, and reported as a `[harness]` notice. |
+| **Error states** | Connection drop → exception caught by `chat_with_retry()`. HTTP 4xx/5xx → throw with body excerpt. Malformed SSE → dropped, and reported as a `[harness]` notice. An in-stream `{"error": ...}` event is kept on the decoder and raised by the transport as a retryable failure. |
 | **Invariants** | See below (the OpenAI dialect's behaviour; see `llm-client/dialect.md` for the protocol-level contract). |
 | **Thread safety** | SSE write callback fires on libcurl thread. `on_chunk` callback is user-provided; the caller (`chat_once`) must handle thread safety. |
 
@@ -30,7 +30,11 @@ events (`content_block_delta`, …).
 1. Every SSE event with `data: ` prefix is valid JSON, or silently dropped.
 2. `[DONE]` marker terminates the stream exactly once (idempotent `finalize`).
 3. Every `StreamChunk` with `delta` or `reasoning` fires the `on_chunk` callback exactly once per event.
-4. The terminal chunk (`done = true`) is always emitted, even on empty streams.
+4. The terminal chunk (`done = true`) is emitted by `finalize()`, even on an
+   empty stream. The transport checks `saw_payload()` and `stream_error()`
+   before finalizing a 2xx response, so an empty stream never reaches the agent
+   as a completed reply: it becomes a retryable failure instead (see
+   `http-transport.md` [HT-06b]/[HT-06c]).
 5. Tool call `arguments` field is always a JSON string in the output `Message` (OpenAI wire format).
 6. `<think>` tag boundaries that straddle SSE fragments are correctly detected.
 7. If ANY tool call in the batch has non-JSON `arguments`, ALL tool calls are discarded.

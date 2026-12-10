@@ -537,6 +537,35 @@ bool take_tagged(std::string& s, std::size_t& i, const char* tag, std::size_t ta
     return true;
 }
 
+// The human-readable part of an in-stream `{"error": ...}` event. A gateway
+// can answer 200 and only then report the upstream failure as an SSE event;
+// the transport must surface it instead of treating the empty message as the
+// model's reply. First shape that carries a message wins: string, object
+// message/detail, then the raw value.
+std::string stream_error_message(const json& evt) {
+    const json& err = evt["error"];
+    std::string message;
+    if (err.is_string()) {
+        message = err.get<std::string>();
+    } else if (err.is_object()) {
+        for (const char* key : {"message", "detail"}) {
+            if (err.contains(key) && err[key].is_string()) {
+                message = err[key].get<std::string>();
+                break;
+            }
+        }
+        if (message.empty())
+            message = err.dump();
+    } else {
+        message = err.dump();
+    }
+    if (message.empty() && evt.contains("message") && evt["message"].is_string())
+        message = evt["message"].get<std::string>();
+    if (evt.contains("error_type") && evt["error_type"].is_string())
+        message += " (" + evt["error_type"].get<std::string>() + ")";
+    return message.substr(0, 300);
+}
+
 class OpenAIStreamDecoder : public StreamDecoder {
 public:
     using StreamDecoder::StreamDecoder;
@@ -570,6 +599,10 @@ protected:
         json evt = json::parse(data, nullptr, false);
         if (evt.is_discarded())
             return;
+        if (evt.contains("error") && !evt["error"].is_null()) {
+            note_stream_error(stream_error_message(evt));
+            return;
+        }
         decode_usage(evt);
 
         if (!evt.contains("choices") || evt["choices"].empty())

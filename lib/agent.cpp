@@ -894,7 +894,9 @@ std::string Agent::finish_turn(Turn& turn) {
         else if (!turn.last_failure().empty())
             reason = "empty_after_failure";
         final_reply = empty_turn_reply(turn.ran_tools(), turn.last_failure());
-        log_.event("error", {{"reason", reason}});
+        log_.event("error", {{"reason", reason},
+                             {"finish_reason", turn.last_finish_reason()},
+                             {"elapsed_ms", turn.elapsed_ms(std::chrono::steady_clock::now())}});
     }
     if (!turn.closed_by_model()) {
         // A bound ended this turn, not the model. The reason goes into the
@@ -1022,6 +1024,7 @@ bool Agent::advance_turn(Turn& turn, const std::vector<std::shared_ptr<Tool>>& t
     const bool notice = reply.harness;
     const std::string failure = reply.failure_detail;
     const std::string finish = reply.finish_reason;
+    turn.record_finish_reason(finish);
     push_reply(std::move(reply));
 
     if (!tc.is_null() && !tc.empty())
