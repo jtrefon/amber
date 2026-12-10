@@ -2635,6 +2635,153 @@ TEST(responses_only_model_uses_the_native_request) {
     ASSERT_EQ(usage_decoder->cache_write_tokens(), -1L);
 }
 
+// The Responses body replays a whole conversation: system blocks merge, an
+// assistant turn keeps its text AND replays its calls, and a tool result becomes
+// a function_call_output. This is the input/N/output shape the gateway expects.
+TEST(responses_body_replays_system_calls_and_tool_results) {
+    auto d = agent::make_dialect("openai");
+    agent::Config cfg;
+    cfg.model = "savant";
+    cfg.model_api = "responses";
+
+    agent::Message first_system;
+    first_system.role = "system";
+    first_system.content = "first";
+    agent::Message second_system;
+    second_system.role = "system";
+    second_system.content = "second";
+    agent::Message assistant;
+    assistant.role = "assistant";
+    assistant.content = "let me check";
+    assistant.tool_calls = agent::json::array(
+        {agent::json{{"id", "call_9"},
+                     {"type", "function"},
+                     {"function", {{"name", "bash"}, {"arguments", "{\"cmd\":\"ls\"}"}}}}});
+    agent::Message result;
+    result.role = "tool";
+    result.tool_call_id = "call_9";
+    result.content = "ok";
+
+    const agent::json body =
+        d->build_chat_body(cfg, {first_system, second_system, assistant, result}, {}, true);
+    const agent::json& input = body["input"];
+    ASSERT_EQ(input[0]["role"].get<std::string>(), "system");
+    ASSERT_EQ(input[0]["content"].get<std::string>(), "first\n\nsecond");
+    ASSERT_EQ(input[1]["role"].get<std::string>(), "assistant");
+    ASSERT_EQ(input[1]["content"].get<std::string>(), "let me check");
+    ASSERT_EQ(input[2]["type"].get<std::string>(), "function_call");
+    ASSERT_EQ(input[2]["call_id"].get<std::string>(), "call_9");
+    ASSERT_EQ(input[2]["name"].get<std::string>(), "bash");
+    ASSERT_EQ(input[2]["arguments"].get<std::string>(), "{\"cmd\":\"ls\"}");
+    ASSERT_EQ(input[3]["type"].get<std::string>(), "function_call_output");
+    ASSERT_EQ(input[3]["call_id"].get<std::string>(), "call_9");
+    ASSERT_EQ(input[3]["output"].get<std::string>(), "ok");
+    ASSERT_EQ(body["stream"].get<bool>(), true);
+}
+
+// A message item may carry its text as a plain string instead of the content
+// parts array; both must reach the transcript.
+TEST(responses_message_reads_a_string_content_item) {
+    const std::string raw = R"({"output":[{"type":"message","content":"plain"}]})";
+    agent::Message m = agent::make_dialect("openai")->parse_completion(raw);
+    ASSERT_EQ(m.content, std::string("plain"));
+    ASSERT_EQ(m.finish_reason, std::string("stop"));
+}
+
+// Items that are not objects, and items of a type the dialect does not replay,
+// are skipped without dropping the rest of the turn.
+TEST(responses_message_skips_unknown_output_items) {
+    const std::string raw =
+        R"({"output":["junk",{"type":"reasoning"},{"type":"message","content":"kept"}]})";
+    agent::Message m = agent::make_dialect("openai")->parse_completion(raw);
+    ASSERT_EQ(m.content, std::string("kept"));
+    ASSERT(m.tool_calls.is_null());
+    ASSERT_EQ(m.finish_reason, std::string("stop"));
+}
+
+// The Responses stream announces a call, streams its arguments, then completes.
+// All three events must land in one tool call on the turn.
+TEST(responses_stream_assembles_a_tool_call) {
+    auto d = agent::make_dialect("openai");
+    agent::Message out;
+    auto decoder = d->make_decoder(out, [](const agent::StreamChunk&) {}, "");
+    const std::string added =
+        "data: {\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":"
+        "{\"type\":\"function_call\",\"call_id\":\"c7\",\"name\":\"bash\","
+        "\"arguments\":\"\"}}\n\n";
+    const std::string delta =
+        "data: {\"type\":\"response.function_call_arguments.delta\",\"output_index\":0,"
+        "\"delta\":\"{\\\"cmd\\\":\\\"pwd\\\"}\"}\n\n";
+    decoder->on_write(added.c_str(), added.size(), 1);
+    decoder->on_write(delta.c_str(), delta.size(), 1);
+    const std::string done = "data: {\"type\":\"response.completed\",\"response\":{}}\n\n";
+    decoder->on_write(done.c_str(), done.size(), 1);
+    decoder->finalize();
+    ASSERT_EQ(out.finish_reason, std::string("tool_calls"));
+    ASSERT_EQ(out.tool_calls.size(), 1u);
+    ASSERT_EQ(out.tool_calls[0]["id"].get<std::string>(), "c7");
+    ASSERT_EQ(out.tool_calls[0]["function"]["name"].get<std::string>(), "bash");
+    ASSERT_EQ(out.tool_calls[0]["function"]["arguments"].get<std::string>(),
+              std::string("{\"cmd\":\"pwd\"}"));
+}
+
+// Some gateways stream tool arguments as JSON objects rather than fragments of
+// a string. The merge has to keep both keys, not replace the object.
+TEST(openai_stream_merges_object_tool_arguments) {
+    auto d = agent::make_dialect("openai");
+    agent::Message out;
+    auto decoder = d->make_decoder(out, [](const agent::StreamChunk&) {}, "");
+    const std::string first =
+        "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"c1\","
+        "\"type\":\"function\",\"function\":{\"name\":\"bash\","
+        "\"arguments\":{\"cmd\":\"ls\"}}}]}}]}\n\n";
+    const std::string second =
+        "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,"
+        "\"function\":{\"arguments\":{\"cwd\":\"/tmp\",\"mode\":\"fast\"}}}]}}]}\n\n";
+    decoder->on_write(first.c_str(), first.size(), 1);
+    decoder->on_write(second.c_str(), second.size(), 1);
+    decoder->finalize();
+    ASSERT_EQ(out.tool_calls.size(), 1u);
+    const agent::json args =
+        agent::json::parse(out.tool_calls[0]["function"]["arguments"].get<std::string>());
+    ASSERT_EQ(args["cmd"].get<std::string>(), "ls");
+    ASSERT_EQ(args["cwd"].get<std::string>(), "/tmp");
+    ASSERT_EQ(args["mode"].get<std::string>(), "fast");
+}
+
+// A gateway that streams a scalar where the schema says object still has to
+// leave the turn with a string the provider will accept back.
+TEST(openai_stream_serializes_a_scalar_argument_fragment) {
+    auto d = agent::make_dialect("openai");
+    agent::Message out;
+    auto decoder = d->make_decoder(out, [](const agent::StreamChunk&) {}, "");
+    const std::string chunk =
+        "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"c3\","
+        "\"type\":\"function\",\"function\":{\"name\":\"bash\","
+        "\"arguments\":42}}]}}]}\n\n";
+    decoder->on_write(chunk.c_str(), chunk.size(), 1);
+    decoder->finalize();
+    ASSERT_EQ(out.tool_calls[0]["function"]["arguments"].get<std::string>(), std::string("42"));
+}
+
+// Once the merge holds an object, a later text fragment must not clobber it.
+TEST(openai_stream_keeps_the_object_arguments_it_already_has) {
+    auto d = agent::make_dialect("openai");
+    agent::Message out;
+    auto decoder = d->make_decoder(out, [](const agent::StreamChunk&) {}, "");
+    const std::string first =
+        "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"c2\","
+        "\"type\":\"function\",\"function\":{\"name\":\"bash\","
+        "\"arguments\":{\"cmd\":\"ls\"}}}]}}]}\n\n";
+    const std::string second = "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,"
+                               "\"function\":{\"arguments\":\" trailing\"}}]}}]}\n\n";
+    decoder->on_write(first.c_str(), first.size(), 1);
+    decoder->on_write(second.c_str(), second.size(), 1);
+    decoder->finalize();
+    const std::string arguments = out.tool_calls[0]["function"]["arguments"].get<std::string>();
+    ASSERT_EQ(arguments, std::string("{\"cmd\":\"ls\"}"));
+}
+
 // A gateway that lists `anthropic/claude-*` often reports only the id. The
 // documented family fills limits and the thinking contract, so the picker and
 // the request are not left blank; a non-Claude id stays unknown.
