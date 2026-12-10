@@ -9,7 +9,6 @@
 #include "task_runtime.h"
 
 #include "agent/compact.h"
-#include "agent/next_suggestion.h"
 #include "agent/task.h"
 #include "tui/drawer_rows.h"
 
@@ -158,14 +157,11 @@ void RenderEngine::append_reasoning(std::vector<rich::Line>& view, const Window&
 void RenderEngine::append_stream_preview(std::vector<rich::Line>& view, const Window& w) const {
     if (w.stream_buf.empty())
         return;
-    const std::string shown = agent::preview_without_trailer(w.stream_buf);
-    if (shown.empty())
-        return;
     if (!w.markdown_on) {
-        append_rich_to(view, shown, w.stream_color, width());
+        append_rich_to(view, w.stream_buf, w.stream_color, width());
         return;
     }
-    auto preview = md::render(shown, md_style_);
+    auto preview = md::render(w.stream_buf, md_style_);
     if (preview.empty())
         return;
     rich::Run ts;

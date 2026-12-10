@@ -3,6 +3,7 @@
 
 #include <cstddef>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "agent/extensions.h"
@@ -30,6 +31,8 @@ struct Segment {
     struct Span {
         std::string text;
         int pair = 0;
+        Span() = default;
+        Span(std::string text_in, int pair_in) : text(std::move(text_in)), pair(pair_in) {}
     };
     std::vector<Span> spans;
 

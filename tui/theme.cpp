@@ -267,6 +267,20 @@ void apply_high_contrast(Theme& theme) {
     set(Role::ShineHi, shine_hi);
 }
 
+void set_gauge_monochrome(Theme& theme, const RoleStyle& banner, const RoleStyle& brand) {
+    auto set = [&theme](Role role_id, const RoleStyle& style) { theme.set(role_id, style); };
+    set(Role::GaugeOk, banner);
+    set(Role::GaugeWarn, banner);
+    set(Role::GaugeHot, banner);
+    RoleStyle crit = banner;
+    crit.bold = true;
+    set(Role::GaugeCrit, crit);
+    RoleStyle track = banner;
+    track.dim = true;
+    set(Role::GaugeTrack, track);
+    set(Role::GaugeBright, brand);
+}
+
 void apply_monochrome_base(Theme& theme) {
     auto set = [&theme](Role role_id, RoleStyle style) { theme.set(role_id, style); };
     set(Role::Surface, role(Color::Default, Color::Default));
@@ -297,16 +311,7 @@ void apply_monochrome_bar(Theme& theme) {
     RoleStyle brand = banner;
     brand.bold = true;
     set(Role::Brand, brand);
-    set(Role::GaugeOk, banner);
-    set(Role::GaugeWarn, banner);
-    set(Role::GaugeHot, banner);
-    RoleStyle crit = banner;
-    crit.bold = true;
-    set(Role::GaugeCrit, crit);
-    RoleStyle track = banner;
-    track.dim = true;
-    set(Role::GaugeTrack, track);
-    set(Role::GaugeBright, brand);
+    set_gauge_monochrome(theme, banner, brand);
     set(Role::ShineMid, role(Color::Default, Color::Default, true));
     RoleStyle shine_hi = role(Color::Default, Color::Default, true);
     shine_hi.underline = true;

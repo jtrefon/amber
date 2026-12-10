@@ -128,10 +128,10 @@ struct StatusText {
     StatusTone tone = StatusTone::Dim;
     // When non-empty, the painter draws these in order and `text` is their
     // concatenation, so width measurement and a host that ignores runs still
-    // see the whole segment. Defaulted so a partial aggregate init such as
+    // see the whole segment. Initialized so a partial aggregate init such as
     // StatusText{"x", tone} stays fully initialized (and warning-free under
     // -Wmissing-field-initializers, which the WERROR build promotes).
-    std::vector<StatusRun> runs{};
+    std::vector<StatusRun> runs = std::vector<StatusRun>();
 };
 
 // Tokens the session has spent, summed over completed exchanges. A compaction

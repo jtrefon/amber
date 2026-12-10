@@ -843,7 +843,7 @@ public:
             "API key for provider '" + agent_.cfg_.provider_name + "' was rejected (HTTP 401/403)";
         if (agent_.hooks_.on_status)
             agent_.hooks_.on_status(reason + " - requesting a new key");
-        const std::string key = agent_.hooks_.on_api_key(reason);
+        std::string key = agent_.hooks_.on_api_key(reason);
         // The prompt's OK button used to hand back the key that had just
         // failed. That is not a repair, and the retry is one-shot, so accepting
         // it left no second chance to type a different token.
