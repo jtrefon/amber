@@ -343,6 +343,26 @@ std::string string_field(const json& j, const char* key) {
     return j[key].get<std::string>();
 }
 
+// The dedicated reasoning fields a provider may stream (OpenAI/vLLM/llama.cpp
+// reasoning models). `field` is the first key that carried text, so the turn
+// remembers which name the provider actually used.
+struct ReasoningFields {
+    std::string text;
+    std::string field;
+};
+
+ReasoningFields read_reasoning_fields(const json& src) {
+    ReasoningFields out;
+    for (const char* key : {"reasoning_content", "reasoning"}) {
+        if (!src.contains(key) || !src[key].is_string())
+            continue;
+        out.text += src[key].get<std::string>();
+        if (out.field.empty())
+            out.field = key;
+    }
+    return out;
+}
+
 // OpenRouter's top-level `reasoning` object: the levels the router accepts and
 // whether the model can be turned off. `supported_efforts: null` means every
 // gateway value is accepted, which is represented by an empty list (no clamp).
@@ -687,14 +707,44 @@ protected:
     }
 
     void decode_reasoning(const json& delta, StreamChunk& chunk) {
-        // Dedicated reasoning field (OpenAI/vLLM/llama.cpp reasoning models).
-        for (const char* key : {"reasoning_content", "reasoning"}) {
-            if (!delta.contains(key) || !delta[key].is_string())
-                continue;
-            chunk.reasoning += delta[key].get<std::string>();
-            if (out_.reasoning_field.empty())
-                out_.reasoning_field = key;
-        }
+        const ReasoningFields r = read_reasoning_fields(delta);
+        chunk.reasoning += r.text;
+        if (out_.reasoning_field.empty())
+            out_.reasoning_field = r.field;
+    }
+
+    // Apply one streamed choice delta: reasoning, think-split content, merged
+    // fragments, finish_reason, then the accumulated turn state and emit. The
+    // order is the protocol's and is preserved exactly from the old inline body.
+    void apply_choice_delta(const json& choice) {
+        const json& delta = choice.value("delta", json::object());
+        StreamChunk chunk;
+        decode_reasoning(delta, chunk);
+        // Normal content, split for inline  thinking tags.
+        if (delta.contains("content") && delta["content"].is_string())
+            segment_think(delta["content"].get<std::string>(), chunk);
+
+        // OpenRouter streams its structured reasoning blocks one fragment at a
+        // time. Merge them into the turn so a tool result can replay them.
+        if (delta.contains("reasoning_details") && delta["reasoning_details"].is_array())
+            merge_reasoning_details(delta["reasoning_details"]);
+
+        if (delta.contains("tool_calls") && !delta["tool_calls"].is_null())
+            chunk.tool_calls = delta["tool_calls"];
+
+        // The terminal chunk carries finish_reason (often alongside an empty
+        // delta). Capture it so the caller can tell a finished turn from one
+        // truncated at the token ceiling. Only a non-empty value is kept: the
+        // field is absent on every chunk but the terminal one.
+        if (const std::string reason = string_field(choice, "finish_reason"); !reason.empty())
+            out_.finish_reason = reason;
+
+        out_.content += chunk.delta;
+        out_.reasoning += chunk.reasoning;
+
+        if (!chunk.tool_calls.is_null())
+            merge_tool_fragments(chunk.tool_calls);
+        emit(chunk);
     }
 
     void decode_payload(const std::string& data) override {
@@ -711,35 +761,7 @@ protected:
 
         if (!evt.contains("choices") || evt["choices"].empty())
             return;
-        const json& delta = evt["choices"][0].value("delta", json::object());
-        StreamChunk chunk;
-        decode_reasoning(delta, chunk);
-        // Normal content, split for inline <think> tags.
-        if (delta.contains("content") && delta["content"].is_string())
-            segment_think(delta["content"].get<std::string>(), chunk);
-
-        // OpenRouter streams its structured reasoning blocks one fragment at a
-        // time. Merge them into the turn so a tool result can replay them.
-        if (delta.contains("reasoning_details") && delta["reasoning_details"].is_array())
-            merge_reasoning_details(delta["reasoning_details"]);
-
-        if (delta.contains("tool_calls") && !delta["tool_calls"].is_null())
-            chunk.tool_calls = delta["tool_calls"];
-
-        // The terminal chunk carries finish_reason (often alongside an empty
-        // delta). Capture it so the caller can tell a finished turn from one
-        // truncated at the token ceiling. Only a non-empty value is kept: the
-        // field is absent on every chunk but the terminal one.
-        if (const std::string reason = string_field(evt["choices"][0], "finish_reason");
-            !reason.empty())
-            out_.finish_reason = reason;
-
-        out_.content += chunk.delta;
-        out_.reasoning += chunk.reasoning;
-
-        if (!chunk.tool_calls.is_null())
-            merge_tool_fragments(chunk.tool_calls);
-        emit(chunk);
+        apply_choice_delta(evt["choices"][0]);
     }
 
     void decode_end() override {
@@ -1266,29 +1288,30 @@ json parsed_tool_calls(const json& calls) {
     return clean;
 }
 
+Message malformed_completion(const std::string& body) {
+    Message out;
+    out.role = "assistant";
+    out.content = "[error: malformed LLM response, raw body follows]\n" + body;
+    return out;
+}
+
 } // namespace
 
 Message OpenAIDialect::parse_completion(const std::string& response) const {
     json resp = json::parse(response, nullptr, false);
-    Message out;
-    out.role = "assistant";
     if (!resp.is_discarded() && resp.contains("output") && resp["output"].is_array() &&
         !resp.contains("choices"))
         return parse_responses_message(resp);
     if (resp.is_discarded() || !resp.contains("choices") || !resp["choices"].is_array() ||
-        resp["choices"].empty()) {
-        out.content = "[error: malformed LLM response, raw body follows]\n" + response;
-        return out;
-    }
+        resp["choices"].empty())
+        return malformed_completion(response);
+    Message out;
+    out.role = "assistant";
     const json& msg = resp["choices"][0].value("message", json::object());
     out.content = strip_think(str_or_raw(msg, "content", ""));
-    for (const char* key : {"reasoning_content", "reasoning"}) {
-        if (!msg.contains(key) || !msg[key].is_string())
-            continue;
-        out.reasoning += msg[key].get<std::string>();
-        if (out.reasoning_field.empty())
-            out.reasoning_field = key;
-    }
+    const ReasoningFields reasoning = read_reasoning_fields(msg);
+    out.reasoning = reasoning.text;
+    out.reasoning_field = reasoning.field;
     if (msg.contains("reasoning_details") && msg["reasoning_details"].is_array())
         out.reasoning_details = msg["reasoning_details"];
     if (msg.contains("tool_calls") && !msg["tool_calls"].is_null())
