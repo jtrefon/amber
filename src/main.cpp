@@ -11,6 +11,7 @@
 #include <agent/context_shape.h>
 #include <agent/global_config.h>
 #include <agent/profiles.h>
+#include <agent/providers.h>
 #include <agent/experience.h>
 #include <agent/data_path.h>
 #include <agent/plugin_runtime.h>
@@ -630,6 +631,9 @@ void start_plugin_runtime(CliHost& host, agent::Config& cfg, bool no_plugins) {
     host.plugin_runtime.attach_config(cfg);
     if (!no_plugins) {
         host.plugin_runtime.start();
+        // Selection ran before plugins registered. A preset field the provider
+        // file cannot store is still empty until it is read again here.
+        agent::adopt_provider_preset(cfg);
         // The benchmark driver asks the headless host to wait for MCP's
         // auto-connect worker so a scenario's first turn sees the tool set.
         // Interactive hosts keep the non-blocking startup.

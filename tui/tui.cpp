@@ -24,6 +24,7 @@
 #include "key_binder.h"
 
 #include <agent.h>
+#include <agent/providers.h>
 #include <agent/checkpoint_turn.h>
 #include <agent/compressor.h>
 #include <agent/experience.h>
@@ -254,6 +255,11 @@ void Tui::wire_plugin_runtime() {
             .subscribe<agent::WatchReportEvent>(
                 [this](const agent::WatchReportEvent& ev) { on_watch_report(ev); });
     plugin_runtime_.start();
+    // The global selection ran before any plugin existed, so a preset field
+    // the provider file cannot store (OpenCode Go's session header) was empty
+    // on the config every window copies. Re-read it now, before those windows
+    // are built.
+    agent::adopt_provider_preset(cfg_);
     task_runtime_->watch_plugin =
         dynamic_cast<agent::plugins::WatchPlugin*>(plugin_runtime_.find("watch"));
     task_runtime_->inbox.set_ack_hook([this](const agent::TaskCompletion& completion) {

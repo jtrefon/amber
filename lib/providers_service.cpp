@@ -191,6 +191,17 @@ bool ProviderService::validate(const std::string& name) {
     return !catalog_->list_models(*p).empty();
 }
 
+void adopt_provider_preset(Config& cfg) {
+    if (cfg.provider_name.empty())
+        return;
+    const auto found = make_default_provider_service(cfg)->find(cfg.provider_name);
+    if (!found)
+        return;
+    cfg.session_header = found->session_header;
+    if (cfg.flavor.empty())
+        cfg.flavor = found->flavor;
+}
+
 void apply_selection(Config& cfg, const ProviderSelection& sel) {
     // A credential belongs to the provider that owns it. Switching away clears
     // the previous provider's key before the new definition's own key is

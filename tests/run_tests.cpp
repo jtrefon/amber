@@ -886,6 +886,56 @@ TEST(apply_selection_copies_flavor_from_the_provider) {
     unsetenv("XDG_CONFIG_HOME");
 }
 
+// The global selection runs before bundled plugins register, and a provider
+// file has no field for the session header. A cold start on OpenCode Go
+// therefore selected an empty header and the first request was
+// MissingSessionID. Adopting the preset afterwards fills only that field.
+TEST(cold_start_adopts_the_session_header_after_plugins_exist) {
+    setenv("XDG_CONFIG_HOME", "/tmp/amber_xdg_cold_go", 1);
+    std::filesystem::remove_all("/tmp/amber_xdg_cold_go");
+    // An earlier test in this process may have left the preset registered.
+    agent::unregister_provider_presets_for("opencode_go");
+
+    agent::Provider file;
+    file.name = "opencode_go";
+    file.api_base = "https://opencode.ai/zen/go/v1";
+    file.api_key = "oc_sk_test";
+    file.default_model = "deepseek-v4.1-flash";
+    file.flavor = "openai";
+    auto svc = agent::make_default_provider_service(agent::Config{});
+    ASSERT(svc->save(file));
+
+    auto before = svc->select("opencode_go");
+    ASSERT(before.ok());
+    ASSERT(before.provider.session_header.empty());
+    agent::Config cfg;
+    agent::apply_selection(cfg, before);
+    ASSERT(cfg.session_header.empty());
+    cfg.model = "kept-model";
+    cfg.model_explicit = true;
+    cfg.api_key = "oc_sk_test";
+
+    agent::ToolRegistry tools;
+    agent::Workspace ws;
+    agent::PluginRuntime runtime(tools, cfg, ws);
+    agent::add_bundled_plugins(runtime);
+    runtime.start();
+
+    agent::adopt_provider_preset(cfg);
+    ASSERT_EQ(cfg.session_header, std::string("x-opencode-session"));
+    ASSERT_EQ(cfg.model, std::string("kept-model"));
+    ASSERT_EQ(cfg.api_key, std::string("oc_sk_test"));
+
+    // A provider that names no header must not keep a stale one.
+    cfg.provider_name = "kilocode";
+    agent::adopt_provider_preset(cfg);
+    ASSERT(cfg.session_header.empty());
+    ASSERT_EQ(cfg.model, std::string("kept-model"));
+
+    std::filesystem::remove_all("/tmp/amber_xdg_cold_go");
+    unsetenv("XDG_CONFIG_HOME");
+}
+
 // The derived flavor is never persisted: it is recomputed from the provider on
 // every boot, so a stale value cannot survive in a config file.
 TEST(flavor_is_derived_and_not_persisted) {
