@@ -2594,18 +2594,16 @@ TEST(responses_only_model_uses_the_native_request) {
 
     agent::Message streamed;
     auto decoder = d->make_decoder(streamed, [](const agent::StreamChunk&) {}, "");
-    const std::string ev =
-        "data: {\"type\":\"response.output_text.delta\",\"delta\":\"yo\"}\n\n";
+    const std::string ev = "data: {\"type\":\"response.output_text.delta\",\"delta\":\"yo\"}\n\n";
     decoder->on_write(ev.c_str(), ev.size(), 1);
     decoder->finalize();
     ASSERT_EQ(streamed.content, std::string("yo"));
 
     agent::Message done;
     auto usage_decoder = d->make_decoder(done, [](const agent::StreamChunk&) {}, "");
-    const std::string completed =
-        "data: {\"type\":\"response.completed\",\"response\":{\"usage\":{"
-        "\"input_tokens\":100,\"output_tokens\":5,"
-        "\"input_tokens_details\":{\"cached_tokens\":80}}}}\n\n";
+    const std::string completed = "data: {\"type\":\"response.completed\",\"response\":{\"usage\":{"
+                                  "\"input_tokens\":100,\"output_tokens\":5,"
+                                  "\"input_tokens_details\":{\"cached_tokens\":80}}}}\n\n";
     usage_decoder->on_write(completed.c_str(), completed.size(), 1);
     usage_decoder->finalize();
     ASSERT_EQ(usage_decoder->prompt_tokens(), 100L);
@@ -2808,9 +2806,9 @@ TEST(openai_usage_reads_cached_tokens) {
 
     // The Responses API reports the same subset under input_tokens_details,
     // and input_tokens is the whole upstream count.
-    const agent::TokenUsage responses = d->parse_usage(
-        R"({"usage":{"input_tokens":100,"output_tokens":5,)"
-        R"("input_tokens_details":{"cached_tokens":80}}})");
+    const agent::TokenUsage responses =
+        d->parse_usage(R"({"usage":{"input_tokens":100,"output_tokens":5,)"
+                       R"("input_tokens_details":{"cached_tokens":80}}})");
     ASSERT_EQ(responses.prompt, 100L);
     ASSERT_EQ(responses.completion, 5L);
     ASSERT_EQ(responses.cache_read, 80L);

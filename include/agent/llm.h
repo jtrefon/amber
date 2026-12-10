@@ -159,13 +159,13 @@ struct ModelCapabilities {
 };
 
 inline ModelCapabilities capabilities_of(const ModelInfo& m) {
-    return {m.context,   m.max_output,      m.reasoning, m.line, m.supported_parameters,
-            m.verbosity, m.verbosity_levels, m.api,      m.api_base};
+    return {m.context,   m.max_output,       m.reasoning, m.line,    m.supported_parameters,
+            m.verbosity, m.verbosity_levels, m.api,       m.api_base};
 }
 
 inline ModelCapabilities capabilities_of(const ServerInfo& s) {
-    return {s.context_size,         s.max_output, s.reasoning,       s.line, s.supported_parameters,
-            s.verbosity,            s.verbosity_levels, s.api, s.api_base};
+    return {s.context_size, s.max_output,       s.reasoning, s.line,    s.supported_parameters,
+            s.verbosity,    s.verbosity_levels, s.api,       s.api_base};
 }
 
 inline ModelCapabilities capabilities_of(const Config& c) {
