@@ -54,6 +54,11 @@ TTFT_FACTOR = 3
 TTFT_GRACE_MS = 10000
 HARD_STOP_MARKERS = ("hard stop", "wall budget")
 
+# A stored endpoint must be public. The writer omits `api_base` when it carries
+# userinfo, a query or a fragment, so any of these in a committed artifact is a
+# leak or a hand edit and fails closed.
+ENDPOINT_SECRET_MARKERS = ("@", "?", "#")
+
 # A live model is allowed to lose scenario points; those checks are the score.
 # Anything else in `failures` (a setup failure, a throw, a task that never
 # finished) is an infrastructure failure and fails the release.
@@ -513,6 +518,25 @@ def corpus_errors(name, artifact, expected_manifest):
     return errors
 
 
+def endpoint_errors(name, artifact):
+    """The artifact's stored endpoint must carry no credentials or query.
+
+    `bench/report.cpp` omits `api_base` entirely when the URL has userinfo, a
+    query or a fragment; a non-empty value with one of those markers did not
+    come from the writer, so the gate refuses it rather than trust it.
+    """
+    if "api_base" not in artifact:
+        return []
+    base = artifact.get("api_base")
+    if base in (None, ""):
+        return []
+    if not isinstance(base, str):
+        return [f"{name}: api_base is not a string"]
+    if any(marker in base for marker in ENDPOINT_SECRET_MARKERS):
+        return [f"{name}: api_base carries credentials or a query/fragment"]
+    return []
+
+
 def validate_artifact(name, artifact, version, minimum_scenarios, model, profile,
                       expected_revision=None):
     errors = []
@@ -527,6 +551,7 @@ def validate_artifact(name, artifact, version, minimum_scenarios, model, profile
         errors.append(f"{name}: missing model identity")
     if not isinstance(artifact.get("profile"), str):
         errors.append(f"{name}: profile must be a string")
+    errors.extend(endpoint_errors(name, artifact))
     if model and artifact.get("model") != model:
         errors.append(f"{name}: model {artifact.get('model')!r} != expected {model!r}")
     if profile and artifact.get("profile") != profile:
