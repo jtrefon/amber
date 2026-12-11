@@ -116,6 +116,11 @@ public:
     // schedules anything itself: segments are pure reads of the moment they
     // are painted.
     void tick_clock();
+    // Repaint the status row without touching the transcript. A wallet fetch
+    // finishes on a detached thread after the turn has gone idle; the clock
+    // tick does not draw this row, so the new reading would sit until the
+    // next key.
+    void tick_status();
     void draw_input(const std::string& s, size_t cursor = 0, const std::string& shadow = "");
     void draw_drawer(const std::string& input);
     void sync_chat_canvas(bool show_working) const;
@@ -187,6 +192,9 @@ private:
     // A status segment is the L1 layout's type: the bar is laid out purely
     // (status_bar_layout) and this class only paints the plan.
     using Seg = status_bar_layout::Segment;
+    // A segment with spans is painted run by run; otherwise the whole text
+    // uses one pair.
+    void paint_segment(int y, int budget, int& x, const Seg& segment);
     std::vector<Seg> bar_segments() const;
     std::vector<Seg> top_segments() const;
     std::vector<top_bar::Tab> top_tabs() const;

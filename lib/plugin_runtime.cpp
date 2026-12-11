@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <filesystem>
 #include <fstream>
 #include <stdexcept>
@@ -383,38 +384,112 @@ void PluginRuntime::perform_wallet_refresh() {
 
 namespace {
 
-// Select the window closest to exhaustion: highest percent_used, ties broken
-// by shortest duration (5h beats 7d beats monthly). Returns nullptr when no
-// window has a known percent.
+// Shortest window first, so the bar reads 5h, week, month regardless of the
+// order the provider listed them.
 int window_duration_rank(const std::string& label) {
     if (label == "5h" || label == "rolling")
         return 0;
-    if (label == "7d" || label == "weekly")
-        return 1;
     if (label == "24h" || label == "daily")
+        return 1;
+    if (label == "7d" || label == "weekly")
         return 2;
-    return 3; // monthly and everything else is longest
+    if (label == "monthly")
+        return 3;
+    return 4;
 }
 
-const WalletWindow* closest_window(const std::vector<WalletWindow>& ws) {
-    const WalletWindow* best = nullptr;
-    for (const auto& w : ws) {
-        if (w.percent_used < 0)
-            continue;
-        if (!best || w.percent_used > best->percent_used ||
-            (w.percent_used == best->percent_used &&
-             window_duration_rank(w.label) < window_duration_rank(best->label)))
-            best = &w;
+const char* meter_letter(const std::string& label) {
+    if (label == "5h" || label == "rolling")
+        return "h";
+    if (label == "24h" || label == "daily")
+        return "d";
+    if (label == "7d" || label == "weekly")
+        return "w";
+    if (label == "monthly")
+        return "m";
+    return nullptr;
+}
+
+StatusTone meter_tone(double percent) {
+    if (percent >= 90.0)
+        return StatusTone::Crit;
+    if (percent >= 80.0)
+        return StatusTone::Hot;
+    if (percent >= 70.0)
+        return StatusTone::Warn;
+    return StatusTone::Dim;
+}
+
+int tone_rank(StatusTone tone) {
+    switch (tone) {
+    case StatusTone::Crit:
+        return 3;
+    case StatusTone::Hot:
+        return 2;
+    case StatusTone::Warn:
+        return 1;
+    default:
+        return 0;
     }
-    return best;
+}
+
+struct MeterReading {
+    int rank = 0;
+    std::string body;
+    StatusTone tone = StatusTone::Dim;
+};
+
+void append_run(StatusText& out, std::string text, StatusTone tone) {
+    if (tone_rank(tone) > tone_rank(out.tone))
+        out.tone = tone;
+    out.text += text;
+    out.runs.push_back(StatusRun{std::move(text), tone});
+}
+
+// The bar is whole percents. A fraction under 1 is the first percent the
+// provider has started to count; truncating it paints 0 until the window
+// crosses 1.0, which is the reading the user just watched stay stuck.
+int meter_percent(double percent) {
+    if (percent <= 0)
+        return 0;
+    const int rounded = static_cast<int>(std::lround(percent));
+    return rounded < 1 ? 1 : rounded;
+}
+
+StatusText meter_text(const std::vector<WalletWindow>& windows) {
+    std::vector<MeterReading> readings;
+    for (const auto& window : windows) {
+        const char* letter = meter_letter(window.label);
+        if (!letter || window.percent_used < 0)
+            continue;
+        MeterReading reading;
+        reading.rank = window_duration_rank(window.label);
+        const int shown = meter_percent(window.percent_used);
+        reading.body = std::to_string(shown) + "%" + letter;
+        reading.tone = meter_tone(shown);
+        readings.push_back(std::move(reading));
+    }
+    if (readings.empty())
+        return StatusText{"  -", StatusTone::Dim};
+    std::sort(readings.begin(), readings.end(),
+              [](const MeterReading& a, const MeterReading& b) { return a.rank < b.rank; });
+    StatusText out;
+    append_run(out, "[", StatusTone::Dim);
+    for (std::size_t i = 0; i < readings.size(); ++i) {
+        if (i != 0)
+            append_run(out, " | ", StatusTone::Dim);
+        append_run(out, readings[i].body, readings[i].tone);
+    }
+    append_run(out, "]", StatusTone::Dim);
+    return out;
 }
 
 } // namespace
 
 namespace {
 
-// The bar's answer to "what is left?": the balance when the provider reports
-// one, otherwise the window closest to its reset. Wordless, as the bar is.
+// The bar's answer to "what is left?": a balance when the provider reports
+// one, otherwise every metered window in one bracket.
 StatusText wallet_status_text(const WalletSnapshot& snapshot) {
     if (snapshot.credits_balance) {
         // By value: binding a reference to a temporary in one arm of the
@@ -424,14 +499,7 @@ StatusText wallet_status_text(const WalletSnapshot& snapshot) {
         std::snprintf(buf, sizeof(buf), "  %s%.2f", unit.c_str(), *snapshot.credits_balance);
         return StatusText{buf, StatusTone::Dim};
     }
-    const WalletWindow* w = closest_window(snapshot.windows);
-    if (!w)
-        return StatusText{"  -", StatusTone::Dim};
-    char buf[48];
-    std::snprintf(buf, sizeof(buf), "  %d%%·%s", static_cast<int>(w->percent_used),
-                  w->label.c_str());
-    const StatusTone tone = w->percent_used >= 70.0 ? StatusTone::Warn : StatusTone::Dim;
-    return StatusText{buf, tone};
+    return meter_text(snapshot.windows);
 }
 
 } // namespace
@@ -444,9 +512,9 @@ void PluginRuntime::install_core_ui() {
     // drop priority, because a balance is the least load-bearing fact on the bar.
     //
     // One readout for one question ("what is left?"). A prepaid balance answers
-    // it most directly, so it wins; a provider that meters windows instead gets
-    // its closest-expiring window, which is the number a user acts on. Width is
-    // the constraint here - `/get provider wallet` carries the whole picture.
+    // it most directly, so it wins; a provider that meters windows shows each
+    // of them, shortest first, inside one bracket. Width is the constraint
+    // here - `/get provider wallet` carries the whole picture.
     declared.push_back(std::make_unique<StatusSegmentCapability>(
         "wallet", /*priority=*/800, /*drop_priority=*/9,
         [this](const StatusSnapshot&) -> StatusText {

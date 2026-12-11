@@ -351,6 +351,8 @@ int RenderEngine::tone_pair(agent::StatusTone tone) {
         return P_GAUGE_OK;
     case agent::StatusTone::Warn:
         return P_GAUGE_WARN;
+    case agent::StatusTone::Hot:
+        return P_GAUGE_HOT;
     case agent::StatusTone::Crit:
         return P_GAUGE_CRIT;
     case agent::StatusTone::Accent:
@@ -369,8 +371,10 @@ std::vector<RenderEngine::Seg> RenderEngine::bar_segments() const {
         if (segment.zone != agent::StatusZone::Bottom)
             continue;
         const int drop = segment.id == "mode" ? 0 : segment.drop_priority;
-        segs.push_back(
-            {std::move(segment.text), tone_pair(segment.tone), drop, segment.align, segment.id});
+        Seg seg{std::move(segment.text), tone_pair(segment.tone), drop, segment.align, segment.id};
+        for (const auto& run : segment.runs)
+            seg.spans.emplace_back(run.text, tone_pair(run.tone));
+        segs.push_back(std::move(seg));
     }
     // Reserve the global queue slot even at zero so submitting a prompt cannot
     // displace the other segments. Use the banner's own background.
@@ -386,8 +390,8 @@ std::vector<RenderEngine::Seg> RenderEngine::top_segments() const {
     for (auto& segment : tui_.plugin_runtime_.status().render(build_status_snapshot())) {
         if (segment.zone != agent::StatusZone::Top || segment.align != agent::StatusAlign::Right)
             continue;
-        segs.push_back({std::move(segment.text), tone_pair(segment.tone), segment.drop_priority,
-                        segment.align, segment.id});
+        segs.emplace_back(std::move(segment.text), tone_pair(segment.tone), segment.drop_priority,
+                          segment.align, segment.id);
     }
     return segs;
 }
@@ -470,6 +474,15 @@ constexpr int kGaugeShineCells = 3;
 // Paint `s` at x within the budget, clipping by display columns; advances x.
 void RenderEngine::put_segment(int y, int budget, int& x, const std::string& s, int pair) {
     put_span(y, budget, x, s, pair, 0);
+}
+
+void RenderEngine::paint_segment(int y, int budget, int& x, const Seg& segment) {
+    if (segment.spans.empty()) {
+        put_segment(y, budget, x, segment.text, segment.pair);
+        return;
+    }
+    for (const auto& span : segment.spans)
+        put_segment(y, budget, x, span.text, span.pair);
 }
 
 void RenderEngine::put_wsegment(int y, int budget, int& x, const std::wstring& ws, int pair) {
@@ -648,7 +661,7 @@ void RenderEngine::draw_right_zone(int y, int w, int right_w, const std::vector<
     for (size_t i = 0; i < right_zone.size(); ++i) {
         if (i)
             ++rx;
-        put_segment(y, w, rx, right_zone[i].text, right_zone[i].pair);
+        paint_segment(y, w, rx, right_zone[i]);
     }
 }
 
@@ -682,7 +695,7 @@ void RenderEngine::draw_status_bar() {
     for (const auto& s : plan.left) {
         if (x > 0 && x < left_budget)
             ++x;
-        put_segment(y, left_budget, x, s.text, s.pair);
+        paint_segment(y, left_budget, x, s);
     }
 
     draw_ctx_gauge(y, budget, x, window, ctx_used, frac);
@@ -693,39 +706,36 @@ void RenderEngine::draw_status_bar() {
 
 namespace {
 
+// Role -> (pair, attributes) for the top bar. A table rather than a switch:
+// adding a role is one row, and the size stays flat as the enum grows.
+struct TopRolePaint {
+    top_bar::Role role;
+    int pair;
+    int attrs;
+};
+
+constexpr TopRolePaint kTopRolePaint[] = {
+    {top_bar::Role::AppMark, P_BRAND, paint::bold},
+    {top_bar::Role::ActiveTab, P_BANNER, paint::reverse | paint::bold},
+    // The clock's own pair: dim-on-banner melted into the bar.
+    {top_bar::Role::InactiveTab, P_BAR_DIM, 0},
+    {top_bar::Role::RunningTab, P_GAUGE_OK, paint::bold},
+    {top_bar::Role::DoneTab, P_GAUGE_OK, paint::bold},
+    {top_bar::Role::AttentionTab, P_GAUGE_WARN, paint::bold},
+    {top_bar::Role::ErrorTab, P_GAUGE_CRIT, paint::bold},
+    {top_bar::Role::Overflow, P_BAR_DIM, 0},
+    {top_bar::Role::Separator, P_BANNER, 0},
+};
+
 void top_role_style(top_bar::Role role, int& pair, int& attrs) {
     pair = P_BANNER;
     attrs = 0;
-    switch (role) {
-    case top_bar::Role::AppMark:
-        pair = P_BRAND;
-        attrs = paint::bold;
-        break;
-    case top_bar::Role::ActiveTab:
-        attrs = paint::reverse | paint::bold;
-        break;
-    case top_bar::Role::InactiveTab:
-        // The clock's own pair: dim-on-banner melted into the bar.
-        pair = P_BAR_DIM;
-        break;
-    case top_bar::Role::RunningTab:
-    case top_bar::Role::DoneTab:
-        pair = P_GAUGE_OK;
-        attrs = paint::bold;
-        break;
-    case top_bar::Role::AttentionTab:
-        pair = P_GAUGE_WARN;
-        attrs = paint::bold;
-        break;
-    case top_bar::Role::ErrorTab:
-        pair = P_GAUGE_CRIT;
-        attrs = paint::bold;
-        break;
-    case top_bar::Role::Overflow:
-        pair = P_BAR_DIM;
-        break;
-    case top_bar::Role::Separator:
-        break;
+    for (const TopRolePaint& p : kTopRolePaint) {
+        if (p.role != role)
+            continue;
+        pair = p.pair;
+        attrs = p.attrs;
+        return;
     }
 }
 
@@ -942,6 +952,13 @@ void RenderEngine::tick_clock() {
     dirty_ = true;
     begin_frame();
     draw_top_bar();
+    present_frame(false);
+}
+
+void RenderEngine::tick_status() {
+    dirty_ = true;
+    begin_frame();
+    draw_status_bar();
     present_frame(false);
 }
 

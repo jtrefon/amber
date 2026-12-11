@@ -133,23 +133,25 @@ void Agent::set_model(const std::string& model, const ModelCapabilities& caps) {
     const bool model_changed = model != cfg_.model;
     cfg_.model = model;
     cfg_.model_explicit = true;
-    if (caps.context > 0) {
+    if (caps.context > 0)
         model_windows_[model] = caps.context;
+    // A catalogue pick is an automatic resolution, not a user pin. Changing
+    // model adopts the window that model reports and drops a pin left by the
+    // previous one: a 256k pin must not stay on a 1M listing. A pin set on
+    // the current model still lowers that listing, and never exceeds it. An
+    // unknown window leaves a pin in place and clears an unpinned value.
+    if (model_changed && caps.context > 0) {
+        cfg_.context_explicit = false;
+        cfg_.context_size = caps.context;
         cfg_.context_limit = caps.context;
+    } else if (caps.context > 0) {
+        cfg_.context_limit = caps.context;
+        if (!cfg_.context_explicit || cfg_.context_size > caps.context)
+            cfg_.context_size = caps.context;
     } else if (model_changed) {
         cfg_.context_limit = 0;
-    }
-    // A catalogue pick is an automatic resolution, not a user pin. Apply the
-    // window it reports; when the new model reports none, clear the previous
-    // model's value instead of pretending it still applies. A pin can lower
-    // the listing's window but never exceed it.
-    if (!cfg_.context_explicit) {
-        if (caps.context > 0)
-            cfg_.context_size = caps.context;
-        else if (model_changed)
+        if (!cfg_.context_explicit)
             cfg_.context_size = 0;
-    } else if (caps.context > 0 && cfg_.context_size > caps.context) {
-        cfg_.context_size = caps.context;
     }
     // Capabilities follow the model. A same-model call with no capabilities
     // keeps what the catalogue already established.
@@ -163,6 +165,7 @@ void Agent::set_model_capabilities(const ModelCapabilities& caps) {
     const bool changed = cfg_.model_max_output != caps.max_output ||
                          cfg_.model_supported_parameters != caps.supported_parameters ||
                          cfg_.model_line != caps.line || cfg_.model_reasoning != caps.reasoning ||
+                         cfg_.model_api != caps.api || cfg_.model_api_base != caps.api_base ||
                          (caps.context > 0 && cfg_.context_limit != caps.context);
     if (!changed)
         return;

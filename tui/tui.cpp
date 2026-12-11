@@ -1014,8 +1014,10 @@ void Tui::idle_tick(bool had_events, CommandLine& cl, draft_store::DraftKeeper& 
             log_retention_.start(false);
             if (runs_.any_busy())
                 render_engine_->draw();
-            else
+            else {
                 render_engine_->tick_clock();
+                render_engine_->tick_status();
+            }
         }
     }
     draft.update(active_workspace_root(), cl.text(), std::chrono::steady_clock::now());

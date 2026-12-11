@@ -110,7 +110,7 @@ std::vector<std::string> default_hints() {
         "Hint: /get config paths shows where amber keeps its files.",
         "Hint: /window list shows the open windows.",
         "Hint: click a tab to switch; click \u00d7 to close it.",
-        "Hint: [s1/3] shows the active session among open sessions.",
+        "Hint: [1/3] shows the active window among the open windows.",
     };
 }
 

@@ -6,6 +6,7 @@
 #include "plugins/cache/cache_text.h"
 
 #include "agent/llm.h"
+#include "agent/statusbar.h"
 #include "test_util.h"
 
 #include <chrono>
@@ -217,23 +218,26 @@ TEST(cache_text_percent_age_and_bar) {
     bar.state = State::Unsupported;
     ASSERT_TRUE(bar_text(bar).empty());
     bar.state = State::Cold;
-    ASSERT_EQ(bar_text(bar), std::string("  cache cold"));
+    const auto marked = [](const std::string& rest) {
+        return std::string("  ") + agent::bar::cached() + rest;
+    };
+    ASSERT_EQ(bar_text(bar), marked("cold"));
     bar.state = State::Warm;
-    ASSERT_EQ(bar_text(bar), std::string("  cache warm"));
+    ASSERT_EQ(bar_text(bar), marked("warm"));
     bar.state = State::Reuse;
     bar.percent = 0;
-    ASSERT_EQ(bar_text(bar), std::string("  cache 0%"));
+    ASSERT_EQ(bar_text(bar), marked("0%"));
     bar.percent = 42;
-    ASSERT_EQ(bar_text(bar), std::string("  cache 42%"));
+    ASSERT_EQ(bar_text(bar), marked("42%"));
     bar.percent = 100;
-    ASSERT_EQ(bar_text(bar), std::string("  cache 100%"));
+    ASSERT_EQ(bar_text(bar), marked("100%"));
 
     // A measured 0/0 under the model's minimum is cold, not 0%.
     Readout tiny;
     tiny.state = State::Reuse;
     tiny.model = "claude-sonnet-4";
     tiny.input_tokens = 100;
-    ASSERT_EQ(bar_text(tiny), std::string("  cache cold"));
+    ASSERT_EQ(bar_text(tiny), std::string("  ") + agent::bar::cached() + "cold");
 }
 
 TEST(cache_text_state_messages) {
@@ -270,7 +274,7 @@ TEST(cache_text_state_messages) {
     // and print a cold bar for a request the provider can cache.
     readout.input_tokens = minimum;
     ASSERT_EQ(state_text(readout, Metric::Tokens, "5m").find("below the"), std::string::npos);
-    ASSERT_EQ(bar_text(readout), std::string("  cache 0%"));
+    ASSERT_EQ(bar_text(readout), std::string("  ") + agent::bar::cached() + "0%");
 }
 
 TEST(cache_text_reuse_detail_carries_every_field) {

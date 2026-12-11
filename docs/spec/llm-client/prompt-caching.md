@@ -84,6 +84,7 @@ Every dialect fills the counters the provider reports:
 | Provider | Read | Write |
 |----------|------|-------|
 | OpenAI-compatible | `usage.prompt_tokens_details.cached_tokens` | — |
+| OpenAI Responses | `usage.input_tokens_details.cached_tokens` | — |
 | Anthropic | `usage.cache_read_input_tokens` | `usage.cache_creation_input_tokens` |
 | Gemini | `usageMetadata.cachedContentTokenCount` | — |
 

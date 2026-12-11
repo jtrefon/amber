@@ -3,6 +3,7 @@
 
 #include <cstddef>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "agent/extensions.h"
@@ -26,6 +27,20 @@ struct Segment {
     // The contribution's id. The painter uses it to treat one segment specially
     // (the top rail blinks the clock's colon as its pulse); layout ignores it.
     std::string id;
+    // Painted in order when set. Empty means the whole `text` uses `pair`.
+    struct Span {
+        std::string text;
+        int pair = 0;
+        Span() = default;
+        Span(std::string text_in, int pair_in) : text(std::move(text_in)), pair(pair_in) {}
+    };
+    std::vector<Span> spans;
+
+    Segment() = default;
+    Segment(std::string text_in, int pair_in, int drop_in, agent::StatusAlign align_in,
+            std::string id_in)
+        : text(std::move(text_in)), pair(pair_in), drop(drop_in), align(align_in),
+          id(std::move(id_in)) {}
 };
 
 // The scroll badge's value: percent UP from the live edge, because scroll_top

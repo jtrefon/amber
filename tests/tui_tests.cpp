@@ -2253,7 +2253,7 @@ TEST(window_manager_close_background_resource_keeps_focus) {
 }
 
 TEST(window_manager_chat_position_never_exceeds_the_chat_count) {
-    // The [s...] cell counts chat windows, so its numerator must too: focusing
+    // The [n/m] cell counts chat windows, so its numerator must too: focusing
     // a viewer that sits after two chats reads 2/2, never 3/2.
     agent::Config cfg;
     agent::ToolRegistry reg;

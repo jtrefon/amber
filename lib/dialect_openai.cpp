@@ -52,10 +52,14 @@ void sanitize_node(json& node) {
 // a raw JSON object (object-typed arguments sent back to the API on the next
 // turn corrupt the conversation and arrive at the tool as `{}`).
 // The arguments object `fn` already holds, or an empty object.
+bool is_parsed_object(const json& v) {
+    return !v.is_discarded() && v.is_object();
+}
+
 json arguments_view(const json& fn) {
     if (fn.contains("arguments") && fn["arguments"].is_string()) {
         json v = json::parse(fn["arguments"].get<std::string>(), nullptr, false);
-        if (!v.is_discarded() && v.is_object())
+        if (is_parsed_object(v))
             return v;
     }
     return json::object();
@@ -71,14 +75,13 @@ void accumulate_string_arguments(json& fn, const std::string& piece) {
     const std::string cur = fn["arguments"].get<std::string>();
     json cur_obj = json::parse(cur, nullptr, false);
     json piece_obj = json::parse(piece, nullptr, false);
-    if (!cur_obj.is_discarded() && cur_obj.is_object() && !piece_obj.is_discarded() &&
-        piece_obj.is_object()) {
+    if (is_parsed_object(cur_obj) && is_parsed_object(piece_obj)) {
         for (auto it = piece_obj.begin(); it != piece_obj.end(); ++it)
             cur_obj[it.key()] = it.value();
         fn["arguments"] = cur_obj.dump();
         return;
     }
-    if (!cur_obj.is_discarded() && cur_obj.is_object())
+    if (is_parsed_object(cur_obj))
         return; // keep the object we already have
     fn["arguments"] = cur + piece;
 }
@@ -122,6 +125,12 @@ void accumulate_arguments(json& fn, const json& frag) {
 // (name never arrived — truncated stream) is equally unusable: dispatching it
 // would deny an "unknown tool" and leave an orphan tool-result referencing a
 // call that no longer exists.
+bool has_function_name(const json& fn) {
+    if (!fn.is_object() || !fn.contains("name") || !fn["name"].is_string())
+        return false;
+    return !fn["name"].get<std::string>().empty();
+}
+
 void drop_empty_tool_slots(json& calls) {
     if (calls.is_null() || !calls.is_array())
         return;
@@ -129,10 +138,8 @@ void drop_empty_tool_slots(json& calls) {
     for (auto& tc : calls) {
         if (!tc.is_object())
             continue;
-        const json& fn = tc.value("function", json::object());
-        bool has_name = fn.is_object() && fn.contains("name") && fn["name"].is_string() &&
-                        !fn["name"].get<std::string>().empty();
-        if (has_name)
+        const json fn = tc.value("function", json::object());
+        if (has_function_name(fn))
             dense.push_back(std::move(tc));
     }
     calls = std::move(dense);
@@ -150,11 +157,8 @@ json sanitize_tool_calls(const json& calls) {
     for (const auto& tc : calls) {
         if (!tc.is_object())
             continue;
-        const json& fn = tc.value("function", json::object());
-        if (!fn.is_object())
-            continue;
-        auto it = fn.find("name");
-        if (it == fn.end() || !it->is_string() || it->get<std::string>().empty())
+        const json fn = tc.value("function", json::object());
+        if (!has_function_name(fn))
             continue;
         json kept = tc;
         // Some paths (text-extracted calls, restored sessions) omit `type`;
@@ -283,11 +287,30 @@ long read_usage_token(const json& usage, const char* key) {
 // OpenAI-compatible endpoints report the cache hit under
 // usage.prompt_tokens_details.cached_tokens (the prompt_tokens count already
 // includes those tokens). Absent means the provider does not report it.
+struct CacheDetails {
+    long read = -1;
+    long write = -1;
+};
+
+// Chat completions use prompt_tokens_details. The Responses API uses
+// input_tokens_details. Both counts are subsets of the upstream total.
+// cache_write_tokens is a creation, not the discount.
+CacheDetails read_cache_details(const json& usage) {
+    CacheDetails out;
+    for (const char* key : {"prompt_tokens_details", "input_tokens_details"}) {
+        auto it = usage.find(key);
+        if (it == usage.end() || !it->is_object())
+            continue;
+        if (out.read < 0)
+            out.read = read_usage_token(*it, "cached_tokens");
+        if (out.write < 0)
+            out.write = read_usage_token(*it, "cache_write_tokens");
+    }
+    return out;
+}
+
 long read_cached_tokens(const json& usage) {
-    auto it = usage.find("prompt_tokens_details");
-    if (it == usage.end() || !it->is_object())
-        return -1;
-    return read_usage_token(*it, "cached_tokens");
+    return read_cache_details(usage).read;
 }
 
 // Reasoning tokens are billed as output and are INCLUDED in completion_tokens.
@@ -322,6 +345,26 @@ std::string string_field(const json& j, const char* key) {
     if (!j.contains(key) || !j[key].is_string())
         return {};
     return j[key].get<std::string>();
+}
+
+// The dedicated reasoning fields a provider may stream (OpenAI/vLLM/llama.cpp
+// reasoning models). `field` is the first key that carried text, so the turn
+// remembers which name the provider actually used.
+struct ReasoningFields {
+    std::string text;
+    std::string field;
+};
+
+ReasoningFields read_reasoning_fields(const json& src) {
+    ReasoningFields out;
+    for (const char* key : {"reasoning_content", "reasoning"}) {
+        if (!src.contains(key) || !src[key].is_string())
+            continue;
+        out.text += src[key].get<std::string>();
+        if (out.field.empty())
+            out.field = key;
+    }
+    return out;
 }
 
 // OpenRouter's top-level `reasoning` object: the levels the router accepts and
@@ -475,11 +518,28 @@ void parse_modalities(const json& e, ModelInfo& m) {
                           m.output_modalities);
 }
 
+// A model whose listing names the Responses API and not chat completions
+// cannot be sent a chat body: the gateway's translation builds an `input`
+// item the upstream rejects (input/N/output is not a string). The native
+// request is a different URL and a different body.
+void parse_wire_api(const json& e, ModelInfo& m) {
+    if (!e.contains("api") || !e["api"].is_object())
+        return;
+    const json& api = e["api"];
+    if (api.contains("chat-completions") || !api.contains("responses"))
+        return;
+    m.api = "responses";
+    const json& node = api["responses"];
+    if (node.is_object() && node.contains("base_url") && node["base_url"].is_string())
+        m.api_base = node["base_url"].get<std::string>();
+}
+
 void parse_capabilities(const json& e, ModelInfo& m) {
     parse_limits(e, m);
     append_strings(e, "supported_parameters", m.supported_parameters);
     parse_reasoning(e, m);
     parse_modalities(e, m);
+    parse_wire_api(e, m);
     m.verbosity_levels =
         catalogue::first_strings(e, catalogue::kVerbosityLevels, catalogue::kVerbosityLevelsCount);
     m.verbosity =
@@ -584,33 +644,87 @@ protected:
         reasoning_tokens_ = read_reasoning_tokens(u);
     }
 
-    void decode_reasoning(const json& delta, StreamChunk& chunk) {
-        // Dedicated reasoning field (OpenAI/vLLM/llama.cpp reasoning models).
-        for (const char* key : {"reasoning_content", "reasoning"}) {
-            if (!delta.contains(key) || !delta[key].is_string())
-                continue;
-            chunk.reasoning += delta[key].get<std::string>();
-            if (out_.reasoning_field.empty())
-                out_.reasoning_field = key;
-        }
+    // Responses-API SSE (`response.output_text.delta` and the function-call
+    // events). Chat chunks have no `type` with that prefix, so this returns
+    // false and the chat path below is unchanged.
+    bool take_responses(const json& evt) {
+        if (!evt.contains("type") || !evt["type"].is_string())
+            return false;
+        const std::string type = evt["type"].get<std::string>();
+        if (type.rfind("response.", 0) != 0)
+            return false;
+        if (type == "response.output_text.delta")
+            note_responses_text(evt);
+        else if (type == "response.output_item.added" ||
+                 type == "response.function_call_arguments.delta")
+            note_responses_tool(evt);
+        else if (type == "response.completed" || type == "response.incomplete")
+            note_responses_done(evt);
+        return true;
     }
 
-    void decode_payload(const std::string& data) override {
-        json evt = json::parse(data, nullptr, false);
-        if (evt.is_discarded())
+    void note_responses_text(const json& evt) {
+        if (!evt.contains("delta") || !evt["delta"].is_string())
             return;
-        if (evt.contains("error") && !evt["error"].is_null()) {
-            note_stream_error(stream_error_message(evt));
-            return;
-        }
-        decode_usage(evt);
+        StreamChunk chunk;
+        chunk.delta = evt["delta"].get<std::string>();
+        out_.content += chunk.delta;
+        emit(chunk);
+    }
 
-        if (!evt.contains("choices") || evt["choices"].empty())
+    void note_responses_tool(const json& evt) {
+        json frag = {{"index", evt.value("output_index", 0)}};
+        const std::string type = evt.value("type", "");
+        if (type == "response.output_item.added") {
+            const json item = evt.value("item", json::object());
+            if (item.value("type", "") != "function_call")
+                return;
+            frag["id"] = item.value("call_id", "");
+            frag["type"] = "function";
+            frag["function"] = {{"name", item.value("name", "")},
+                                {"arguments", item.value("arguments", "")}};
+        } else {
+            frag["function"] = {{"arguments", evt.value("delta", "")}};
+        }
+        StreamChunk chunk;
+        chunk.tool_calls = json::array({std::move(frag)});
+        merge_tool_fragments(chunk.tool_calls);
+        emit(chunk);
+    }
+
+    void note_responses_done(const json& evt) {
+        const json response = evt.value("response", json::object());
+        const json usage = response.value("usage", json::object());
+        if (usage.contains("input_tokens") && usage["input_tokens"].is_number())
+            prompt_tokens_ = usage["input_tokens"].get<long>();
+        if (usage.contains("output_tokens") && usage["output_tokens"].is_number())
+            completion_tokens_ = usage["output_tokens"].get<long>();
+        const CacheDetails cache = read_cache_details(usage);
+        if (cache.read >= 0)
+            cache_read_tokens_ = cache.read;
+        if (cache.write >= 0)
+            cache_write_tokens_ = cache.write;
+        if (!out_.finish_reason.empty())
             return;
-        const json& delta = evt["choices"][0].value("delta", json::object());
+        const bool calls = out_.tool_calls.is_array() && !out_.tool_calls.empty();
+        out_.finish_reason = calls ? "tool_calls" : "stop";
+    }
+
+    void decode_reasoning(const json& delta, StreamChunk& chunk) {
+        const ReasoningFields r = read_reasoning_fields(delta);
+        chunk.reasoning += r.text;
+        if (out_.reasoning_field.empty())
+            out_.reasoning_field = r.field;
+    }
+
+    // Apply one streamed choice delta: reasoning, think-split content, merged
+    // fragments, finish_reason, then the accumulated turn state and emit. The
+    // order is the protocol's and is preserved exactly from the old inline body.
+    void apply_choice_delta(const json& choice) {
+        const json& delta = choice.value("delta", json::object());
         StreamChunk chunk;
         decode_reasoning(delta, chunk);
-        // Normal content, split for inline <think> tags.
+        // Normal content, split for inline  thinking tags.
         if (delta.contains("content") && delta["content"].is_string())
             segment_think(delta["content"].get<std::string>(), chunk);
 
@@ -626,8 +740,7 @@ protected:
         // delta). Capture it so the caller can tell a finished turn from one
         // truncated at the token ceiling. Only a non-empty value is kept: the
         // field is absent on every chunk but the terminal one.
-        if (const std::string reason = string_field(evt["choices"][0], "finish_reason");
-            !reason.empty())
+        if (const std::string reason = string_field(choice, "finish_reason"); !reason.empty())
             out_.finish_reason = reason;
 
         out_.content += chunk.delta;
@@ -636,6 +749,23 @@ protected:
         if (!chunk.tool_calls.is_null())
             merge_tool_fragments(chunk.tool_calls);
         emit(chunk);
+    }
+
+    void decode_payload(const std::string& data) override {
+        json evt = json::parse(data, nullptr, false);
+        if (evt.is_discarded())
+            return;
+        if (evt.contains("error") && !evt["error"].is_null()) {
+            note_stream_error(stream_error_message(evt));
+            return;
+        }
+        if (take_responses(evt))
+            return;
+        decode_usage(evt);
+
+        if (!evt.contains("choices") || evt["choices"].empty())
+            return;
+        apply_choice_delta(evt["choices"][0]);
     }
 
     void decode_end() override {
@@ -733,7 +863,12 @@ public:
     std::string flavor() const override { return "openai"; }
 
     std::string chat_url(const Config& cfg) const override {
-        return cfg.api_base + "/chat/completions";
+        if (cfg.model_api != "responses")
+            return cfg.api_base + "/chat/completions";
+        std::string base = cfg.model_api_base.empty() ? cfg.api_base : cfg.model_api_base;
+        while (!base.empty() && base.back() == '/')
+            base.pop_back();
+        return base + "/responses";
     }
 
     std::string models_url(const Config& cfg) const override { return cfg.api_base + "/models"; }
@@ -813,8 +948,14 @@ public:
         if (resp.contains("usage") && resp["usage"].is_object()) {
             const json& u = resp["usage"];
             usage.prompt = read_usage_token(u, "prompt_tokens");
+            if (usage.prompt < 0)
+                usage.prompt = read_usage_token(u, "input_tokens");
             usage.completion = read_usage_token(u, "completion_tokens");
-            usage.cache_read = read_cached_tokens(u);
+            if (usage.completion < 0)
+                usage.completion = read_usage_token(u, "output_tokens");
+            const CacheDetails cache = read_cache_details(u);
+            usage.cache_read = cache.read;
+            usage.cache_write = cache.write;
             usage.reasoning_tokens = read_reasoning_tokens(u);
         }
         return usage;
@@ -978,9 +1119,125 @@ void append_reasoning(json& body, const Config& cfg) {
 
 } // namespace
 
+namespace {
+
+void append_responses_calls(json& input, const Message& m) {
+    if (!m.tool_calls.is_array())
+        return;
+    for (const auto& call : m.tool_calls) {
+        const json fn = call.value("function", json::object());
+        input.push_back({{"type", "function_call"},
+                         {"call_id", call.value("id", "")},
+                         {"name", fn.value("name", "")},
+                         {"arguments", fn.value("arguments", std::string())}});
+    }
+}
+
+// A tool result is a function_call_output whose `output` is a string. An
+// object there is the 400 the Responses schema reports as input/N/output.
+void append_responses_turn(json& input, const Message& m) {
+    if (m.role == "tool") {
+        input.push_back(
+            {{"type", "function_call_output"}, {"call_id", m.tool_call_id}, {"output", m.content}});
+        return;
+    }
+    const bool calls = m.role == "assistant" && m.tool_calls.is_array() && !m.tool_calls.empty();
+    if (!calls || !m.content.empty())
+        input.push_back({{"role", m.role}, {"content", m.content}});
+    if (calls)
+        append_responses_calls(input, m);
+}
+
+void append_responses_tools(json& body, const std::vector<std::shared_ptr<Tool>>& tools) {
+    if (tools.empty())
+        return;
+    json tarr = json::array();
+    for (const auto& t : tools) {
+        json params = t->parameters_schema();
+        sanitize_tool_schema(params);
+        tarr.push_back({{"type", "function"},
+                        {"name", t->name()},
+                        {"description", t->description()},
+                        {"parameters", std::move(params)}});
+    }
+    body["tools"] = std::move(tarr);
+    body["tool_choice"] = "auto";
+}
+
+json responses_body(const Config& cfg, const std::vector<Message>& messages,
+                    const std::vector<std::shared_ptr<Tool>>& tools, bool stream) {
+    json input = json::array();
+    std::string system;
+    for (const auto& m : messages) {
+        if (m.role != "system")
+            continue;
+        if (!system.empty())
+            system += "\n\n";
+        system += m.content;
+    }
+    if (!system.empty())
+        input.push_back({{"role", "system"}, {"content", system}});
+    for (const auto& m : messages)
+        if (m.role != "system")
+            append_responses_turn(input, m);
+    json body = {{"model", cfg.model},
+                 {"max_output_tokens", request_max_tokens(cfg)},
+                 {"stream", stream},
+                 {"input", std::move(input)}};
+    if (tools_advertised(cfg))
+        append_responses_tools(body, tools);
+    return body;
+}
+
+void append_output_text(const json& item, std::string& into) {
+    const json content = item.value("content", json());
+    if (content.is_string()) {
+        into += content.get<std::string>();
+        return;
+    }
+    if (!content.is_array())
+        return;
+    for (const auto& part : content)
+        if (part.is_object() && part.contains("text") && part["text"].is_string())
+            into += part["text"].get<std::string>();
+}
+
+json chat_call_from_responses(const json& item) {
+    return json{{"id", item.value("call_id", "")},
+                {"type", "function"},
+                {"function",
+                 {{"name", item.value("name", "")}, {"arguments", item.value("arguments", "")}}}};
+}
+
+Message parse_responses_message(const json& resp) {
+    Message out;
+    out.role = "assistant";
+    json calls = json::array();
+    for (const auto& item : resp["output"]) {
+        if (!item.is_object())
+            continue;
+        const std::string type = item.value("type", "");
+        if (type == "message")
+            append_output_text(item, out.content);
+        else if (type == "function_call")
+            calls.push_back(chat_call_from_responses(item));
+    }
+    if (!calls.empty()) {
+        out.tool_calls = std::move(calls);
+        out.finish_reason = "tool_calls";
+    } else {
+        out.finish_reason = "stop";
+    }
+    return out;
+}
+
+} // namespace
+
 json OpenAIDialect::build_chat_body(const Config& cfg, const std::vector<Message>& messages,
                                     const std::vector<std::shared_ptr<Tool>>& tools,
                                     bool stream) const {
+    if (cfg.model_api == "responses")
+        return responses_body(cfg, messages, tools, stream);
     json body = {{"model", cfg.model},
                  {"max_tokens", request_max_tokens(cfg)},
                  {"stream", stream},
@@ -1024,7 +1281,13 @@ namespace {
 
 json parsed_tool_calls(const json& calls) {
     for (const auto& tc : calls) {
+        // A gateway can put anything in this array; a non-object entry has no
+        // `function` and must be skipped, never passed to value() (which throws).
+        if (!tc.is_object())
+            continue;
         const json fn = tc.value("function", json::object());
+        if (!fn.is_object())
+            continue;
         const std::string raw = fn.value("arguments", "");
         if (!raw.empty() && json::parse(raw, nullptr, false).is_discarded())
             return json::value_t::null;
@@ -1035,26 +1298,30 @@ json parsed_tool_calls(const json& calls) {
     return clean;
 }
 
+Message malformed_completion(const std::string& body) {
+    Message out;
+    out.role = "assistant";
+    out.content = "[error: malformed LLM response, raw body follows]\n" + body;
+    return out;
+}
+
 } // namespace
 
 Message OpenAIDialect::parse_completion(const std::string& response) const {
     json resp = json::parse(response, nullptr, false);
+    if (!resp.is_discarded() && resp.contains("output") && resp["output"].is_array() &&
+        !resp.contains("choices"))
+        return parse_responses_message(resp);
+    if (resp.is_discarded() || !resp.contains("choices") || !resp["choices"].is_array() ||
+        resp["choices"].empty())
+        return malformed_completion(response);
     Message out;
     out.role = "assistant";
-    if (resp.is_discarded() || !resp.contains("choices") || !resp["choices"].is_array() ||
-        resp["choices"].empty()) {
-        out.content = "[error: malformed LLM response, raw body follows]\n" + response;
-        return out;
-    }
     const json& msg = resp["choices"][0].value("message", json::object());
     out.content = strip_think(str_or_raw(msg, "content", ""));
-    for (const char* key : {"reasoning_content", "reasoning"}) {
-        if (!msg.contains(key) || !msg[key].is_string())
-            continue;
-        out.reasoning += msg[key].get<std::string>();
-        if (out.reasoning_field.empty())
-            out.reasoning_field = key;
-    }
+    const ReasoningFields reasoning = read_reasoning_fields(msg);
+    out.reasoning = reasoning.text;
+    out.reasoning_field = reasoning.field;
     if (msg.contains("reasoning_details") && msg["reasoning_details"].is_array())
         out.reasoning_details = msg["reasoning_details"];
     if (msg.contains("tool_calls") && !msg["tool_calls"].is_null())
@@ -1086,6 +1353,8 @@ ServerInfo OpenAIDialect::parse_models_response(const std::string& body,
     info.reasoning = m.reasoning;
     info.line = m.line;
     info.supported_parameters = m.supported_parameters;
+    info.api = m.api;
+    info.api_base = m.api_base;
     info.ok = !info.model.empty() || info.context_size > 0;
     return info;
 }

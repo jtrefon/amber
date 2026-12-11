@@ -60,6 +60,7 @@ agent | struct PluginManifest
 agent | struct PluginSettingSpec
 agent | struct PluginUnloadedEvent
 agent | struct StatusPlacement
+agent | struct StatusRun
 agent | struct StatusSegment
 agent | struct StatusSnapshot
 agent | struct StatusText
@@ -360,12 +361,15 @@ agent::StatusRegistry | std::size_t size() const noexcept
 agent::StatusRegistry | std::vector<ExtensionItem> items() const;
 agent::StatusRegistry | std::vector<StatusSegment> render(const StatusSnapshot& snapshot) const;
 agent::StatusRegistry | using Render = std::function<StatusText(const StatusSnapshot&)>;
+agent::StatusRun | StatusTone tone = StatusTone::Dim;
+agent::StatusRun | std::string text;
 agent::StatusSegment | StatusAlign align = StatusAlign::Left;
 agent::StatusSegment | StatusTone tone = StatusTone::Dim;
 agent::StatusSegment | StatusZone zone = StatusZone::Bottom;
 agent::StatusSegment | int drop_priority = 0;
 agent::StatusSegment | std::string id;
 agent::StatusSegment | std::string text;
+agent::StatusSegment | std::vector<StatusRun> runs;
 agent::StatusSegmentCapability | CapabilityKind kind() const override
 agent::StatusSegmentCapability | InstallResult install(PluginServices& services) override;
 agent::StatusSegmentCapability | StatusSegmentCapability(std::string id, int priority, int drop_priority, StatusRegistry::Render render, StatusPlacement placement = {});
@@ -393,11 +397,13 @@ agent::StatusSnapshot | std::string reasoning_effort;
 agent::StatusSnapshot | std::string running_tool;
 agent::StatusText | StatusTone tone = StatusTone::Dim;
 agent::StatusText | std::string text;
+agent::StatusText | std::vector<StatusRun> runs = std::vector<StatusRun>();
 agent::StatusTone::Accent
 agent::StatusTone::Banner
 agent::StatusTone::Crit
 agent::StatusTone::Dim
 agent::StatusTone::Good
+agent::StatusTone::Hot
 agent::StatusTone::Warn
 agent::StatusZone::Bottom
 agent::StatusZone::Top

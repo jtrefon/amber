@@ -109,15 +109,29 @@ private:
 enum class StatusTone : std::uint8_t {
     Dim,    // secondary information
     Good,   // healthy / active
-    Warn,   // needs attention
-    Crit,   // at a limit
+    Warn,   // needs attention (around 70%)
+    Hot,    // high, short of the limit (around 80%; the host paints this amber)
+    Crit,   // at a limit (around 90%)
     Accent, // highlighted state the user chose
     Banner, // leading identity tag
+};
+
+// One coloured run inside a segment. The bar paints a segment in a single tone
+// unless `runs` is set, which is how a meter colours each reading on its own.
+struct StatusRun {
+    std::string text;
+    StatusTone tone = StatusTone::Dim;
 };
 
 struct StatusText {
     std::string text;
     StatusTone tone = StatusTone::Dim;
+    // When non-empty, the painter draws these in order and `text` is their
+    // concatenation, so width measurement and a host that ignores runs still
+    // see the whole segment. Initialized so a partial aggregate init such as
+    // StatusText{"x", tone} stays fully initialized (and warning-free under
+    // -Wmissing-field-initializers, which the WERROR build promotes).
+    std::vector<StatusRun> runs = std::vector<StatusRun>();
 };
 
 // Tokens the session has spent, summed over completed exchanges. A compaction
@@ -165,6 +179,31 @@ struct UsageTotals {
         }
     }
 };
+
+// The upstream bill, once a protocol has reported a cache. `full` is the
+// part billed at the normal input price (the new delta, and any cache
+// write is excluded because that is a creation, not the discount).
+// `cached` is the prefix the provider reread. `split` is false when the
+// provider did not report a cache, or the counters are not a subset of
+// `prompt` — the meter then shows the upstream total and no discount.
+struct UpstreamSplit {
+    bool split = false;
+    long full = 0;
+    long cached = 0;
+};
+
+inline UpstreamSplit upstream_split(const UsageTotals& usage) noexcept {
+    UpstreamSplit out;
+    if (!usage.measured_cache)
+        return out;
+    const long full = usage.prompt_tokens - usage.cache_read_tokens - usage.cache_write_tokens;
+    if (full < 0 || usage.cache_read_tokens < 0)
+        return out;
+    out.split = true;
+    out.full = full;
+    out.cached = usage.cache_read_tokens;
+    return out;
+}
 
 // What the host publishes about itself each frame. Segments are pure functions
 // of this snapshot: they are called during frame composition, so they must be
@@ -240,6 +279,7 @@ struct StatusSegment {
     int drop_priority = 0; // higher drops first when the bar is too narrow
     StatusAlign align = StatusAlign::Left;
     StatusZone zone = StatusZone::Bottom;
+    std::vector<StatusRun> runs;
 };
 
 // The status bar is composed from these, never from a hardcoded list: amber's
