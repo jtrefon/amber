@@ -152,6 +152,60 @@ class FirstLine(unittest.TestCase):
             hg.spdx_findings(f"// Copyright X  // {ALLOW} vendored\n"), [])
 
 
+class TerminalWrite(unittest.TestCase):
+    """The shell owns the screen for as long as curses is started.
+
+    A stray write lands on the cell the cursor last painted; a trailing newline
+    on the bottom row scrolls the whole screen up while ncurses keeps painting at
+    its old coordinates, so the frame is lost without a crash. The two removed
+    `fprintf(stderr, ...)` calls in the session save did exactly that.
+    """
+
+    def test_a_stderr_progress_line_is_flagged(self):
+        self.assertEqual(
+            len(hg.terminal_write_findings("tui/tui_session.cpp",
+                                           'std::fprintf(stderr, "saving...");\n')), 1)
+
+    def test_an_implicit_stdout_write_is_flagged(self):
+        for line in ('std::printf("x\\n");', 'puts("x");', 'std::cout << "x";',
+                     'std::cerr << "x";', 'std::fputs(s.c_str(), stderr);'):
+            self.assertEqual(
+                len(hg.terminal_write_findings("tui/a.cpp", line + "\n")), 1, line)
+
+    def test_a_write_to_a_file_is_not_a_terminal_write(self):
+        for line in ('std::fprintf(log, "x\\n");', 'std::fwrite(p, 1, n, out);',
+                     'std::snprintf(buf, sizeof buf, "%.2f", v);'):
+            self.assertEqual(hg.terminal_write_findings("tui/a.cpp", line + "\n"), [], line)
+
+    def test_a_message_that_mentions_stderr_is_not_a_write(self):
+        self.assertEqual(
+            hg.terminal_write_findings("tui/a.cpp",
+                                       'std::string msg = "see stderr for details";\n'), [])
+
+    def test_a_comment_is_not_a_write(self):
+        self.assertEqual(
+            hg.terminal_write_findings("tui/a.cpp", '// std::fprintf(stderr, "x");\n'), [])
+
+    def test_the_entry_point_may_write(self):
+        """tui_main.cpp writes before `initscr` and after the guard restores the
+        terminal, which is the only window in which a raw write is safe."""
+        self.assertEqual(
+            hg.terminal_write_findings(hg.TERMINAL_OWNER,
+                                       'std::fprintf(stderr, "fatal: %s\\n");\n'), [])
+
+    def test_a_non_tui_module_is_not_this_rule(self):
+        self.assertEqual(
+            hg.terminal_write_findings("lib/a.cpp", 'std::fprintf(stderr, "x");\n'), [])
+
+    def test_an_acknowledged_escape_sequence_is_allowed(self):
+        """An OSC 8/52 escape has to bypass ncurses, and it is zero-width, so it
+        disrupts no cell."""
+        self.assertEqual(
+            hg.terminal_write_findings(
+                "tui/skills_explorer.cpp",
+                f'std::fputs(osc.c_str(), stderr); // {ALLOW} OSC 8 is zero-width\n'), [])
+
+
 class SuppressionCounting(unittest.TestCase):
     """A gate with no escape hatch gets worked around by deleting the code."""
 

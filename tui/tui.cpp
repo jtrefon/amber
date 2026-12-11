@@ -24,6 +24,7 @@
 #include "key_binder.h"
 
 #include <agent.h>
+#include <agent/providers.h>
 #include <agent/checkpoint_turn.h>
 #include <agent/compressor.h>
 #include <agent/experience.h>
@@ -51,7 +52,9 @@
 
 #include <clocale>
 #include <csignal>
+#include <cstring>
 #include <ctime>
+#include <exception>
 #include <functional>
 
 namespace tui {
@@ -118,9 +121,16 @@ static void signal_handler(int sig) {
 // Uncaught exceptions (any thread, including a detached worker) reach
 // std::terminate -> SIGABRT, which is the case that used to leave mouse
 // reporting on and drag-to-select dead.
+//
+// Re-raising with the default disposition is what makes the death observable.
+// `_exit()` here restored the terminal and then vanished: no crash report, no
+// log line, no exit status a caller could read as anything but a normal 128+sig
+// quit, so a real defect left nothing to diagnose.
 static void fatal_signal_handler(int sig) {
     g_terminal_guard.restore();
-    _exit(128 + sig);
+    std::signal(sig, SIG_DFL);
+    std::raise(sig);
+    _exit(128 + sig); // unreachable when the re-raise takes effect
 }
 
 // The signal handler restores the terminal and defers the workspace save to the
@@ -134,7 +144,27 @@ void install_signal_handlers() {
     std::signal(SIGABRT, fatal_signal_handler);
     std::signal(SIGSEGV, fatal_signal_handler);
     std::set_terminate([]() {
+        // The exception message is the only description of an uncaught throw,
+        // and it dies with the process unless it reaches the terminal. Restore
+        // first, then report through write(), then let the default SIGABRT
+        // disposition produce a crash report instead of a silent _exit().
+        const std::exception_ptr failure = std::current_exception();
         g_terminal_guard.restore();
+        if (failure) {
+            try {
+                std::rethrow_exception(failure);
+            } catch (const std::exception& e) {
+                const std::string message =
+                    std::string("amber: terminating after uncaught exception: ") + e.what() + "\n";
+                [[maybe_unused]] auto w = ::write(STDERR_FILENO, message.data(), message.size());
+            } catch (...) {
+                const char* message =
+                    "amber: terminating after an uncaught non-standard exception\n";
+                [[maybe_unused]] auto w = ::write(STDERR_FILENO, message, std::strlen(message));
+            }
+        }
+        std::signal(SIGABRT, SIG_DFL);
+        std::raise(SIGABRT);
         _exit(128 + SIGABRT);
     });
 }
@@ -225,6 +255,11 @@ void Tui::wire_plugin_runtime() {
             .subscribe<agent::WatchReportEvent>(
                 [this](const agent::WatchReportEvent& ev) { on_watch_report(ev); });
     plugin_runtime_.start();
+    // The global selection ran before any plugin existed, so a preset field
+    // the provider file cannot store (OpenCode Go's session header) was empty
+    // on the config every window copies. Re-read it now, before those windows
+    // are built.
+    agent::adopt_provider_preset(cfg_);
     task_runtime_->watch_plugin =
         dynamic_cast<agent::plugins::WatchPlugin*>(plugin_runtime_.find("watch"));
     task_runtime_->inbox.set_ack_hook([this](const agent::TaskCompletion& completion) {
@@ -723,8 +758,20 @@ AgentEvent Tui::run_compression(Window& my_win, size_t window_id) {
 // Event loop. run() is a facade; each step below owns one thing the loop does.
 // =========================================================================
 
+void Tui::show_next_suggestion(const std::string& text) {
+    if (!input_line_ || !input_line_->text().empty())
+        return;
+    input_line_->set_suggestion(text);
+}
+
+void Tui::dismiss_next_suggestion() {
+    if (input_line_)
+        input_line_->clear_suggestion();
+}
+
 void Tui::run() {
     CommandLine cl;
+    input_line_ = &cl;
     run_startup(cl);
     draft_store::DraftKeeper draft(active_workspace_root(), cl.text());
 
@@ -752,9 +799,7 @@ void Tui::run() {
 
         if (handle_key_binding(ch, cl))
             continue;
-        if (handle_ctrl_c(ch, cl))
-            continue;
-        if (handle_mouse(ch, cl))
+        if (handle_ctrl_c(ch, cl) || handle_mouse(ch, cl))
             continue;
 
         CommandLine::Result result;
@@ -775,6 +820,7 @@ void Tui::run() {
         }
     }
     draft.flush();
+    input_line_ = nullptr;
 }
 
 // First paint, config, and the command tree. The registry and tree are built
@@ -979,8 +1025,10 @@ void Tui::idle_tick(bool had_events, CommandLine& cl, draft_store::DraftKeeper& 
             log_retention_.start(false);
             if (runs_.any_busy())
                 render_engine_->draw();
-            else
+            else {
                 render_engine_->tick_clock();
+                render_engine_->tick_status();
+            }
         }
     }
     draft.update(active_workspace_root(), cl.text(), std::chrono::steady_clock::now());

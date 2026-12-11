@@ -28,6 +28,40 @@ int run_test(const char* name, int (*fn)()) {
     return rc;
 }
 
+static int test_suggestion_tab_fills_without_sending() {
+    tui::CommandLine cl;
+    cl.set_suggestion("go ahead with items 1, 2 and 3");
+    ASSERT_EQ(cl.text(), "");
+    ASSERT_EQ(cl.shadow(), "go ahead with items 1, 2 and 3");
+    auto tab = cl.on_tab();
+    ASSERT_EQ(tab.action, tui::CommandLine::Result::None);
+    ASSERT_EQ(cl.text(), "go ahead with items 1, 2 and 3");
+    ASSERT_EQ(cl.shadow(), "");
+    auto enter = cl.on_enter();
+    ASSERT_EQ(enter.action, tui::CommandLine::Result::Dispatch);
+    ASSERT_EQ(enter.dispatch_text, "go ahead with items 1, 2 and 3");
+    return 0;
+}
+
+static int test_suggestion_clears_when_the_user_types() {
+    tui::CommandLine cl;
+    cl.set_suggestion("go ahead");
+    cl.on_char('n');
+    ASSERT_EQ(cl.text(), "n");
+    ASSERT_EQ(cl.shadow(), "");
+    return 0;
+}
+
+static int test_slash_completion_wins_over_a_suggestion() {
+    tui::CommandLine cl;
+    cl.set_suggestion("go ahead");
+    cl.set_completions({"/help"});
+    cl.on_char('/');
+    ASSERT_EQ(cl.text(), "/");
+    ASSERT(cl.shadow().find("go ahead") == std::string::npos);
+    return 0;
+}
+
 // ── Test: basic text insertion ──
 static int test_basic_insertion() {
     tui::CommandLine cl;
@@ -712,6 +746,12 @@ int main() {
                        test_the_draft_keeper_writes_after_the_debounce);
     failed += run_test("a new keystroke restarts the debounce",
                        test_a_new_keystroke_restarts_the_debounce);
+    failed +=
+        run_test("suggestion tab fills without sending", test_suggestion_tab_fills_without_sending);
+    failed += run_test("suggestion clears when the user types",
+                       test_suggestion_clears_when_the_user_types);
+    failed += run_test("slash completion wins over a suggestion",
+                       test_slash_completion_wins_over_a_suggestion);
     failed += run_test("basic insertion", test_basic_insertion);
     failed += run_test("slash triggers drawer", test_slash_triggers_drawer);
     failed += run_test("left moves tabs when the drawer is open",

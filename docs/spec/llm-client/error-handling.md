@@ -29,7 +29,8 @@ error messages the agent can forward to the model for self-recovery.
 3. `chat_with_retry` retries transient failures up to 3 attempts with
    1s→2s exponential backoff (cancellable, 100 ms slices polling the shared
    CancellationToken). Retryable: transport/curl errors, timeouts, empty
-   bodies, HTTP 429/502/503/504. A 429 is a provider pause: the governor waits
+   bodies, an empty 2xx SSE stream or an in-stream `{"error": ...}` event,
+   HTTP 429/502/503/504. A 429 is a provider pause: the governor waits
    its `Retry-After` (or its AIMD fallback) and the loop retries one probe; a
    first 429 never raises the sustained interval. Non-retryable
    (auth/misconfig 4xx, malformed bodies): fail fast. On exhaustion the

@@ -7,6 +7,7 @@
 #include "agent/dialect.h"
 #include "agent/context_shape.h"
 #include "agent/extensions.h"
+#include "agent/statusbar.h"
 #include "agent/plugin.h"
 #include "agent/plugin_console.h"
 #include "agent/plugin_runtime.h"
@@ -166,7 +167,7 @@ public:
             std::make_unique<PromptBlockCapability>("block", priority_, [this] { return text_; }));
         caps.push_back(std::make_unique<StatusSegmentCapability>(
             "block_seg", priority_, /*drop_priority=*/0,
-            [this](const StatusSnapshot&) { return StatusText{text_, StatusTone::Dim}; }));
+            [this](const StatusSnapshot&) { return StatusText{text_, StatusTone::Dim, {}}; }));
         return caps;
     }
 
@@ -2953,7 +2954,10 @@ TEST(cache_plugin_renders_a_rolling_window_and_hides_unsupported_providers) {
                 return segment.text;
         return {};
     };
-    ASSERT_EQ(render_cache(), std::string("  cache 80%"));
+    const auto cache_bar = [](const std::string& rest) {
+        return std::string("  ") + agent::bar::cached() + rest;
+    };
+    ASSERT_EQ(render_cache(), cache_bar("80%"));
 
     const auto& commands = runtime.commands().all();
     const auto command = std::find_if(commands.begin(), commands.end(), [](const auto& entry) {
@@ -2966,7 +2970,7 @@ TEST(cache_plugin_renders_a_rolling_window_and_hides_unsupported_providers) {
     // The Hermes-style setting changes the headline to call hit rate; one hit
     // out of one call is 100%, while token reuse remains in the detail.
     ASSERT_TRUE(runtime.settings().set("cache", "metric", "calls"));
-    ASSERT_EQ(render_cache(), std::string("  cache 100%"));
+    ASSERT_EQ(render_cache(), cache_bar("100%"));
     ASSERT_TRUE(runtime.settings().set("cache", "samples", "4"));
 
     // A provider without counters hides the segment rather than showing 0%.
@@ -2994,7 +2998,7 @@ TEST(cache_plugin_renders_a_rolling_window_and_hides_unsupported_providers) {
     response.cache_read_tokens = 0;
     response.cache_write_tokens = 0;
     events.publish(response);
-    ASSERT_EQ(render_cache(), std::string("  cache cold"));
+    ASSERT_EQ(render_cache(), cache_bar("cold"));
 }
 
 TEST(cache_plugin_reads_settings_from_disk_and_saves_changes) {
@@ -3089,7 +3093,7 @@ TEST(cache_plugin_ttl_states_and_empty_detail) {
                 return segment.text;
         return {};
     };
-    ASSERT_EQ(render_cache(), std::string("  cache 80%"));
+    ASSERT_EQ(render_cache(), std::string("  ") + agent::bar::cached() + "80%");
 
     f.cfg.prompt_cache_ttl = "off";
     ASSERT_TRUE(render_cache().empty());
@@ -3134,7 +3138,7 @@ TEST(cache_plugin_bar_tones_and_session_blocks) {
     response.cache_read_tokens = 0;
     response.cache_write_tokens = 0;
     events.publish(response);
-    ASSERT_EQ(segment().text, std::string("  cache 0%"));
+    ASSERT_EQ(segment().text, std::string("  ") + agent::bar::cached() + "0%");
     ASSERT(segment().tone == StatusTone::Warn);
 
     // One cached call in three is 33% token reuse: Dim, between the bounds.
@@ -3142,7 +3146,7 @@ TEST(cache_plugin_bar_tones_and_session_blocks) {
     events.publish(response);
     response.cache_read_tokens = 100;
     events.publish(response);
-    ASSERT_EQ(segment().text, std::string("  cache 33%"));
+    ASSERT_EQ(segment().text, std::string("  ") + agent::bar::cached() + "33%");
     ASSERT(segment().tone == StatusTone::Dim);
 
     // A cache-creating call after a reset is warming, not 0%.
@@ -3151,7 +3155,7 @@ TEST(cache_plugin_bar_tones_and_session_blocks) {
     response.cache_read_tokens = 0;
     response.cache_write_tokens = 1000;
     events.publish(response);
-    ASSERT_EQ(segment().text, std::string("  cache warm"));
+    ASSERT_EQ(segment().text, std::string("  ") + agent::bar::cached() + "warm");
     ASSERT(segment().tone == StatusTone::Dim);
 
     // Each tracked session gets its own block; the headless owner (empty id)
@@ -3933,9 +3937,81 @@ TEST(wallet_segment_shows_closest_window) {
     };
     auto seg = find_wallet();
     ASSERT(seg.has_value());
-    ASSERT(seg->text.find("80%") != std::string::npos);
-    ASSERT(seg->text.find("5h") != std::string::npos);
-    ASSERT(seg->tone == StatusTone::Warn);
+    ASSERT_EQ(seg->text, std::string("[80%h | 30%w | 20%m]"));
+    ASSERT(seg->tone == StatusTone::Hot);
+    ASSERT_EQ(seg->runs.size(), 7u);
+    ASSERT_EQ(seg->runs[1].text, std::string("80%h"));
+    ASSERT(seg->runs[1].tone == StatusTone::Hot);
+    ASSERT(seg->runs[3].tone == StatusTone::Dim);
+    ASSERT(seg->runs[5].tone == StatusTone::Dim);
+}
+
+TEST(wallet_meter_shows_a_fractional_first_percent) {
+    ScratchConfig scratch("wallet_first_percent");
+    Fixture f;
+    QuotaProbePlugin::fixed_snapshot = WalletSnapshot{};
+    WalletWindow window;
+    window.label = "5h";
+    window.percent_used = 0.4;
+    QuotaProbePlugin::fixed_snapshot.windows = {window};
+
+    PluginRuntime runtime(f.tools, f.cfg, f.ws);
+    runtime.add(std::make_shared<QuotaProbePlugin>());
+    runtime.start();
+    Config live;
+    live.provider_name = "quotaprobe";
+    live.api_key = "key";
+    runtime.attach_config(live);
+    runtime.perform_wallet_refresh();
+
+    std::optional<StatusSegment> seg;
+    for (const auto& s : runtime.status().render(StatusSnapshot{}))
+        if (s.id == "wallet")
+            seg = s;
+    ASSERT(seg.has_value());
+    ASSERT_EQ(seg->text, std::string("[1%h]"));
+    ASSERT(seg->tone == StatusTone::Dim);
+}
+
+TEST(wallet_meter_steps_through_yellow_amber_and_red) {
+    ScratchConfig scratch("wallet_tones");
+    Fixture f;
+    auto paint = [](double percent) {
+        WalletSnapshot snap;
+        WalletWindow window;
+        window.label = "5h";
+        window.percent_used = percent;
+        snap.windows = {window};
+        QuotaProbePlugin::fixed_snapshot = snap;
+    };
+    PluginRuntime runtime(f.tools, f.cfg, f.ws);
+    runtime.add(std::make_shared<QuotaProbePlugin>());
+    runtime.start();
+    Config live;
+    live.provider_name = "quotaprobe";
+    live.api_key = "key";
+    runtime.attach_config(live);
+
+    const auto tone_at = [&](double percent) {
+        paint(percent);
+        runtime.perform_wallet_refresh();
+        const std::string needle = std::to_string(static_cast<int>(percent)) + "%h";
+        StatusTone found = static_cast<StatusTone>(-1);
+        agent::test::wait_until([&] {
+            for (const auto& s : runtime.status().render(StatusSnapshot{})) {
+                if (s.id == "wallet" && s.text.find(needle) != std::string::npos) {
+                    found = s.tone;
+                    return true;
+                }
+            }
+            return false;
+        });
+        return found;
+    };
+    ASSERT(tone_at(69.0) == StatusTone::Dim);
+    ASSERT(tone_at(70.0) == StatusTone::Warn);
+    ASSERT(tone_at(80.0) == StatusTone::Hot);
+    ASSERT(tone_at(90.0) == StatusTone::Crit);
 }
 
 TEST(wallet_segment_breaks_ties_by_shortest_label) {
@@ -3967,7 +4043,7 @@ TEST(wallet_segment_breaks_ties_by_shortest_label) {
     };
     auto seg = find_wallet();
     ASSERT(seg.has_value());
-    ASSERT(seg->text.find("5h") != std::string::npos);
+    ASSERT_EQ(seg->text, std::string("[50%h | 50%w]"));
 }
 
 TEST(wallet_segment_hides_when_disabled) {

@@ -37,6 +37,7 @@ struct AgentEvent {
         Done,
         CompressResult,
         Usage,
+        Suggestion,
     };
     Type type = Token;
     std::string text;

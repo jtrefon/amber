@@ -8,7 +8,8 @@
 
 namespace tui {
 
-bool edit_provider_form(agent::Config& cfg, const std::string& title) {
+bool edit_provider_form(agent::Config& cfg, const std::string& title,
+                        const std::string& replace_key) {
     std::string model_field = cfg.model_explicit ? cfg.model : "";
     std::vector<FieldSpec> fields = {
         {"Server URL", cfg.api_base, false},
@@ -31,6 +32,22 @@ bool edit_provider_form(agent::Config& cfg, const std::string& title) {
         } else {
             cfg.model = fields[2].value;
             cfg.model_explicit = true;
+        }
+        // A value that cannot address an endpoint is refused before it reaches
+        // the provider file. Pasted text once landed here after the URL, and
+        // the first symptom was curl's "URL using bad/illegal format or missing
+        // URL" on the next turn, naming no field at all.
+        if (const std::string base_error = agent::api_base_error(cfg.api_base);
+            !base_error.empty()) {
+            notice = base_error + " - fix it or press Esc";
+            continue;
+        }
+        // The 401 prompt and /provider edit are this form. Enter on the URL
+        // used to confirm the seeded key, and the switch never opens the form
+        // again once a key is stored, so the rejected token could not be edited.
+        if (!replace_key.empty() && !agent::replaces_rejected_key(replace_key, cfg.api_key)) {
+            notice = "this key was rejected - enter a different one or press Esc";
+            continue;
         }
         // An empty key has nothing to verify (a keyless local endpoint is a
         // valid configuration). Anything else is checked before it is saved:

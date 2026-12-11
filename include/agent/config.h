@@ -91,6 +91,13 @@ struct ReasoningContract {
     bool operator!=(const ReasoningContract& other) const noexcept { return !(*this == other); }
 };
 
+// Why `api_base` cannot address an endpoint, or an empty string when it can.
+// One check for every writer and reader of a connection: the provider form, the
+// provider file, and Config::validate() must agree, or a value one of them
+// accepts reaches curl and comes back as "URL using bad/illegal format or
+// missing URL" with nothing naming the culprit.
+std::string api_base_error(const std::string& api_base);
+
 // Runtime configuration for the harness. Sourced from command-line flags,
 // environment variables, and global/project config files.
 // The library layer is intentionally free of any UI concerns.
@@ -236,6 +243,11 @@ struct Config {
     // capability: amber does not send a verbosity field it has not been shown.
     std::string model_verbosity;
     std::vector<std::string> model_verbosity_levels;
+    // "responses" when the active model has no chat-completions API. The
+    // request then goes to model_api_base (the listing's base) or api_base.
+    // Runtime only: a model pick derives it, a provider switch clears it.
+    std::string model_api;
+    std::string model_api_base;
 
     // Conversation / telemetry log. When non-empty, the agent appends one JSON
     // object per event (JSON Lines) to this path. Supports a literal "{ts}"

@@ -4,6 +4,7 @@
 
 #include "agent/llm.h"
 
+#include <chrono>
 #include <cstddef>
 #include <functional>
 #include <memory>
@@ -18,6 +19,12 @@ inline constexpr int kMaxToolCallsPerMessage = 64;
 // raw_body_ is diagnostics-only; cap it so a long stream cannot grow memory
 // without bound.
 inline constexpr std::size_t kMaxRawBodyBytes = std::size_t(64) * 1024;
+
+// A gateway can hold an SSE stream open with keep-alive comments for minutes.
+// The transport's low-speed watchdog counts those bytes as liveness, so the
+// decoder measures progress itself: a stream that carries no real event for
+// this long is dead, whatever comments it sends.
+inline constexpr long kDefaultStreamProgressTimeoutMs = 300000;
 
 // Port: incremental decoder for a streamed chat response. Subclasses own the
 // wire-specific event state machine (decode_payload/decode_end); the base owns
@@ -48,10 +55,32 @@ public:
     const std::string& response_id() const noexcept { return response_id_; }
     const std::string& cache_miss_reason() const noexcept { return cache_miss_reason_; }
 
+    // True once the stream carried a real SSE payload (`data:` with something
+    // in it), as opposed to keep-alive comments and a bare [DONE]. A 2xx
+    // response with no payload is a dead upstream, not a silent model.
+    bool saw_payload() const noexcept { return saw_payload_; }
+
+    // The provider's in-stream error (`data: {"error": ...}`), empty when the
+    // stream carried none. Kept as the first one seen: a gateway can answer
+    // 200 and only then report the upstream failure.
+    const std::string& stream_error() const noexcept { return stream_error_; }
+
+    // True when a write aborted the transfer because no SSE payload had
+    // arrived inside the progress deadline.
+    bool progress_expired() const noexcept { return progress_expired_; }
+
+    // The progress deadline in milliseconds. Tests lower it to exercise the
+    // watchdog without waiting minutes.
+    long progress_timeout_ms() const noexcept { return progress_timeout_ms_; }
+    void set_progress_timeout_ms(long ms) noexcept { progress_timeout_ms_ = ms; }
+
     // The bounded raw byte accumulation (error diagnostics).
     const std::string& raw_body() const noexcept { return raw_body_; }
 
 protected:
+    // Record a provider-reported stream failure for the transport to raise
+    // after the transfer ends. The first message wins.
+    void note_stream_error(std::string message);
     // Decode one `data:` payload (the text after "data:", leading blanks
     // trimmed). The terminal "[DONE]" marker is handled by the base.
     virtual void decode_payload(const std::string& payload) = 0;
@@ -79,6 +108,16 @@ private:
     std::string buffer_;    // partial SSE line carried across writes
     std::string raw_body_;  // all bytes received; used for error diagnostics
     bool finished_ = false; // guards against double finalize
+
+    // Progress accounting for the liveness watchdog. The clock starts at the
+    // first received byte, not at construction: the provider governor may make
+    // the client wait before the request is even sent.
+    bool progress_started_ = false;
+    bool saw_payload_ = false;
+    bool progress_expired_ = false;
+    long progress_timeout_ms_ = kDefaultStreamProgressTimeoutMs;
+    std::chrono::steady_clock::time_point last_progress_{};
+    std::string stream_error_;
 };
 
 } // namespace agent

@@ -10,10 +10,12 @@
 #include "agent/subagent.h"
 #include "agent/tool_call_parser.h"
 #include "agent/agent_helpers.h"
+#include "agent/next_suggestion.h"
 #include "agent/context_shape.h"
 #include "agent/dispatch.h"
 #include "agent/tools.h"
 #include "agent/model_probe.h"
+#include "agent/provider_health.h"
 #include "agent/data_path.h"
 #include "agent/workspace.h"
 #include "agent/worktree.h"
@@ -132,23 +134,25 @@ void Agent::set_model(const std::string& model, const ModelCapabilities& caps) {
     const bool model_changed = model != cfg_.model;
     cfg_.model = model;
     cfg_.model_explicit = true;
-    if (caps.context > 0) {
+    if (caps.context > 0)
         model_windows_[model] = caps.context;
+    // A catalogue pick is an automatic resolution, not a user pin. Changing
+    // model adopts the window that model reports and drops a pin left by the
+    // previous one: a 256k pin must not stay on a 1M listing. A pin set on
+    // the current model still lowers that listing, and never exceeds it. An
+    // unknown window leaves a pin in place and clears an unpinned value.
+    if (model_changed && caps.context > 0) {
+        cfg_.context_explicit = false;
+        cfg_.context_size = caps.context;
         cfg_.context_limit = caps.context;
+    } else if (caps.context > 0) {
+        cfg_.context_limit = caps.context;
+        if (!cfg_.context_explicit || cfg_.context_size > caps.context)
+            cfg_.context_size = caps.context;
     } else if (model_changed) {
         cfg_.context_limit = 0;
-    }
-    // A catalogue pick is an automatic resolution, not a user pin. Apply the
-    // window it reports; when the new model reports none, clear the previous
-    // model's value instead of pretending it still applies. A pin can lower
-    // the listing's window but never exceed it.
-    if (!cfg_.context_explicit) {
-        if (caps.context > 0)
-            cfg_.context_size = caps.context;
-        else if (model_changed)
+        if (!cfg_.context_explicit)
             cfg_.context_size = 0;
-    } else if (caps.context > 0 && cfg_.context_size > caps.context) {
-        cfg_.context_size = caps.context;
     }
     // Capabilities follow the model. A same-model call with no capabilities
     // keeps what the catalogue already established.
@@ -162,6 +166,7 @@ void Agent::set_model_capabilities(const ModelCapabilities& caps) {
     const bool changed = cfg_.model_max_output != caps.max_output ||
                          cfg_.model_supported_parameters != caps.supported_parameters ||
                          cfg_.model_line != caps.line || cfg_.model_reasoning != caps.reasoning ||
+                         cfg_.model_api != caps.api || cfg_.model_api_base != caps.api_base ||
                          (caps.context > 0 && cfg_.context_limit != caps.context);
     if (!changed)
         return;
@@ -257,6 +262,14 @@ void Agent::set_provider(const Config& resolved, const std::string& model) {
     cfg_.api_base = resolved.api_base;
     cfg_.api_key = resolved.api_key;
     cfg_.flavor = resolved.flavor;
+    // The header name travels with the provider definition, exactly like the
+    // dialect: a gateway that routes by conversation names it, every other
+    // provider names none. Copying it (rather than keeping the outgoing one) is
+    // what makes a runtime switch to OpenCode Go carry x-opencode-session, and a
+    // switch away stop sending it. Without this the header survived only when
+    // the provider was already active at startup, and the next turn became
+    // HTTP 400 MissingSessionID.
+    cfg_.session_header = resolved.session_header;
     // Sampling belongs to the connection: a profile carries it, and the
     // provider-switch callers pass the live values, so this is a no-op there.
     cfg_.temperature = resolved.temperature;
@@ -282,6 +295,11 @@ void Agent::set_provider(const Config& resolved, const std::string& model) {
     cfg_.previous_response_id.clear();
     cfg_.prompt_tokens_used = -1;
     client_ = make_client(cfg_, client_factory_);
+    // The rebuilt client is a new object: the conversation id belongs to the
+    // agent (the host owns the window), so the switch hands it over. A client
+    // left with no id is what the same gateway answers with MissingSessionID.
+    if (client_)
+        client_->set_session_id(cfg_.session_id);
     publish_config();
 }
 
@@ -824,8 +842,13 @@ public:
             "API key for provider '" + agent_.cfg_.provider_name + "' was rejected (HTTP 401/403)";
         if (agent_.hooks_.on_status)
             agent_.hooks_.on_status(reason + " - requesting a new key");
-        const std::string key = agent_.hooks_.on_api_key(reason);
-        if (!key.empty() && agent_.hooks_.on_debug)
+        std::string key = agent_.hooks_.on_api_key(reason);
+        // The prompt's OK button used to hand back the key that had just
+        // failed. That is not a repair, and the retry is one-shot, so accepting
+        // it left no second chance to type a different token.
+        if (!replaces_rejected_key(agent_.cfg_.api_key, key))
+            return "";
+        if (agent_.hooks_.on_debug)
             agent_.hooks_.on_debug("auth: key updated, retrying " + std::string(stage));
         return key;
     }
@@ -894,7 +917,9 @@ std::string Agent::finish_turn(Turn& turn) {
         else if (!turn.last_failure().empty())
             reason = "empty_after_failure";
         final_reply = empty_turn_reply(turn.ran_tools(), turn.last_failure());
-        log_.event("error", {{"reason", reason}});
+        log_.event("error", {{"reason", reason},
+                             {"finish_reason", turn.last_finish_reason()},
+                             {"elapsed_ms", turn.elapsed_ms(std::chrono::steady_clock::now())}});
     }
     if (!turn.closed_by_model()) {
         // A bound ended this turn, not the model. The reason goes into the
@@ -907,6 +932,8 @@ std::string Agent::finish_turn(Turn& turn) {
     // a duplicate), a stop reason is not.
     if (hooks_.on_assistant)
         hooks_.on_assistant(final_reply);
+    if (!in_subagent() && !turn.suggestion().empty() && hooks_.on_suggestion)
+        hooks_.on_suggestion(turn.suggestion());
     log_.event("assistant", {{"content", final_reply}});
     log_.event("turn_end", {{"content", final_reply}});
     if (hooks_.on_state)
@@ -1001,6 +1028,22 @@ bool Agent::fold_silent_reply(Turn& turn) {
     return false;
 }
 
+// A closing reply may end with a Tab utterance. Strip it before the push: a
+// sealed message cannot be rewritten, and the line must not join the prefix.
+// Tool calls, notices and truncations keep their text.
+static void take_closing_suggestion(Message& reply, const json& calls, const std::string& finish,
+                                    Turn& turn, std::string& content) {
+    const bool closing = (calls.is_null() || calls.empty()) && !reply.harness && finish != "length";
+    if (!closing)
+        return;
+    const NextSuggestion split = split_next_suggestion(content);
+    if (split.suggestion.empty())
+        return;
+    content = split.visible;
+    reply.content = content;
+    turn.note_suggestion(split.suggestion);
+}
+
 // Fold one iteration's reply into the turn. Returns true when the loop should
 // stop; the reply is pushed either way.
 //
@@ -1018,10 +1061,12 @@ bool Agent::advance_turn(Turn& turn, const std::vector<std::shared_ptr<Tool>>& t
     // dispatch snapshot so they actually execute.
     extract_embedded_tool_calls(reply);
     const json tc = reply.tool_calls;
-    const std::string content = reply.content;
+    std::string content = reply.content;
     const bool notice = reply.harness;
     const std::string failure = reply.failure_detail;
     const std::string finish = reply.finish_reason;
+    turn.record_finish_reason(finish);
+    take_closing_suggestion(reply, tc, finish, turn, content);
     push_reply(std::move(reply));
 
     if (!tc.is_null() && !tc.empty())

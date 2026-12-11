@@ -62,6 +62,7 @@
 #include <unistd.h>
 #include <sys/stat.h>
 #include <arpa/inet.h>
+#include <netinet/tcp.h>
 #include <sys/socket.h>
 #include "agent/plugins_bundled.h"
 
@@ -191,6 +192,34 @@ TEST(config_debug_dump_path_follows_the_switch) {
 TEST(config_validate_accepts_defaults) {
     agent::Config c;
     ASSERT_TRUE(c.validate().empty());
+}
+
+// One validator for every writer and reader of a connection: the same reason
+// has to come out of Config::validate(), the provider form and the provider
+// file. A space in the URL reached curl as "URL using bad/illegal format or
+// missing URL", which names neither the provider nor the field: the provider
+// form had saved a pasted sentence after the endpoint.
+TEST(config_validate_names_what_is_wrong_with_the_api_base) {
+    // The api_base line validate() produced for a value, or empty when it
+    // accepted it. Other problems are filtered out so the assertion is about
+    // the endpoint alone.
+    const auto reason = [](const std::string& base) {
+        agent::Config c;
+        c.api_base = base;
+        for (const auto& problem : c.validate())
+            if (problem.rfind("api_base", 0) == 0)
+                return problem;
+        return std::string();
+    };
+
+    ASSERT(reason("").find("empty") != std::string::npos);
+    ASSERT(reason("localhost:8000/v1").find("http") != std::string::npos);
+    ASSERT(reason("http://localhost:8000/v1/").find("trailing") != std::string::npos);
+    ASSERT(reason("https://opencode.ai/zen/v1Synchronize with main at abc123").find("whitespace") !=
+           std::string::npos);
+    ASSERT(reason("https://").find("host") != std::string::npos);
+    ASSERT(reason("https://opencode.ai/zen/v1").empty());
+    ASSERT(reason("http://localhost:8000/v1").empty());
 }
 
 TEST(config_validate_flags_problems) {
@@ -855,6 +884,78 @@ TEST(apply_selection_copies_flavor_from_the_provider) {
     ASSERT(kilo_cfg.session_header.empty()); // a provider that asks for none
 
     std::filesystem::remove_all("/tmp/amber_xdg_caps");
+    unsetenv("XDG_CONFIG_HOME");
+}
+
+// The global selection runs before bundled plugins register, and a provider
+// file has no field for the session header. A cold start on OpenCode Go
+// therefore selected an empty header and the first request was
+// MissingSessionID. Adopting the preset afterwards fills only that field.
+TEST(cold_start_adopts_the_session_header_after_plugins_exist) {
+    setenv("XDG_CONFIG_HOME", "/tmp/amber_xdg_cold_go", 1);
+    std::filesystem::remove_all("/tmp/amber_xdg_cold_go");
+    // An earlier test in this process may have left the preset registered.
+    agent::unregister_provider_presets_for("opencode_go");
+
+    agent::Provider file;
+    file.name = "opencode_go";
+    file.api_base = "https://opencode.ai/zen/go/v1";
+    file.api_key = "oc_sk_test";
+    file.default_model = "deepseek-v4.1-flash";
+    file.flavor = "openai";
+    auto svc = agent::make_default_provider_service(agent::Config{});
+    ASSERT(svc->save(file));
+
+    auto before = svc->select("opencode_go");
+    ASSERT(before.ok());
+    ASSERT(before.provider.session_header.empty());
+    agent::Config cfg;
+    agent::apply_selection(cfg, before);
+    ASSERT(cfg.session_header.empty());
+    cfg.model = "kept-model";
+    cfg.model_explicit = true;
+    cfg.api_key = "oc_sk_test";
+
+    agent::ToolRegistry tools;
+    agent::Workspace ws;
+    agent::PluginRuntime runtime(tools, cfg, ws);
+    agent::add_bundled_plugins(runtime);
+    runtime.start();
+
+    agent::adopt_provider_preset(cfg);
+    ASSERT_EQ(cfg.session_header, std::string("x-opencode-session"));
+    ASSERT_EQ(cfg.model, std::string("kept-model"));
+    ASSERT_EQ(cfg.api_key, std::string("oc_sk_test"));
+
+    // A provider that names no header must not keep a stale one.
+    cfg.provider_name = "kilocode";
+    agent::adopt_provider_preset(cfg);
+    ASSERT(cfg.session_header.empty());
+    ASSERT_EQ(cfg.model, std::string("kept-model"));
+
+    std::filesystem::remove_all("/tmp/amber_xdg_cold_go");
+    unsetenv("XDG_CONFIG_HOME");
+}
+
+// A config with no stored flavor takes the provider's. The header adoption
+// above leaves the flavor already filled, so this is the empty-flavor arm.
+TEST(adopt_provider_preset_fills_an_empty_flavor) {
+    setenv("XDG_CONFIG_HOME", "/tmp/amber_xdg_flavor_adopt", 1);
+    std::filesystem::remove_all("/tmp/amber_xdg_flavor_adopt");
+    agent::Provider file;
+    file.name = "custom";
+    file.api_base = "https://example.test/v1";
+    file.flavor = "openai";
+    auto svc = agent::make_default_provider_service(agent::Config{});
+    ASSERT(svc->save(file));
+
+    agent::Config cfg;
+    cfg.provider_name = "custom";
+    cfg.flavor.clear();
+    agent::adopt_provider_preset(cfg);
+    ASSERT_EQ(cfg.flavor, std::string("openai"));
+
+    std::filesystem::remove_all("/tmp/amber_xdg_flavor_adopt");
     unsetenv("XDG_CONFIG_HOME");
 }
 
@@ -2458,6 +2559,526 @@ TEST(probe_parse_model_list_malformed) {
     ASSERT(agent::make_dialect("openai")->parse_model_list_response(R"({"data":[]})").empty());
 }
 
+// subq-savant advertises only the Responses API. A chat-completions body is
+// what the gateway translates into the input/N/output 400.
+TEST(responses_only_model_uses_the_native_request) {
+    const std::string listing =
+        R"({"data":[{"id":"subq-savant-1.4-free","limit":{"context":4194304},)"
+        R"("api":{"responses":{"base_url":"https://opencode.ai/inference/go/openai/v1"}}},)"
+        R"({"id":"deepseek-v4.1-flash","api":{"chat-completions":{}}}]})";
+    auto d = agent::make_dialect("openai");
+    auto models = d->parse_model_list_response(listing);
+    ASSERT_EQ(models.size(), 2u);
+    ASSERT_EQ(models[0].api, std::string("responses"));
+    ASSERT_EQ(models[0].api_base, std::string("https://opencode.ai/inference/go/openai/v1"));
+    ASSERT(models[1].api.empty());
+
+    auto info = d->parse_models_response(listing, "subq-savant-1.4-free");
+    ASSERT_EQ(info.api, std::string("responses"));
+
+    agent::Config cfg;
+    cfg.api_base = "https://opencode.ai/zen/go/v1";
+    cfg.model = "subq-savant-1.4-free";
+    cfg.model_api = "responses";
+    cfg.model_api_base = models[0].api_base;
+    ASSERT_EQ(d->chat_url(cfg),
+              std::string("https://opencode.ai/inference/go/openai/v1/responses"));
+
+    agent::Message user;
+    user.role = "user";
+    user.content = "hi";
+    agent::Message tool;
+    tool.role = "tool";
+    tool.tool_call_id = "call_1";
+    tool.content = "status=ok";
+    class ProbeTool : public agent::Tool {
+    public:
+        std::string name() const noexcept override { return "bash"; }
+        std::string description() const noexcept override { return "run"; }
+        agent::json parameters_schema() const override { return agent::json::object(); }
+        agent::ToolResult execute(const agent::json&) const override { return {true, "", ""}; }
+    };
+    std::vector<std::shared_ptr<agent::Tool>> tools{std::make_shared<ProbeTool>()};
+    json body = d->build_chat_body(cfg, {user, tool}, tools, true);
+    ASSERT(!body.contains("messages"));
+    ASSERT_EQ(body["input"][0]["content"].get<std::string>(), "hi");
+    ASSERT_EQ(body["input"][1]["type"].get<std::string>(), "function_call_output");
+    ASSERT(body["input"][1]["output"].is_string());
+    ASSERT_EQ(body["tools"][0]["name"].get<std::string>(), "bash");
+    ASSERT(!body["tools"][0].contains("function"));
+
+    const std::string raw =
+        R"({"output":[{"type":"message","content":[{"type":"output_text","text":"hello"}]},)"
+        R"({"type":"function_call","name":"bash","call_id":"c1","arguments":"{}"}]})";
+    agent::Message parsed = d->parse_completion(raw);
+    ASSERT_EQ(parsed.content, std::string("hello"));
+    ASSERT_EQ(parsed.finish_reason, std::string("tool_calls"));
+    ASSERT_EQ(parsed.tool_calls[0]["function"]["name"].get<std::string>(), "bash");
+
+    agent::Message streamed;
+    auto decoder = d->make_decoder(streamed, [](const agent::StreamChunk&) {}, "");
+    const std::string ev = "data: {\"type\":\"response.output_text.delta\",\"delta\":\"yo\"}\n\n";
+    decoder->on_write(ev.c_str(), ev.size(), 1);
+    decoder->finalize();
+    ASSERT_EQ(streamed.content, std::string("yo"));
+
+    agent::Message done;
+    auto usage_decoder = d->make_decoder(done, [](const agent::StreamChunk&) {}, "");
+    const std::string completed = "data: {\"type\":\"response.completed\",\"response\":{\"usage\":{"
+                                  "\"input_tokens\":100,\"output_tokens\":5,"
+                                  "\"input_tokens_details\":{\"cached_tokens\":80}}}}\n\n";
+    usage_decoder->on_write(completed.c_str(), completed.size(), 1);
+    usage_decoder->finalize();
+    ASSERT_EQ(usage_decoder->prompt_tokens(), 100L);
+    ASSERT_EQ(usage_decoder->completion_tokens(), 5L);
+    ASSERT_EQ(usage_decoder->cache_read_tokens(), 80L);
+    ASSERT_EQ(usage_decoder->cache_write_tokens(), -1L);
+}
+
+// The Responses body replays a whole conversation: system blocks merge, an
+// assistant turn keeps its text AND replays its calls, and a tool result becomes
+// a function_call_output. This is the input/N/output shape the gateway expects.
+TEST(responses_body_replays_system_calls_and_tool_results) {
+    auto d = agent::make_dialect("openai");
+    agent::Config cfg;
+    cfg.model = "savant";
+    cfg.model_api = "responses";
+
+    agent::Message first_system;
+    first_system.role = "system";
+    first_system.content = "first";
+    agent::Message second_system;
+    second_system.role = "system";
+    second_system.content = "second";
+    agent::Message assistant;
+    assistant.role = "assistant";
+    assistant.content = "let me check";
+    assistant.tool_calls = agent::json::array(
+        {agent::json{{"id", "call_9"},
+                     {"type", "function"},
+                     {"function", {{"name", "bash"}, {"arguments", "{\"cmd\":\"ls\"}"}}}}});
+    agent::Message result;
+    result.role = "tool";
+    result.tool_call_id = "call_9";
+    result.content = "ok";
+
+    const agent::json body =
+        d->build_chat_body(cfg, {first_system, second_system, assistant, result}, {}, true);
+    const agent::json& input = body["input"];
+    ASSERT_EQ(input[0]["role"].get<std::string>(), "system");
+    ASSERT_EQ(input[0]["content"].get<std::string>(), "first\n\nsecond");
+    ASSERT_EQ(input[1]["role"].get<std::string>(), "assistant");
+    ASSERT_EQ(input[1]["content"].get<std::string>(), "let me check");
+    ASSERT_EQ(input[2]["type"].get<std::string>(), "function_call");
+    ASSERT_EQ(input[2]["call_id"].get<std::string>(), "call_9");
+    ASSERT_EQ(input[2]["name"].get<std::string>(), "bash");
+    ASSERT_EQ(input[2]["arguments"].get<std::string>(), "{\"cmd\":\"ls\"}");
+    ASSERT_EQ(input[3]["type"].get<std::string>(), "function_call_output");
+    ASSERT_EQ(input[3]["call_id"].get<std::string>(), "call_9");
+    ASSERT_EQ(input[3]["output"].get<std::string>(), "ok");
+    ASSERT_EQ(body["stream"].get<bool>(), true);
+}
+
+// With tools advertised the Responses body carries them flat, and an assistant
+// turn that called a tool but wrote no text emits the call alone rather than an
+// empty message item.
+TEST(responses_body_advertises_tools_and_omits_empty_assistant_text) {
+    agent::ToolRegistry r;
+    agent::JobService jobs;
+    agent::TodoStore todos;
+    agent::register_default_tools(r, jobs, todos);
+
+    auto d = agent::make_dialect("openai");
+    agent::Config cfg;
+    cfg.model = "savant";
+    cfg.model_api = "responses";
+
+    agent::Message assistant;
+    assistant.role = "assistant";
+    assistant.tool_calls =
+        agent::json::array({agent::json{{"id", "call_1"},
+                                        {"type", "function"},
+                                        {"function", {{"name", "bash"}, {"arguments", "{}"}}}}});
+
+    const agent::json body = d->build_chat_body(cfg, {assistant}, r.snapshot_tools(), false);
+    const agent::json& input = body["input"];
+    ASSERT_EQ(input.size(), 1u);
+    ASSERT_EQ(input[0]["type"].get<std::string>(), "function_call");
+    ASSERT(body["tools"].is_array());
+    ASSERT_EQ(body["tools"][0]["type"].get<std::string>(), "function");
+    ASSERT(!body["tools"][0].contains("function"));
+    ASSERT_EQ(body["tool_choice"].get<std::string>(), "auto");
+    ASSERT_EQ(body["stream"].get<bool>(), false);
+}
+
+// A message item may carry its text as a plain string instead of the content
+// parts array; both must reach the transcript.
+TEST(responses_message_reads_a_string_content_item) {
+    const std::string raw = R"({"output":[{"type":"message","content":"plain"}]})";
+    agent::Message m = agent::make_dialect("openai")->parse_completion(raw);
+    ASSERT_EQ(m.content, std::string("plain"));
+    ASSERT_EQ(m.finish_reason, std::string("stop"));
+}
+
+// Items that are not objects, and items of a type the dialect does not replay,
+// are skipped without dropping the rest of the turn.
+TEST(responses_message_skips_unknown_output_items) {
+    const std::string raw =
+        R"({"output":["junk",{"type":"reasoning"},{"type":"message","content":"kept"}]})";
+    agent::Message m = agent::make_dialect("openai")->parse_completion(raw);
+    ASSERT_EQ(m.content, std::string("kept"));
+    ASSERT(m.tool_calls.is_null());
+    ASSERT_EQ(m.finish_reason, std::string("stop"));
+}
+
+// The Responses stream announces a call, streams its arguments, then completes.
+// All three events must land in one tool call on the turn.
+TEST(responses_stream_assembles_a_tool_call) {
+    auto d = agent::make_dialect("openai");
+    agent::Message out;
+    auto decoder = d->make_decoder(out, [](const agent::StreamChunk&) {}, "");
+    const std::string added =
+        "data: {\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":"
+        "{\"type\":\"function_call\",\"call_id\":\"c7\",\"name\":\"bash\","
+        "\"arguments\":\"\"}}\n\n";
+    const std::string delta =
+        "data: {\"type\":\"response.function_call_arguments.delta\",\"output_index\":0,"
+        "\"delta\":\"{\\\"cmd\\\":\\\"pwd\\\"}\"}\n\n";
+    decoder->on_write(added.c_str(), added.size(), 1);
+    decoder->on_write(delta.c_str(), delta.size(), 1);
+    const std::string done = "data: {\"type\":\"response.completed\",\"response\":{}}\n\n";
+    decoder->on_write(done.c_str(), done.size(), 1);
+    decoder->finalize();
+    ASSERT_EQ(out.finish_reason, std::string("tool_calls"));
+    ASSERT_EQ(out.tool_calls.size(), 1u);
+    ASSERT_EQ(out.tool_calls[0]["id"].get<std::string>(), "c7");
+    ASSERT_EQ(out.tool_calls[0]["function"]["name"].get<std::string>(), "bash");
+    ASSERT_EQ(out.tool_calls[0]["function"]["arguments"].get<std::string>(),
+              std::string("{\"cmd\":\"pwd\"}"));
+}
+
+// Some gateways stream tool arguments as JSON objects rather than fragments of
+// a string. The merge has to keep both keys, not replace the object.
+TEST(openai_stream_merges_object_tool_arguments) {
+    auto d = agent::make_dialect("openai");
+    agent::Message out;
+    auto decoder = d->make_decoder(out, [](const agent::StreamChunk&) {}, "");
+    const std::string first =
+        "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"c1\","
+        "\"type\":\"function\",\"function\":{\"name\":\"bash\","
+        "\"arguments\":{\"cmd\":\"ls\"}}}]}}]}\n\n";
+    const std::string second =
+        "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,"
+        "\"function\":{\"arguments\":{\"cwd\":\"/tmp\",\"mode\":\"fast\"}}}]}}]}\n\n";
+    decoder->on_write(first.c_str(), first.size(), 1);
+    decoder->on_write(second.c_str(), second.size(), 1);
+    decoder->finalize();
+    ASSERT_EQ(out.tool_calls.size(), 1u);
+    const agent::json args =
+        agent::json::parse(out.tool_calls[0]["function"]["arguments"].get<std::string>());
+    ASSERT_EQ(args["cmd"].get<std::string>(), "ls");
+    ASSERT_EQ(args["cwd"].get<std::string>(), "/tmp");
+    ASSERT_EQ(args["mode"].get<std::string>(), "fast");
+}
+
+// A gateway that streams a scalar where the schema says object still has to
+// leave the turn with a string the provider will accept back.
+TEST(openai_stream_serializes_a_scalar_argument_fragment) {
+    auto d = agent::make_dialect("openai");
+    agent::Message out;
+    auto decoder = d->make_decoder(out, [](const agent::StreamChunk&) {}, "");
+    const std::string chunk =
+        "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"c3\","
+        "\"type\":\"function\",\"function\":{\"name\":\"bash\","
+        "\"arguments\":42}}]}}]}\n\n";
+    decoder->on_write(chunk.c_str(), chunk.size(), 1);
+    decoder->finalize();
+    ASSERT_EQ(out.tool_calls[0]["function"]["arguments"].get<std::string>(), std::string("42"));
+}
+
+// Once the merge holds an object, a later text fragment must not clobber it.
+TEST(openai_stream_keeps_the_object_arguments_it_already_has) {
+    auto d = agent::make_dialect("openai");
+    agent::Message out;
+    auto decoder = d->make_decoder(out, [](const agent::StreamChunk&) {}, "");
+    const std::string first =
+        "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"c2\","
+        "\"type\":\"function\",\"function\":{\"name\":\"bash\","
+        "\"arguments\":{\"cmd\":\"ls\"}}}]}}]}\n\n";
+    const std::string second = "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,"
+                               "\"function\":{\"arguments\":\" trailing\"}}]}}]}\n\n";
+    decoder->on_write(first.c_str(), first.size(), 1);
+    decoder->on_write(second.c_str(), second.size(), 1);
+    decoder->finalize();
+    const std::string arguments = out.tool_calls[0]["function"]["arguments"].get<std::string>();
+    ASSERT_EQ(arguments, std::string("{\"cmd\":\"ls\"}"));
+}
+
+// Events the Responses decoder cannot use must be ignored without disturbing
+// the turn: no type, a non-string type, a foreign type, a text delta with no
+// string payload, an item that is not a function call, and a terminal event
+// that arrives twice.
+TEST(responses_stream_ignores_events_it_cannot_use) {
+    auto d = agent::make_dialect("openai");
+    agent::Message out;
+    auto decoder = d->make_decoder(out, [](const agent::StreamChunk&) {}, "");
+    const std::string bad_usage =
+        "data: {\"type\":\"response.completed\",\"response\":{\"usage\":{\""
+        "\"input_tokens\":\"many\",\"output_tokens\":true}}}\n\n";
+    const std::string events[] = {
+        "data: {\"type\":7}\n\n",
+        "data: {\"type\":\"ping\"}\n\n",
+        "data: {\"type\":\"response.output_text.delta\"}\n\n",
+        "data: {\"type\":\"response.output_text.delta\",\"delta\":9}\n\n",
+        "data: {\"type\":\"response.output_text.delta\",\"delta\":\"ok\"}\n\n",
+        "data: {\"type\":\"response.output_item.added\",\"item\":{\"type\":\"message\"}}\n\n",
+        bad_usage,
+        "data: {\"type\":\"response.completed\",\"response\":{}}\n\n",
+    };
+    for (const std::string& ev : events)
+        decoder->on_write(ev.c_str(), ev.size(), 1);
+    decoder->finalize();
+    ASSERT_EQ(out.content, std::string("ok"));
+    ASSERT(out.tool_calls.is_null());
+}
+
+// Both usage detail blocks may report the cache counters; the first one that
+// carries a value wins and the second must not overwrite it.
+TEST(responses_usage_reads_both_detail_blocks) {
+    auto d = agent::make_dialect("openai");
+    agent::Message out;
+    auto decoder = d->make_decoder(out, [](const agent::StreamChunk&) {}, "");
+    const std::string ev =
+        "data: {\"type\":\"response.completed\",\"response\":{\"usage\":{"
+        "\"input_tokens\":10,\"output_tokens\":2,"
+        "\"prompt_tokens_details\":{\"cached_tokens\":7,\"cache_write_tokens\":12},"
+        "\"input_tokens_details\":{\"cached_tokens\":9}}}}\n\n";
+    decoder->on_write(ev.c_str(), ev.size(), 1);
+    decoder->finalize();
+    ASSERT_EQ(decoder->prompt_tokens(), 10L);
+    ASSERT_EQ(decoder->completion_tokens(), 2L);
+    ASSERT_EQ(decoder->cache_read_tokens(), 7L);
+    ASSERT_EQ(decoder->cache_write_tokens(), 12L);
+}
+
+// A provider that sends both reasoning names keeps both, and the turn remembers
+// the first one it saw.
+TEST(completion_reads_both_reasoning_keys) {
+    const std::string raw =
+        R"({"choices":[{"message":{"role":"assistant","content":"hi","reasoning_content":"one","reasoning":"two"},"finish_reason":"stop"}]})";
+    agent::Message m = agent::make_dialect("openai")->parse_completion(raw);
+    ASSERT_EQ(m.reasoning, std::string("onetwo"));
+    ASSERT_EQ(m.reasoning_field, std::string("reasoning_content"));
+}
+
+// A listing entry may describe the Responses API loosely: a bare flag, an empty
+// node, or a node whose base_url is not a string. None of those should invent a
+// base URL.
+TEST(model_listing_handles_partial_responses_api_nodes) {
+    const std::string listing = R"({"data":[{"id":"a","api":{"responses":true}},)"
+                                R"({"id":"b","api":{"responses":{}}},)"
+                                R"({"id":"c","api":{"responses":{"base_url":5}}},)"
+                                R"({"id":"d","api":{"responses":{"base_url":"https://x/v1"}}},)"
+                                R"({"id":"e","api":{"chat-completions":{},"responses":{}}}]})";
+    auto models = agent::make_dialect("openai")->parse_model_list_response(listing);
+    ASSERT_EQ(models.size(), 5u);
+    for (std::size_t i = 0; i < 4; ++i)
+        ASSERT_EQ(models[i].api, std::string("responses"));
+    ASSERT(models[0].api_base.empty());
+    ASSERT(models[1].api_base.empty());
+    ASSERT(models[2].api_base.empty());
+    ASSERT_EQ(models[3].api_base, std::string("https://x/v1"));
+    ASSERT(models[4].api.empty());
+}
+
+// A base URL pasted with a trailing slash must not double it before /responses.
+TEST(responses_url_trims_a_trailing_slash) {
+    auto d = agent::make_dialect("openai");
+    agent::Config cfg;
+    cfg.model_api = "responses";
+    cfg.model_api_base = "https://gateway.example/v1//";
+    ASSERT_EQ(d->chat_url(cfg), std::string("https://gateway.example/v1/responses"));
+}
+
+// The ask is capped by the model's advertised output limit, and tools are only
+// advertised when the listing does not exclude them.
+TEST(openai_body_caps_tokens_and_honours_the_listed_tools) {
+    auto d = agent::make_dialect("openai");
+    agent::Message user;
+    user.role = "user";
+    user.content = "hi";
+
+    agent::ToolRegistry r;
+    agent::JobService jobs;
+    agent::TodoStore todos;
+    agent::register_default_tools(r, jobs, todos);
+
+    agent::Config cfg;
+    cfg.model = "qwen";
+    cfg.max_tokens = 8192;
+    cfg.model_max_output = 4096;
+
+    cfg.model_supported_parameters = {"temperature"};
+    const agent::json no_tools = d->build_chat_body(cfg, {user}, r.snapshot_tools(), false);
+    ASSERT_EQ(no_tools["max_tokens"].get<std::size_t>(), 4096u);
+    ASSERT(!no_tools.contains("tools"));
+
+    cfg.model_supported_parameters = {"tools"};
+    const agent::json with_tools = d->build_chat_body(cfg, {user}, r.snapshot_tools(), false);
+    ASSERT(with_tools["tools"].is_array());
+}
+
+// Qwen-style servers read thinking control from chat_template_kwargs; the budget
+// rides along only when thinking is on and it is positive.
+TEST(openai_body_carries_thinking_control_for_jinja_templates) {
+    auto d = agent::make_dialect("openai");
+    agent::Message user;
+    user.role = "user";
+    user.content = "hi";
+    agent::Config cfg;
+    cfg.model = "qwen";
+
+    cfg.thinking = "on";
+    cfg.thinking_budget = 512;
+    const agent::json on = d->build_chat_body(cfg, {user}, {}, false);
+    ASSERT_EQ(on["chat_template_kwargs"]["enable_thinking"].get<bool>(), true);
+    ASSERT_EQ(on["chat_template_kwargs"]["thinking_budget"].get<int>(), 512);
+
+    cfg.thinking_budget = 0;
+    const agent::json on_no_budget = d->build_chat_body(cfg, {user}, {}, false);
+    ASSERT(!on_no_budget["chat_template_kwargs"].contains("thinking_budget"));
+
+    cfg.thinking = "off";
+    const agent::json off = d->build_chat_body(cfg, {user}, {}, false);
+    ASSERT_EQ(off["chat_template_kwargs"]["enable_thinking"].get<bool>(), false);
+
+    cfg.thinking = "auto";
+    const agent::json deferred = d->build_chat_body(cfg, {user}, {}, false);
+    ASSERT(!deferred.contains("chat_template_kwargs"));
+}
+
+// A gateway can answer 200 and only then report the upstream failure as an SSE
+// event. Every error shape has to reach stream_error() so the turn can retry.
+TEST(openai_stream_surfaces_the_gateway_error_message) {
+    auto d = agent::make_dialect("openai");
+    auto message_for = [&d](const std::string& payload) {
+        agent::Message out;
+        auto decoder = d->make_decoder(out, [](const agent::StreamChunk&) {}, "");
+        const std::string ev = "data: " + payload + "\n\n";
+        decoder->on_write(ev.c_str(), ev.size(), 1);
+        return decoder->stream_error();
+    };
+    ASSERT_EQ(message_for(R"({"error":"boom"})"), std::string("boom"));
+    ASSERT_EQ(message_for(R"({"error":{"message":"m1"}})"), std::string("m1"));
+    ASSERT_EQ(message_for(R"({"error":{"detail":"d1"}})"), std::string("d1"));
+    ASSERT_EQ(message_for(R"({"error":{"code":7}})"), std::string("{\"code\":7}"));
+    ASSERT_EQ(message_for(R"({"error":{},"message":"top"})"), std::string("{}"));
+    ASSERT_EQ(message_for(R"({"error":"x","error_type":"server"})"), std::string("x (server)"));
+}
+
+// OpenRouter streams its structured reasoning blocks one fragment at a time;
+// text and summary concatenate, data is replaced, and junk or out-of-range
+// fragments are dropped.
+TEST(openai_stream_merges_reasoning_detail_fragments) {
+    auto d = agent::make_dialect("openai");
+    agent::Message out;
+    auto decoder = d->make_decoder(out, [](const agent::StreamChunk&) {}, "");
+    auto send = [&decoder](const std::string& payload) {
+        const std::string ev = "data: " + payload + "\n\n";
+        decoder->on_write(ev.c_str(), ev.size(), 1);
+    };
+    send(R"({"choices":[{"delta":{"reasoning_details":[{"index":0,"text":"a"}]}}]})");
+    send(R"({"choices":[{"delta":{"reasoning_details":[{"index":0,"text":"b"}]}}]})");
+    send(R"({"choices":[{"delta":{"reasoning_details":[{"index":0,"summary":"s"}]}}]})");
+    send(R"({"choices":[{"delta":{"reasoning_details":[{"index":0,"data":"d"}]}}]})");
+    send(R"({"choices":[{"delta":{"reasoning_details":["junk"]}}]})");
+    send(R"({"choices":[{"delta":{"reasoning_details":[{"index":99999,"text":"no"}]}}]})");
+    decoder->finalize();
+    ASSERT(out.reasoning_details.is_array());
+    ASSERT_EQ(out.reasoning_details.size(), 1u);
+    ASSERT_EQ(out.reasoning_details[0]["text"].get<std::string>(), "ab");
+    ASSERT_EQ(out.reasoning_details[0]["summary"].get<std::string>(), "s");
+    ASSERT_EQ(out.reasoning_details[0]["data"].get<std::string>(), "d");
+}
+
+// System blocks merge into one message ahead of the turns, and a streaming chat
+// body asks the server for its final usage chunk.
+TEST(openai_body_merges_system_and_asks_for_stream_usage) {
+    auto d = agent::make_dialect("openai");
+    agent::Config cfg;
+    cfg.model = "gpt";
+    agent::Message first;
+    first.role = "system";
+    first.content = "one";
+    agent::Message second;
+    second.role = "system";
+    second.content = "two";
+    agent::Message user;
+    user.role = "user";
+    user.content = "hi";
+
+    const agent::json body = d->build_chat_body(cfg, {first, second, user}, {}, true);
+    ASSERT_EQ(body["stream_options"]["include_usage"].get<bool>(), true);
+    ASSERT_EQ(body["messages"][0]["role"].get<std::string>(), "system");
+    ASSERT_EQ(body["messages"][0]["content"].get<std::string>(), "one\n\ntwo");
+
+    const agent::json only_system = d->build_chat_body(cfg, {first}, {}, false);
+    ASSERT_EQ(only_system["messages"][0]["content"].get<std::string>(), "one");
+    ASSERT(!only_system.contains("stream_options"));
+}
+
+// A body that is not JSON at all still yields a message the transcript can show
+// instead of throwing into the turn loop.
+TEST(openai_parse_completion_reports_a_malformed_body) {
+    agent::Message m = agent::make_dialect("openai")->parse_completion("not json");
+    ASSERT_EQ(m.role, std::string("assistant"));
+    ASSERT(m.content.find("[error: malformed LLM response") == 0);
+}
+
+// Malformed tool calls must never reach the transcript: a non-object entry, an
+// entry with no function name and one with an empty type are dropped or
+// repaired, and every call that survives is name-bearing and typed.
+TEST(openai_parse_completion_drops_malformed_tool_calls) {
+    const std::string raw =
+        R"({"choices":[{"message":{"role":"assistant","content":"","tool_calls":[)"
+        R"("junk",)"
+        R"({"id":"a"},)"
+        R"({"id":"b","type":"","function":{"name":""}},)"
+        R"({"id":"c","function":{"name":"bash","arguments":"{}"}}]}}]})";
+    agent::Message m = agent::make_dialect("openai")->parse_completion(raw);
+    ASSERT(m.tool_calls.is_array());
+    bool found = false;
+    for (const auto& call : m.tool_calls) {
+        if (!call.is_object())
+            continue;
+        const agent::json fn = call.value("function", agent::json::object());
+        ASSERT(!fn.value("name", std::string()).empty());
+        ASSERT_EQ(call["type"].get<std::string>(), "function");
+        if (fn.value("name", std::string()) == "bash")
+            found = true;
+    }
+    ASSERT(found);
+}
+
+// Arguments streamed as text have to concatenate into one JSON string, not
+// replace each other.
+TEST(openai_stream_accumulates_partial_json_arguments) {
+    auto d = agent::make_dialect("openai");
+    agent::Message out;
+    auto decoder = d->make_decoder(out, [](const agent::StreamChunk&) {}, "");
+    const std::string first =
+        "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"c9\","
+        "\"type\":\"function\",\"function\":{\"name\":\"bash\","
+        "\"arguments\":\"{\\\"a\\\"\"}}]}}]}\n\n";
+    const std::string second = "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,"
+                               "\"function\":{\"arguments\":\":1}\"}}]}}]}\n\n";
+    decoder->on_write(first.c_str(), first.size(), 1);
+    decoder->on_write(second.c_str(), second.size(), 1);
+    decoder->finalize();
+    ASSERT_EQ(out.tool_calls[0]["function"]["arguments"].get<std::string>(),
+              std::string("{\"a\":1}"));
+}
+
 // A gateway that lists `anthropic/claude-*` often reports only the id. The
 // documented family fills limits and the thinking contract, so the picker and
 // the request are not left blank; a non-Claude id stays unknown.
@@ -2649,6 +3270,23 @@ TEST(openai_usage_reads_cached_tokens) {
     ASSERT_EQ(usage.prompt, 2000L);
     ASSERT_EQ(usage.cache_read, 1536L);
     ASSERT_EQ(usage.cache_write, -1L);
+
+    // The Responses API reports the same subset under input_tokens_details,
+    // and input_tokens is the whole upstream count.
+    const agent::TokenUsage responses =
+        d->parse_usage(R"({"usage":{"input_tokens":100,"output_tokens":5,)"
+                       R"("input_tokens_details":{"cached_tokens":80}}})");
+    ASSERT_EQ(responses.prompt, 100L);
+    ASSERT_EQ(responses.completion, 5L);
+    ASSERT_EQ(responses.cache_read, 80L);
+
+    // A cache write is inside the same upstream total. It is not the discount.
+    const agent::TokenUsage written = d->parse_usage(
+        R"({"usage":{"input_tokens":2600,"output_tokens":1,)"
+        R"("input_tokens_details":{"cached_tokens":2000,"cache_write_tokens":400}}})");
+    ASSERT_EQ(written.prompt, 2600L);
+    ASSERT_EQ(written.cache_read, 2000L);
+    ASSERT_EQ(written.cache_write, 400L);
 }
 
 TEST(openai_usage_reads_reasoning_tokens) {
@@ -3278,6 +3916,48 @@ int spawn_stall_server(int port) {
     t.detach();
     return fd;
 }
+
+// Two SSE keep-alives with a gap between them. The decoder's progress clock
+// starts on the first write and expires on the second, which is the transport
+// path that turns a stalled gateway into a retryable timeout.
+void serve_drip_sse(int fd) {
+    const int client = accept(fd, nullptr, nullptr);
+    if (client < 0)
+        return;
+    int one = 1;
+    setsockopt(client, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
+#if defined(SO_NOSIGPIPE)
+    setsockopt(client, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
+#endif
+    drain_request(client);
+    const std::string ping = ": ping\n\n";
+    const std::string head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n"
+                             "Content-Length: " +
+                             std::to_string(ping.size() * 2) + "\r\n\r\n" + ping;
+    const int flags = MSG_NOSIGNAL;
+    send(client, head.data(), head.size(), flags);
+    usleep(80000);
+    send(client, ping.data(), ping.size(), flags);
+    close(client);
+}
+
+// Joins the drip server even when an assertion throws, so a failed test does
+// not destroy a still-running std::thread.
+struct DripServer {
+    int fd = -1;
+    std::thread worker;
+    DripServer() = default;
+    DripServer(const DripServer&) = delete;
+    DripServer& operator=(const DripServer&) = delete;
+    DripServer(DripServer&&) = delete;
+    DripServer& operator=(DripServer&&) = delete;
+    ~DripServer() {
+        if (fd >= 0)
+            close(fd);
+        if (worker.joinable())
+            worker.join();
+    }
+};
 
 // Serve every connection after a fixed hold and count the requests. Lets the
 // single-flight tests observe whether concurrent fetchers issued duplicate
@@ -4022,6 +4702,175 @@ TEST(llm_streaming_captures_finish_reason) {
 
     ASSERT_EQ(m.finish_reason, "length");
     ASSERT_EQ(m.content, "cut off");
+}
+
+// A gateway that loses its upstream answers 200 and then streams keep-alive
+// comments (and a bare [DONE]) until the client gives up. Nothing in that body
+// is a reply, so the decoder must report that no payload arrived; the transport
+// turns that into a retryable failure instead of the model appearing to say
+// nothing.
+TEST(llm_streaming_keepalive_only_has_no_payload) {
+    agent::Message m;
+    auto p = agent::make_dialect("openai")->make_decoder(m, [](const agent::StreamChunk&) {}, "");
+    const std::string sse = ": KILO PROCESSING\n\n: KILO PROCESSING\n\ndata: [DONE]\n\n";
+    p->on_write(sse.data(), sse.size(), 1);
+    p->finalize();
+
+    ASSERT_FALSE(p->saw_payload());
+    ASSERT(p->stream_error().empty());
+    ASSERT(m.content.empty());
+    ASSERT(m.tool_calls.is_null());
+}
+
+// A gateway can report the upstream failure as an SSE error event after a 200.
+// The decoder must keep it so the transport raises a real failure; dropping it
+// leaves an empty message that reads as a silent model.
+TEST(llm_streaming_error_event_is_reported) {
+    agent::Message m;
+    auto p = agent::make_dialect("openai")->make_decoder(m, [](const agent::StreamChunk&) {}, "");
+    agent::json detail = {{"message", "upstream exploded"}, {"type", "server_error"}};
+    agent::json evt = agent::json::object({{"error", detail}, {"error_type", "upstream_error"}});
+    const std::string sse = "data: " + evt.dump() + "\n\ndata: [DONE]\n\n";
+    p->on_write(sse.data(), sse.size(), 1);
+    p->finalize();
+
+    ASSERT_TRUE(p->saw_payload());
+    ASSERT(p->stream_error().find("upstream exploded") != std::string::npos);
+    ASSERT(p->stream_error().find("upstream_error") != std::string::npos);
+    ASSERT(m.content.empty());
+}
+
+// The error field has several shapes across gateways: a bare string, an
+// object without a message, a scalar, and a top-level `message` alongside an
+// empty error. Each has to produce readable text, and the first failure has to
+// win (a later event cannot rewrite the cause of the abort).
+TEST(llm_streaming_error_event_shapes) {
+    auto decode = [](const std::string& payload) {
+        agent::Message m;
+        auto p =
+            agent::make_dialect("openai")->make_decoder(m, [](const agent::StreamChunk&) {}, "");
+        const std::string sse = "data: " + payload + "\n\ndata: [DONE]\n\n";
+        p->on_write(sse.data(), sse.size(), 1);
+        p->finalize();
+        return p->stream_error();
+    };
+
+    ASSERT_EQ(decode(R"({"error":"boom"})"), std::string("boom"));
+    ASSERT(decode(R"({"error":{"type":"upstream_died"}})").find("upstream_died") !=
+           std::string::npos);
+    ASSERT_EQ(decode(R"({"error":42})"), std::string("42"));
+    ASSERT_EQ(decode(R"({"error":"","message":"fallback"})"), std::string("fallback"));
+
+    agent::Message m;
+    auto p = agent::make_dialect("openai")->make_decoder(m, [](const agent::StreamChunk&) {}, "");
+    const std::string sse = "data: {\"error\":\"first\"}\n\n"
+                            "data: {\"error\":\"second\"}\n\n"
+                            "data: [DONE]\n\n";
+    p->on_write(sse.data(), sse.size(), 1);
+    p->finalize();
+    ASSERT_EQ(p->stream_error(), std::string("first"));
+}
+
+// The remaining error shapes: a detail field when message is absent or not
+// text, an empty error with no usable fallback, and a non-string error_type.
+// Each is a branch the string/object/scalar cases above do not take.
+TEST(llm_streaming_error_event_uses_detail_and_ignores_non_strings) {
+    auto decode = [](const std::string& payload) {
+        agent::Message m;
+        auto p =
+            agent::make_dialect("openai")->make_decoder(m, [](const agent::StreamChunk&) {}, "");
+        const std::string sse = "data: " + payload + "\n\ndata: [DONE]\n\n";
+        p->on_write(sse.data(), sse.size(), 1);
+        p->finalize();
+        return p->stream_error();
+    };
+
+    ASSERT_EQ(decode(R"({"error":{"detail":"from-detail"}})"), std::string("from-detail"));
+    ASSERT_EQ(decode(R"({"error":{"message":1,"detail":"from-detail"}})"),
+              std::string("from-detail"));
+    ASSERT(decode(R"({"error":{"message":1}})").find('1') != std::string::npos);
+    ASSERT_EQ(decode(R"({"error":""})"), std::string());
+    ASSERT_EQ(decode(R"({"error":"","message":false})"), std::string());
+    ASSERT_EQ(decode(R"({"error":"boom","error_type":7})"), std::string("boom"));
+}
+
+// `error: null` is not a failure. The event falls through and a content delta
+// in the same chunk is still the model's text.
+TEST(llm_streaming_null_error_keeps_the_content) {
+    agent::Message m;
+    auto p = agent::make_dialect("openai")->make_decoder(m, [](const agent::StreamChunk&) {}, "");
+    const std::string sse =
+        "data: {\"error\":null,\"choices\":[{\"delta\":{\"content\":\"kept\"}}]}\n\n"
+        "data: [DONE]\n\n";
+    p->on_write(sse.data(), sse.size(), 1);
+    p->finalize();
+
+    ASSERT(p->stream_error().empty());
+    ASSERT_EQ(m.content, std::string("kept"));
+}
+
+// Keep-alives that keep arriving after the progress deadline are a dead
+// upstream. The transport must raise a retryable timeout, not an empty reply.
+TEST(stalled_keepalive_stream_is_a_retryable_timeout) {
+    DripServer drip;
+    drip.fd = bind_listener(8971);
+    ASSERT(drip.fd >= 0);
+    drip.worker = std::thread(serve_drip_sse, drip.fd);
+
+    agent::Config cfg;
+    cfg.api_base = "http://127.0.0.1:8971/v1";
+    auto dialect = agent::make_dialect("openai");
+    agent::Message out;
+    auto decoder = dialect->make_decoder(out, [](const agent::StreamChunk&) {}, "");
+    decoder->set_progress_timeout_ms(15);
+    long status = 0;
+    bool threw = false;
+    try {
+        agent::stream_completion(cfg, *dialect, "{}", *decoder, nullptr, status);
+    } catch (const agent::ApiError& e) {
+        threw = true;
+        ASSERT(e.retryable);
+        ASSERT(std::string(e.what()).find("stopped sending SSE events") != std::string::npos);
+    }
+    ASSERT(threw);
+}
+
+// Keep-alive comments count as bytes for curl's low-speed watchdog, so a
+// stalled gateway could hold the request open forever. The decoder measures
+// progress itself: after the deadline without a real event it aborts the
+// write, which the transport maps to a retryable stall.
+TEST(llm_streaming_stalled_keepalives_abort_the_transfer) {
+    agent::Message m;
+    auto p = agent::make_dialect("openai")->make_decoder(m, [](const agent::StreamChunk&) {}, "");
+    p->set_progress_timeout_ms(5);
+
+    const std::string ping = ": KILO PROCESSING\n\n";
+    ASSERT_EQ(p->on_write(ping.data(), ping.size(), 1), ping.size());
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+
+    const std::string late = "data: {\"choices\":[{\"delta\":{\"content\":\"late\"}}]}\n\n";
+    ASSERT_EQ(p->on_write(late.data(), late.size(), 1), std::size_t(0));
+    ASSERT_TRUE(p->progress_expired());
+    ASSERT(m.content.empty());
+}
+
+// A non-positive deadline disables the watchdog (the transport's own no-bytes
+// timeout still applies). The switch exists so the default cannot be lowered
+// into a false positive without a way to turn it off.
+TEST(llm_streaming_progress_watchdog_can_be_disabled) {
+    agent::Message m;
+    auto p = agent::make_dialect("openai")->make_decoder(m, [](const agent::StreamChunk&) {}, "");
+    p->set_progress_timeout_ms(0);
+
+    const std::string ping = ": KILO PROCESSING\n\n";
+    ASSERT_EQ(p->on_write(ping.data(), ping.size(), 1), ping.size());
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+
+    const std::string data = "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\n";
+    ASSERT_EQ(p->on_write(data.data(), data.size(), 1), data.size());
+    p->finalize();
+    ASSERT_FALSE(p->progress_expired());
+    ASSERT_EQ(m.content, "ok");
 }
 
 // The stream decoder must survive being constructed with a plain `auto` lambda

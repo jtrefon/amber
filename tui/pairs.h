@@ -51,6 +51,7 @@ enum Pair {
     P_TEXT_SHINE_MID, // bright yellow on the transcript background
     P_TEXT_SHINE_HI,  // white on the transcript background
     P_BRAND,          // amber mark on the top rail
+    P_GAUGE_HOT,      // amber/orange on the bar, between warn and critical
     // Grayscale art pairs (24 levels, 0=black .. 23=near-white).
     P_GRAY = 100, // grayscale art base (0 + 24 levels)
 };

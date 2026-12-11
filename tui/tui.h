@@ -139,11 +139,10 @@ public:
     void settings_screen();
     void send(const std::string& prompt);
 
-    // Prompt for an API key for the active provider (UI thread, secret
-    // field), persist it to the provider's config file, and return the
-    // entered key — or "" when the user cancels. Called from
-    // EventRouter::resolve_api_key in response to an AgentHooks::on_api_key
-    // request (401/403 or keyless provider switch).
+    // Reopen the provider editor for a rejected key (UI thread). Persists a
+    // different key to the provider file and returns it, or "" when the user
+    // cancels or confirms the key the endpoint just refused. Called from
+    // EventRouter::resolve_api_key on an AgentHooks::on_api_key request.
     std::string prompt_api_key(const std::string& reason);
 
     // ---- plugin user-interaction port (§8) -------------------------------
@@ -224,10 +223,9 @@ private:
     void append_markdown(Window& w, const std::string& md);
     size_t append_rich_to(Window& w, const rich::Line& l);
     void banner(const std::string& text), trim_lines(Window& w);
-    void fold_reasoning(Window& w);
-    void flush_stream(Window& w);
-    void flush();
-    void refresh_active_resource();
+    void fold_reasoning(Window& w), flush_stream(Window& w, bool closing = false);
+    void show_next_suggestion(const std::string& text), dismiss_next_suggestion();
+    void flush(), refresh_active_resource();
 
     // ---- rendering (owned by RenderEngine) -------------------------------
     void draw();
@@ -314,6 +312,7 @@ private:
     agent::PluginRuntime& plugin_runtime_;      // v2 runtime (registries + ledger)
     std::unique_ptr<FeedManager> feed_manager_; // feed leaves for completions
     std::string input_fill_;                    // /prompt result applied to the input line
+    CommandLine* input_line_ = nullptr;         // the composer, for the suggestion ghost
     std::unique_ptr<MenuController> menu_;
     tui::SettingRegistry settings_;
     void build_settings();

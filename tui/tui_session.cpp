@@ -419,6 +419,13 @@ bool SessionController::confirm_delete_session(SessionBrowserCore& core) {
     return false;
 }
 
+// A save is silent on purpose. This runs from paths that are live under
+// curses (window/workspace detach, /worktree attach), not only from the quit
+// path that has already restored the terminal: a progress line written to
+// stderr lands on whatever cell the cursor last painted, and its trailing
+// newline on the bottom row scrolls the whole screen up while ncurses keeps
+// painting at its old coordinates. The top border leaves the screen, the input
+// line drops out of the view, and the frame never recovers.
 void SessionController::save_window_sessions() {
     for (const auto& window : tui_.window_manager_->all()) {
         Window& w = *window;
@@ -427,13 +434,10 @@ void SessionController::save_window_sessions() {
             continue;
         if (!w.dirty || !w.agent || w.agent->context().get_all().empty())
             continue;
-        std::fprintf(stderr, "\rsaving session '%s'...", w.title.c_str());
-        std::fflush(stderr);
         agent::Session s = snapshot(w);
         if (store_for(w.project_root).save(s))
             w.session_id = s.id;
     }
-    std::fprintf(stderr, "\rsession save complete\n");
 }
 
 void Tui::lazy_load_active() {

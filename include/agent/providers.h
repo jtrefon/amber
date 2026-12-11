@@ -126,6 +126,12 @@ private:
 // (non-empty fields only) and the provider's last-used model.
 void apply_selection(Config& cfg, const ProviderSelection& sel);
 
+// Copy preset fields a provider file cannot store, once plugins have
+// registered. Startup selects the provider before that, so a cold start on
+// OpenCode Go kept an empty session header and the first request was
+// MissingSessionID. The endpoint, key and model already on `cfg` stay put.
+void adopt_provider_preset(Config& cfg);
+
 // The connection an edit form starts from: the provider's OWN definition, with
 // the active connection overlaid when the provider being edited is the active
 // one (its key may live in the global config rather than in its file).

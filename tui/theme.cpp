@@ -45,6 +45,7 @@ constexpr PairRole kRoleMap[] = {
     {P_BRAND, Role::Brand},
     {P_GAUGE_OK, Role::GaugeOk},
     {P_GAUGE_WARN, Role::GaugeWarn},
+    {P_GAUGE_HOT, Role::GaugeHot},
     {P_GAUGE_CRIT, Role::GaugeCrit},
     {P_BAR_DIM, Role::GaugeTrack},
     {P_GAUGE_OK_HI, Role::GaugeBright},
@@ -145,6 +146,7 @@ void apply_amber(Theme& theme) {
     set(Role::Brand, role(Color::Amber, Color::Blue, true));
     set(Role::GaugeOk, role(Color::Green, Color::Blue));
     set(Role::GaugeWarn, role(Color::Yellow, Color::Blue));
+    set(Role::GaugeHot, role(Color::Amber, Color::Blue));
     set(Role::GaugeCrit, role(Color::Red, Color::Blue));
     set(Role::GaugeTrack, role(Color::Cyan, Color::Blue));
     set(Role::GaugeBright, role(Color::White, Color::Blue));
@@ -185,6 +187,7 @@ void apply_modern(Theme& theme) {
     set(Role::Brand, role(Color::Magenta, Color::Blue, true));
     set(Role::GaugeOk, role(Color::Green, Color::Blue, true));
     set(Role::GaugeWarn, role(Color::Yellow, Color::Blue, true));
+    set(Role::GaugeHot, role(Color::Amber, Color::Blue, true));
     set(Role::GaugeCrit, role(Color::Red, Color::Blue, true));
     set(Role::GaugeTrack, role(Color::Cyan, Color::Blue));
     set(Role::GaugeBright, role(Color::White, Color::Blue, true));
@@ -254,6 +257,7 @@ void apply_high_contrast(Theme& theme) {
     set(Role::Brand, role(Color::Black, Color::White, true));
     set(Role::GaugeOk, role(Color::Black, Color::White));
     set(Role::GaugeWarn, role(Color::Black, Color::White, true));
+    set(Role::GaugeHot, role(Color::Black, Color::White, true));
     set(Role::GaugeCrit, role(Color::Black, Color::White, true));
     set(Role::GaugeTrack, role(Color::Black, Color::White, false, true));
     set(Role::GaugeBright, role(Color::Black, Color::White, true));
@@ -263,7 +267,21 @@ void apply_high_contrast(Theme& theme) {
     set(Role::ShineHi, shine_hi);
 }
 
-void apply_monochrome(Theme& theme) {
+void set_gauge_monochrome(Theme& theme, const RoleStyle& banner, const RoleStyle& brand) {
+    auto set = [&theme](Role role_id, const RoleStyle& style) { theme.set(role_id, style); };
+    set(Role::GaugeOk, banner);
+    set(Role::GaugeWarn, banner);
+    set(Role::GaugeHot, banner);
+    RoleStyle crit = banner;
+    crit.bold = true;
+    set(Role::GaugeCrit, crit);
+    RoleStyle track = banner;
+    track.dim = true;
+    set(Role::GaugeTrack, track);
+    set(Role::GaugeBright, brand);
+}
+
+void apply_monochrome_base(Theme& theme) {
     auto set = [&theme](Role role_id, RoleStyle style) { theme.set(role_id, style); };
     set(Role::Surface, role(Color::Default, Color::Default));
     set(Role::SurfaceAlt, role(Color::Default, Color::Default, false, true));
@@ -283,25 +301,26 @@ void apply_monochrome(Theme& theme) {
     set(Role::Hint, role(Color::Default, Color::Default, false, true));
     set(Role::Shadow, role(Color::Default, Color::Default, false, true));
     set_dialog_monochrome(theme);
+}
+
+void apply_monochrome_bar(Theme& theme) {
+    auto set = [&theme](Role role_id, RoleStyle style) { theme.set(role_id, style); };
     RoleStyle banner = role(Color::Default, Color::Default);
     banner.reverse = true;
     set(Role::Banner, banner);
     RoleStyle brand = banner;
     brand.bold = true;
     set(Role::Brand, brand);
-    set(Role::GaugeOk, banner);
-    set(Role::GaugeWarn, banner);
-    RoleStyle crit = banner;
-    crit.bold = true;
-    set(Role::GaugeCrit, crit);
-    RoleStyle track = banner;
-    track.dim = true;
-    set(Role::GaugeTrack, track);
-    set(Role::GaugeBright, brand);
+    set_gauge_monochrome(theme, banner, brand);
     set(Role::ShineMid, role(Color::Default, Color::Default, true));
     RoleStyle shine_hi = role(Color::Default, Color::Default, true);
     shine_hi.underline = true;
     set(Role::ShineHi, shine_hi);
+}
+
+void apply_monochrome(Theme& theme) {
+    apply_monochrome_base(theme);
+    apply_monochrome_bar(theme);
 }
 
 } // namespace

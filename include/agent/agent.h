@@ -86,6 +86,7 @@ class IAgentObserver {
 public:
     virtual ~IAgentObserver() = default;
     virtual void on_assistant(const std::string&) {}
+    virtual void on_suggestion(const std::string&) {}
     virtual void on_token(const std::string&) {}
     virtual void on_reasoning(const std::string&) {}
     virtual void on_tool_call(const std::string&, const json&) {}
@@ -135,9 +136,10 @@ struct AgentDeps {
 };
 
 struct AgentHooks {
-    std::function<void(const std::string&)> on_assistant; // final text msg
-    std::function<void(const std::string&)> on_token;     // streamed text delta
-    std::function<void(const std::string&)> on_reasoning; // streamed thinking delta
+    std::function<void(const std::string&)> on_assistant;  // final text msg
+    std::function<void(const std::string&)> on_suggestion; // Tab-to-accept utterance, not stored
+    std::function<void(const std::string&)> on_token;      // streamed text delta
+    std::function<void(const std::string&)> on_reasoning;  // streamed thinking delta
     std::function<void(const std::string&, const json&)> on_tool_call;
     // (name, result, args) — args are the original tool-call arguments so
     // hosts can describe what was actually run.
@@ -185,6 +187,7 @@ struct AgentHooks {
                IDebugSink* debug = nullptr) {
         if (observer) {
             on_assistant = [observer](const std::string& text) { observer->on_assistant(text); };
+            on_suggestion = [observer](const std::string& text) { observer->on_suggestion(text); };
             on_token = [observer](const std::string& text) { observer->on_token(text); };
             on_reasoning = [observer](const std::string& text) { observer->on_reasoning(text); };
             on_tool_call = [observer](const std::string& name, const json& args) {
@@ -361,9 +364,11 @@ public:
     // Config snapshot from construction, so the client is rebuilt through the
     // injected factory — the next turn talks to the new model. `window` is
     // the new model's probed context window (0 = unknown). An automatic
-    // resolution never becomes a user pin: when the model changes and the
-    // window is unknown the previous model's value is cleared rather than
-    // reused. A user pin (context_explicit) survives, capped to the listing.
+    // resolution never becomes a user pin. Changing to a model that reports
+    // a window adopts that window and clears a pin from the previous model.
+    // A pin set on the current model still lowers that listing, and never
+    // exceeds it. An unknown window leaves a pin in place and clears an
+    // unpinned previous value.
     void set_model(const std::string& model, const ModelCapabilities& caps = {}) override;
 
     // Apply the active model's advertised capabilities after a catalogue
@@ -377,11 +382,12 @@ public:
     // the server's loaded window.
     void set_context_window(int window) override;
     void set_context_limit(int limit) override;
-    // A deliberate override: /set model context. The pin survives model and
-    // provider switches and is persisted by the host, but never exceeds the
-    // server's loaded window. clear_context_pin drops
-    // it and re-resolves from the current model's known window or the learned
-    // overflow clamp; unknown stays 0.
+    // A deliberate override: /set model context. It stays for this model,
+    // including a provider switch and a catalogue push, and is persisted by
+    // the host, but never exceeds the server's loaded window. Selecting a
+    // different model that reports its own window clears it.
+    // clear_context_pin drops it and re-resolves from the current model's
+    // known window or the learned overflow clamp; unknown stays 0.
     void pin_context_window(int window) override;
     void clear_context_pin() override;
     void set_reasoning_effort(const std::string& effort) override;

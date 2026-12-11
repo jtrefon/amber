@@ -673,16 +673,34 @@ std::string Config::debug_dump_path() const {
     return out;
 }
 
+std::string api_base_error(const std::string& api_base) {
+    if (api_base.empty())
+        return "api_base is empty";
+    const bool has_scheme = api_base.rfind("http://", 0) == 0 || api_base.rfind("https://", 0) == 0;
+    if (!has_scheme)
+        return "api_base must start with http:// or https:// (got: " + api_base + ")";
+    // A space, tab or control byte only reaches here by accident (the provider
+    // form once saved a pasted sentence after the URL), and curl answers with
+    // "URL using bad/illegal format or missing URL" naming no field at all.
+    for (const char c : api_base) {
+        if (static_cast<unsigned char>(c) <= 0x20 || c == 0x7f)
+            return "api_base contains whitespace or a control character (got: " + api_base + ")";
+    }
+    // The host is checked before the trailing slash: a bare "https://" ends in
+    // a slash, and "no host" is the fact worth naming there.
+    const std::size_t host = api_base.find("://") + 3;
+    if (host >= api_base.size() || api_base[host] == '/')
+        return "api_base has no host (got: " + api_base + ")";
+    if (api_base.back() == '/')
+        return "api_base must not end with a trailing '/' (got: " + api_base + ")";
+    return {};
+}
+
 std::vector<std::string> Config::validate() const {
     std::vector<std::string> errs;
 
-    if (api_base.empty()) {
-        errs.emplace_back("api_base is empty");
-    } else if (api_base.rfind("http://", 0) != 0 && api_base.rfind("https://", 0) != 0) {
-        errs.push_back("api_base must start with http:// or https:// (got: " + api_base + ")");
-    } else if (api_base.back() == '/') {
-        errs.push_back("api_base must not end with a trailing '/' (got: " + api_base + ")");
-    }
+    if (const std::string base_error = api_base_error(api_base); !base_error.empty())
+        errs.push_back(base_error);
 
     if (model.empty())
         errs.emplace_back("model is empty");

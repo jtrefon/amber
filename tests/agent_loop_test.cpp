@@ -21,6 +21,7 @@
 
 #include "agent.h"
 #include "agent/agent_helpers.h"
+#include "agent/next_suggestion.h"
 #include "agent/dialect.h"
 #include "agent/dialect_anthropic.h"
 #include "agent/dialect_gemini.h"
@@ -203,6 +204,118 @@ TEST(agent_loop_plain_reply) {
     ASSERT_EQ(ctx[2].role, "assistant");
     ASSERT(!ctx[2].harness);
     ASSERT(!ctx[2].content.empty());
+}
+
+TEST(next_suggestion_accepts_one_utterance_and_rejects_the_rest) {
+    const agent::NextSuggestion ok = agent::split_next_suggestion(
+        "Reviewed three issues.\n[next] go ahead with items 1, 2 and 3");
+    ASSERT_EQ(ok.visible, std::string("Reviewed three issues."));
+    ASSERT_EQ(ok.suggestion, std::string("go ahead with items 1, 2 and 3"));
+
+    const agent::NextSuggestion missing = agent::split_next_suggestion("Nothing follows.");
+    ASSERT(missing.suggestion.empty());
+    ASSERT_EQ(missing.visible, std::string("Nothing follows."));
+
+    const std::string mid = "See [next] in the notes.\nThat is all.";
+    ASSERT(agent::split_next_suggestion(mid).suggestion.empty());
+    ASSERT_EQ(agent::split_next_suggestion(mid).visible, mid);
+
+    const std::string question = "Done.\n[next] shall I take item 1?";
+    ASSERT_EQ(agent::split_next_suggestion(question).visible, question);
+
+    const std::string voice = "Done.\n[next] I will take item 1";
+    ASSERT_EQ(agent::split_next_suggestion(voice).visible, voice);
+
+    const std::string huge = "Done.\n[next] " + std::string(161, 'a');
+    ASSERT_EQ(agent::split_next_suggestion(huge).visible, huge);
+
+    ASSERT_EQ(agent::preview_without_trailer("Reviewed.\n[next] go"), std::string("Reviewed."));
+    ASSERT_EQ(agent::preview_without_trailer("Reviewed.\n[next]"), std::string("Reviewed."));
+    ASSERT_EQ(agent::preview_without_trailer("Reviewed."), std::string("Reviewed."));
+}
+
+// The trailer is only taken as the last line, and only when the rest of the
+// reply is visible and the utterance survives the filter: a marker on its own,
+// an empty utterance, a whitespace-only body and an empty reply all come back
+// untouched.
+TEST(next_suggestion_edges_keep_the_reply_intact) {
+    using agent::split_next_suggestion;
+    const std::string alone = "[next] go";
+    ASSERT_EQ(split_next_suggestion(alone).visible, alone);
+    ASSERT(split_next_suggestion(alone).suggestion.empty());
+
+    const std::string empty_utterance = "Done.\n[next]   ";
+    ASSERT_EQ(split_next_suggestion(empty_utterance).visible, empty_utterance);
+
+    const std::string blank_body = " \t\n[next] go";
+    ASSERT_EQ(split_next_suggestion(blank_body).visible, blank_body);
+
+    ASSERT(split_next_suggestion("").visible.empty());
+
+    const agent::NextSuggestion trailing = split_next_suggestion("Reviewed.\n[next] go ahead  \n");
+    ASSERT_EQ(trailing.visible, std::string("Reviewed."));
+    ASSERT_EQ(trailing.suggestion, std::string("go ahead"));
+
+    const agent::NextSuggestion padded = split_next_suggestion("Reviewed.\n[next]   go  ");
+    ASSERT_EQ(padded.suggestion, std::string("go"));
+
+    ASSERT(agent::preview_without_trailer("[next] go").empty());
+    ASSERT_EQ(agent::preview_without_trailer("Reviewed.\n[next]"), std::string("Reviewed."));
+}
+
+TEST(closing_suggestion_is_stripped_before_the_reply_is_sealed) {
+    agent::Workspace::set_root(cwd());
+    agent::Config cfg = loop_cfg();
+    agent::ToolRegistry reg;
+    auto fake = std::make_unique<agent_test::FakeLLMClient>();
+    agent_test::FakeLLMClient* raw = fake.get();
+    push_text(*fake, "Reviewed three issues.\n[next] go ahead with items 1, 2 and 3");
+    push_text(*fake, "ok");
+    std::string suggested;
+    agent::AgentHooks hooks;
+    hooks.on_suggestion = [&](const std::string& text) { suggested = text; };
+    agent::Agent ag(cfg, reg, hooks, agent::AgentDeps{{}, {}, {}, {}, std::move(fake), {}, {}});
+
+    const std::string reply = ag.run("review the issues");
+    ASSERT_EQ(reply, std::string("Reviewed three issues."));
+    ASSERT_EQ(suggested, std::string("go ahead with items 1, 2 and 3"));
+    const auto& ctx = ag.context().get_all();
+    ASSERT_EQ(ctx.back().role, std::string("assistant"));
+    ASSERT_EQ(ctx.back().content, std::string("Reviewed three issues."));
+    ASSERT(ctx.back().content.find("[next]") == std::string::npos);
+
+    ag.run("something else");
+    ASSERT(!raw->requests.empty());
+    for (const auto& message : raw->requests.back()) {
+        if (message.role == "system")
+            continue;
+        ASSERT(message.content.find("[next]") == std::string::npos);
+    }
+}
+
+TEST(a_tool_call_reply_keeps_a_next_marker) {
+    agent::Workspace::set_root(cwd());
+    agent::Config cfg = loop_cfg();
+    agent::ToolRegistry reg;
+    reg.register_tool(agent::make_read_tool());
+    auto fake = std::make_unique<agent_test::FakeLLMClient>();
+    agent_test::FakeReply call;
+    call.content = "Looking.\n[next] go ahead";
+    call.tool_calls = json::array(
+        {{{"id", "call_1"},
+          {"type", "function"},
+          {"function", {{"name", "read"}, {"arguments", "{\"path\":\"Makefile\"}}"}}}}});
+    fake->script.push_back(std::move(call));
+    push_text(*fake, "done reading");
+    agent::Agent ag(cfg, reg, {}, agent::AgentDeps{{}, {}, {}, {}, std::move(fake), {}, {}});
+
+    ASSERT_EQ(ag.run("read the Makefile"), std::string("done reading"));
+    bool kept = false;
+    for (const auto& message : ag.context().get_all())
+        if (message.role == "assistant" &&
+            message.content.find("[next] go ahead") != std::string::npos)
+            kept = true;
+    ASSERT(kept);
 }
 
 // [AL-02] A tool call round trip: model -> real tool -> result -> final text.
@@ -577,34 +690,37 @@ TEST(agent_set_model_carries_capabilities) {
     ASSERT(snapshot->model_supported_parameters.empty());
 }
 
-// A user pin survives a model switch, a provider switch and a catalogue push.
+// A pin stays across a provider switch and a catalogue push of the same model.
+// Changing to a model that reports its own window adopts that window.
 TEST(agent_user_pin_survives_context_resolution) {
     agent::Workspace::set_root(cwd());
     agent::Config cfg = loop_cfg();
+    cfg.model = "big";
     cfg.context_size = 200000;
     cfg.context_explicit = true;
     agent::ToolRegistry reg;
     auto fake = std::make_unique<agent_test::FakeLLMClient>();
     agent::Agent ag(cfg, reg, {}, agent::AgentDeps{{}, {}, {}, {}, std::move(fake), {}, {}});
 
-    ag.set_model("big", caps(524288));
+    agent::Config resolved = cfg;
+    resolved.provider_name = "other";
+    resolved.context_size = 0;
+    ag.set_provider(resolved, "big");
     auto snapshot = ag.config_snapshot();
     ASSERT(snapshot != nullptr);
     ASSERT_EQ(snapshot->context_size, 200000);
     ASSERT_TRUE(snapshot->context_explicit);
 
-    agent::Config resolved = cfg;
-    resolved.provider_name = "other";
-    resolved.context_size = 0;
-    ag.set_provider(resolved, "big");
-    snapshot = ag.config_snapshot();
-    ASSERT(snapshot != nullptr);
-    ASSERT_EQ(snapshot->context_size, 200000);
-
     ag.set_context_window(1);
     snapshot = ag.config_snapshot();
     ASSERT(snapshot != nullptr);
     ASSERT_EQ(snapshot->context_size, 200000);
+
+    ag.set_model("bigger", caps(1000000));
+    snapshot = ag.config_snapshot();
+    ASSERT(snapshot != nullptr);
+    ASSERT_EQ(snapshot->context_size, 1000000);
+    ASSERT_FALSE(snapshot->context_explicit);
 }
 
 // The server's loaded window is a ceiling. A pin may ask for less, never more:
@@ -699,9 +815,9 @@ TEST(agent_set_provider_adopts_the_profile_connection) {
     ASSERT_FALSE(snapshot->model_explicit);
 }
 
-// A user pin is independent of the catalogue: it survives a model switch, and
-// clearing it resolves the CURRENT model's known window (0 when unknown), not
-// the pin it replaced.
+// A pin lowers the model it was set on. Selecting a different model adopts
+// that model's window; clearing a pin resolves the current model's known
+// window, not the pin it replaced.
 TEST(agent_pin_and_clear_context_window) {
     agent::Workspace::set_root(cwd());
     agent::Config cfg = loop_cfg();
@@ -720,12 +836,20 @@ TEST(agent_pin_and_clear_context_window) {
     ASSERT_EQ(snapshot->context_size, 32768);
     ASSERT_TRUE(snapshot->context_explicit);
 
-    ag.set_model("second", caps(524288));
+    // Same model: the pin stays.
+    ag.set_model("first", caps(65536));
     snapshot = ag.config_snapshot();
     ASSERT(snapshot != nullptr);
     ASSERT_EQ(snapshot->context_size, 32768);
     ASSERT_TRUE(snapshot->context_explicit);
 
+    ag.set_model("second", caps(524288));
+    snapshot = ag.config_snapshot();
+    ASSERT(snapshot != nullptr);
+    ASSERT_EQ(snapshot->context_size, 524288);
+    ASSERT_FALSE(snapshot->context_explicit);
+
+    ag.pin_context_window(32768);
     ag.clear_context_pin();
     snapshot = ag.config_snapshot();
     ASSERT(snapshot != nullptr);
@@ -2884,6 +3008,56 @@ TEST(agent_loop_auth_401_declined_key_degrades) {
     for (const auto& m : ag.context().get_all())
         if (m.harness && m.content.find("1 attempt") != std::string::npos)
             notice = true;
+    ASSERT(notice);
+}
+
+// The 401 form's OK button used to return the key already on the connection.
+// The repair is one-shot, so that retry spent the only chance on the token the
+// server had just refused and the editor never came back. The same key is a
+// decline, not a repair: no second client, no "replaced" announcement.
+TEST(agent_loop_auth_401_same_key_is_not_a_repair) {
+    agent::Workspace::set_root(cwd());
+    agent::Config cfg = loop_cfg();
+    cfg.api_key = "sk-stale";
+    agent::ToolRegistry reg;
+    auto script = std::make_shared<std::deque<agent_test::FakeReply>>();
+    agent_test::FakeReply auth_err;
+    auth_err.error = "HTTP 401 from LLM server: invalid api key";
+    auth_err.retryable = false;
+    script->push_back(std::move(auth_err));
+    push_text(script, "the key was rejected; a new one is needed.");
+    bool prompted = false;
+    std::vector<std::string> seen_keys;
+
+    auto factory = [&](const agent::Config& c) {
+        seen_keys.push_back(c.api_key);
+        auto f = std::make_unique<SharedScriptFake>();
+        f->script = script;
+        return std::unique_ptr<agent::LLMClient>(std::move(f));
+    };
+    agent::AgentHooks hooks;
+    hooks.on_api_key = [&prompted](const std::string&) {
+        prompted = true;
+        return std::string("sk-stale");
+    };
+    agent::Agent ag(cfg, reg, hooks, agent::AgentDeps{{}, {}, {}, {}, {}, factory, {}});
+
+    std::string reply = ag.run("hi");
+    ASSERT(prompted);
+    ASSERT_EQ(seen_keys.size(), 1u);
+    ASSERT_EQ(seen_keys[0], "sk-stale");
+    ASSERT_EQ(reply, "the key was rejected; a new one is needed.");
+    bool replaced = false;
+    bool notice = false;
+    for (const auto& m : ag.context().get_all()) {
+        if (!m.harness)
+            continue;
+        if (m.content.find("has been replaced") != std::string::npos)
+            replaced = true;
+        if (m.content.find("1 attempt") != std::string::npos)
+            notice = true;
+    }
+    ASSERT(!replaced);
     ASSERT(notice);
 }
 
@@ -5256,6 +5430,65 @@ TEST(agent_owner_id_sets_the_client_session_id) {
     ag.set_session_id("conv-9");
     ASSERT_EQ(raw->session_id, std::string("conv-9"));
     ASSERT_EQ(ag.config_snapshot()->session_id, std::string("conv-9"));
+}
+
+// A provider that routes by conversation names its session header, and the
+// name travels on the resolved connection. A switch at runtime rebuilds the
+// client from that connection; dropping the name there left the router with no
+// id and the very next turn became HTTP 400 MissingSessionID (OpenCode Go),
+// while the same provider had worked from startup.
+TEST(agent_provider_switch_carries_the_session_header) {
+    agent::Config cfg = loop_cfg();
+    cfg.session_header.clear();
+    agent::ToolRegistry reg;
+    std::vector<std::string> built_headers;
+    agent::AgentDeps deps;
+    deps.client_factory = [&built_headers](const agent::Config& c) {
+        built_headers.push_back(c.session_header);
+        return std::make_unique<agent_test::FakeLLMClient>();
+    };
+    agent::Agent ag(cfg, reg, {}, std::move(deps));
+    ag.set_owner_id("conv-42");
+
+    agent::Config resolved = cfg;
+    resolved.provider_name = "opencode_go";
+    resolved.api_base = "https://opencode.ai/zen/go/v1";
+    resolved.session_header = "x-opencode-session";
+    ag.set_provider(resolved, "glm-5.2");
+
+    ASSERT_FALSE(built_headers.empty());
+    ASSERT_EQ(built_headers.back(), std::string("x-opencode-session"));
+    ASSERT_EQ(ag.config_snapshot()->session_header, std::string("x-opencode-session"));
+
+    // A provider that asks for no routing header clears the previous name, so
+    // one gateway's header is never sent to the next endpoint.
+    resolved.provider_name = "kilocode";
+    resolved.session_header.clear();
+    ag.set_provider(resolved, "meta/muse-ember-1.1:free");
+    ASSERT_TRUE(ag.config_snapshot()->session_header.empty());
+}
+
+// The rebuilt client is a new object; the conversation id it must present is
+// the agent's, so the switch has to hand it over explicitly.
+TEST(agent_provider_switch_keeps_the_conversation_id) {
+    agent::Config cfg = loop_cfg();
+    agent::ToolRegistry reg;
+    std::vector<agent_test::FakeLLMClient*> clients;
+    agent::AgentDeps deps;
+    deps.client_factory = [&clients](const agent::Config&) {
+        auto client = std::make_unique<agent_test::FakeLLMClient>();
+        clients.push_back(client.get());
+        return client;
+    };
+    agent::Agent ag(cfg, reg, {}, std::move(deps));
+    ag.set_owner_id("conv-42");
+
+    agent::Config resolved = cfg;
+    resolved.api_base = "https://opencode.ai/zen/go/v1";
+    ag.set_provider(resolved, "glm-5.2");
+
+    ASSERT_FALSE(clients.empty());
+    ASSERT_EQ(clients.back()->session_id, std::string("conv-42"));
 }
 
 TEST(agent_drains_inbox_before_the_first_request) {

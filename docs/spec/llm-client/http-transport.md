@@ -29,17 +29,24 @@ mechanics that carry whatever the dialect produces.
 
 1. Every request carries exactly the auth headers the dialect produces (`Authorization: Bearer <key>` for openai when `cfg.api_key` is non-empty; `x-api-key` + `anthropic-version` for anthropic). No credential header is sent for an empty key.
 2. A buffered chat request has a 300-second absolute timeout.
-3. A streaming request has **no absolute deadline**: its liveness check is the
-   300-second low-speed timeout, which arriving bytes reset. A live generation is
-   not a hung request.
-4. Compression calls use a separate 1800-second buffered deadline, because a
+3. A streaming request has **no absolute deadline**. Liveness has two layers:
+   curl aborts after 300 seconds with no bytes at all, and the decoder measures
+   progress itself — keep-alive comments are bytes but not progress, so a stream
+   with no `data:` payload for 300 seconds is aborted as a retryable stall. A
+   live generation is not a hung request.
+4. A 2xx stream is not proof of a reply. A 2xx that carries no `data:` payload
+   (comments and a bare `[DONE]` only), or that carries an in-stream
+   `{"error": ...}` event, throws a retryable `ApiError` (502 for a dead upstream,
+   504 for a stalled stream). It is never presented to the agent as an empty
+   assistant message.
+5. Compression calls use a separate 1800-second buffered deadline, because a
    large-context prefill is not a chat turn.
-5. The cancel-check callback is always registered for both streaming and buffered (`CURLOPT_NOPROGRESS = 0L`).
-6. HTTP status outside 200–299 always throws with the response body excerpt.
-7. The `CURL*` handle is owned by `unique_ptr` with `curl_easy_cleanup` — exception-safe.
-8. The `curl_slist*` header list is owned by RAII `HeaderList` struct — exception-safe.
-9. `model_probe.cpp` is the ONLY file that still uses raw `curl_easy_init/cleanup` (known gap).
-10. JSON serialisation uses `error_handler_t::replace` to prevent UTF-8 exceptions.
+6. The cancel-check callback is always registered for both streaming and buffered (`CURLOPT_NOPROGRESS = 0L`).
+7. HTTP status outside 200–299 always throws with the response body excerpt.
+8. The `CURL*` handle is owned by `unique_ptr` with `curl_easy_cleanup` — exception-safe.
+9. The `curl_slist*` header list is owned by RAII `HeaderList` struct — exception-safe.
+10. `model_probe.cpp` is the ONLY file that still uses raw `curl_easy_init/cleanup` (known gap).
+11. JSON serialisation uses `error_handler_t::replace` to prevent UTF-8 exceptions.
 
 ---
 
@@ -90,6 +97,32 @@ prefill-bound request, not a chat turn.
 - **Expected**: `CURLE_OPERATION_TIMEDOUT` → throw. There is no absolute
   deadline: bytes reset this watchdog, so a live generation continues.
 - **On failure**: A live stream dies at a fixed total deadline.
+
+#### [HT-06b] Stalled stream with keep-alives
+
+- **Given**: A gateway answers 200, then sends SSE comments (`: KILO PROCESSING`)
+  and no `data:` payload
+- **Input**: `kDefaultStreamProgressTimeoutMs` without a real event
+- **Expected**: The decoder aborts the write (no bytes at all are not needed;
+  comments do not reset the progress clock) and the transport throws a retryable
+  `ApiError` 504 naming the stall. The retry policy gets the turn instead of the
+  agent reporting a silent model.
+- **On failure**: Keep-alives hold the request open until the user cancels, and
+  the turn ends as `empty_reply`.
+
+#### [HT-06c] Empty 2xx stream
+
+- **Given**: A gateway answers 200 with comments and a bare `[DONE]`, or with
+  `data: {"error": ...}`, and no content/reasoning/tool-call event
+- **Input**: `stream_completion()`
+- **Expected**: A retryable `ApiError` 502. The in-stream error message is
+  carried in the exception text; the first error event wins.
+- **On failure**: The empty message reaches the agent and reads as the model
+  saying nothing.
+- **Regression guards**: `llm_streaming_keepalive_only_has_no_payload`,
+  `llm_streaming_error_event_is_reported`,
+  `gateway_empty_stream_is_a_retryable_failure`,
+  `agent_fault_matrix_endpoint` (empty/in-stream error cases retry and succeed).
 
 #### [HT-07] Cancel during transfer
 

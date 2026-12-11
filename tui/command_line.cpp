@@ -154,11 +154,21 @@ std::string CommandLine::completion_shadow(const std::string& partial) const {
 
 void CommandLine::edited() {
     reset_cycle();
+    if (!input_.empty())
+        suggestion_.clear();
     recompute();
 }
 
 void CommandLine::recompute() {
     shadow_.clear();
+
+    // The suggestion occupies the empty prompt. A typed line, including a
+    // slash command, keeps the completion shadow instead.
+    if (input_.empty() && !suggestion_.empty() && cursor_ == input_.size()) {
+        shadow_ = suggestion_;
+        drawer_open_ = false;
+        return;
+    }
 
     // Update drawer state — it should close when / is deleted, and a
     // multi-line buffer is prompt text, never a slash command.
@@ -358,6 +368,15 @@ bool CommandLine::accept_first_completion() {
 CommandLine::Result CommandLine::on_tab() {
     Result r;
 
+    // Accept the next-step utterance into the line. Enter is what sends it.
+    if (input_.empty() && !suggestion_.empty()) {
+        input_ = suggestion_;
+        cursor_ = input_.size();
+        suggestion_.clear();
+        shadow_.clear();
+        return r;
+    }
+
     // If we have an active cycle, advance forward.
     if (!cycle_matches_.empty()) {
         advance_cycle(1);
@@ -408,40 +427,47 @@ bool CommandLine::dispatch_exact_row(const std::vector<std::string>& rows, Resul
     return true;
 }
 
+// Dispatch the drawer's selected row: an exact row wins, otherwise the filtered
+// row is completed with the typed prefix kept. False means "not ours" and the
+// caller falls through to the plain submit path.
+bool CommandLine::dispatch_drawer_selection(Result& r) {
+    // Match against the filtered drawer items (not cycle_matches_, which may be
+    // stale or unfiltered from Tab cycling).
+    std::vector<std::string> filtered = tab_rows();
+    if (dispatch_exact_row(filtered, r))
+        return true;
+    if (drawer_sel_ >= static_cast<int>(filtered.size()))
+        return false;
+    r.action = Result::Dispatch;
+    // Preserve the typed prefix. When the host supplied an explicit dispatch
+    // prefix ("/window " for a namespace descend) use it; otherwise keep the
+    // legacy input-derived prefix (everything up to the trailing partial token).
+    std::string prefix;
+    if (!dispatch_prefix_.empty()) {
+        prefix = dispatch_prefix_;
+    } else {
+        size_t tok_start = input_.rfind(' ');
+        tok_start = (tok_start == std::string::npos) ? 1 : tok_start + 1;
+        prefix = input_.substr(0, tok_start);
+    }
+    r.dispatch_text = prefix + filtered[drawer_sel_];
+    r.drawer_open = false;
+    input_.clear();
+    cursor_ = 0;
+    suggestion_.clear();
+    shadow_.clear();
+    reset_cycle();
+    return true;
+}
+
 CommandLine::Result CommandLine::on_enter() {
     Result r;
     if (input_.empty())
         return r;
 
-    // If drawer is open with selection, dispatch the selected command.
-    // Match against the filtered drawer items (not cycle_matches_, which may
-    // be stale or unfiltered from Tab cycling).
-    if (drawer_open_ && drawer_sel_ >= 0) {
-        std::vector<std::string> filtered = tab_rows();
-        if (dispatch_exact_row(filtered, r))
-            return r;
-        if (drawer_sel_ < static_cast<int>(filtered.size())) {
-            r.action = Result::Dispatch;
-            // Preserve the typed prefix. When the host supplied an explicit
-            // dispatch prefix ("/window " for a namespace descend) use it;
-            // otherwise keep the legacy input-derived prefix (everything up
-            // to the trailing partial token).
-            std::string prefix;
-            if (!dispatch_prefix_.empty()) {
-                prefix = dispatch_prefix_;
-            } else {
-                size_t tok_start = input_.rfind(' ');
-                tok_start = (tok_start == std::string::npos) ? 1 : tok_start + 1;
-                prefix = input_.substr(0, tok_start);
-            }
-            r.dispatch_text = prefix + filtered[drawer_sel_];
-            r.drawer_open = false;
-            input_.clear();
-            cursor_ = 0;
-            reset_cycle();
-            return r;
-        }
-    }
+    // If the drawer is open with a selection, that command is what Enter means.
+    if (drawer_open_ && drawer_sel_ >= 0 && dispatch_drawer_selection(r))
+        return r;
 
     // Dispatch whatever is in the input.
     r.action = Result::Dispatch;
@@ -455,6 +481,8 @@ CommandLine::Result CommandLine::on_enter() {
     history_pos_ = history_.size();
     input_.clear();
     cursor_ = 0;
+    suggestion_.clear();
+    shadow_.clear();
     drawer_open_ = false;
     reset_cycle();
     return r;

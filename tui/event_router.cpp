@@ -91,6 +91,7 @@ void EventRouter::wire_stream_hooks(agent::AgentHooks& hooks, const PushFn& push
     hooks.on_token = emit_text(push, AgentEvent::Token);
     hooks.on_status = emit_text(push, AgentEvent::Status);
     hooks.on_assistant = emit_text(push, AgentEvent::Assistant);
+    hooks.on_suggestion = emit_text(push, AgentEvent::Suggestion);
     hooks.on_state = [push](agent::RunState s) {
         AgentEvent ev;
         ev.type = AgentEvent::StateChange;
@@ -202,8 +203,9 @@ bool EventRouter::handle_window_event(Window* w, AgentEvent& ev) {
         /* Done */ &EventRouter::on_done,
         /* CompressResult */ &EventRouter::on_compress_result,
         /* Usage */ &EventRouter::handle_usage,
+        /* Suggestion */ &EventRouter::on_suggestion,
     };
-    static_assert(std::size(kInline) == static_cast<size_t>(AgentEvent::Usage) + 1,
+    static_assert(std::size(kInline) == static_cast<size_t>(AgentEvent::Suggestion) + 1,
                   "every AgentEvent::Type needs a row, or the table is indexed wrong");
     const auto index = static_cast<size_t>(ev.type);
     if (index >= std::size(kInline) || kInline[index] == nullptr)
@@ -428,10 +430,9 @@ void EventRouter::resolve_ask(const AgentEvent& ev) {
 }
 
 void EventRouter::resolve_api_key(const AgentEvent& ev) {
-    // Runs on the UI thread. Prompt for the key with the same secret form
-    // used by the provider editor, persist it to the active provider's
-    // config, then hand the key back to the waiting agent worker. An empty
-    // result means the user cancelled (Esc).
+    // Runs on the UI thread. The provider editor persists a different key and
+    // hands it to the waiting agent worker. An empty result means the user
+    // cancelled, or confirmed the key the endpoint just refused.
     if (!ev.owner_id.empty() && !tui_.window_manager_->by_owner_id(ev.owner_id)) {
         tui_.append_line(P_STATUS, "API key request cancelled: the worker's owner window closed");
         if (ev.api_key_promise)
@@ -541,6 +542,12 @@ void EventRouter::on_tool_result(Window* w, const AgentEvent& ev) {
     tui_.render_engine_->request_git_refresh(tui_.active_workspace_root());
 }
 
+void EventRouter::on_suggestion(Window* w, const AgentEvent& ev) {
+    if (!w || w != &tui_.win() || ev.text.empty())
+        return;
+    tui_.show_next_suggestion(ev.text);
+}
+
 void EventRouter::on_assistant(Window* w, const AgentEvent& ev) {
     if (!w)
         return;
@@ -566,7 +573,7 @@ void EventRouter::on_done(Window* w, const AgentEvent&) {
         w->state = agent::RunState::Idle;
     w->running_tool.clear();
     w->running_intent.clear();
-    tui_.flush_stream(*w);
+    tui_.flush_stream(*w, true);
     w->dirty = true;
     tui_.autosave(*w);
 }

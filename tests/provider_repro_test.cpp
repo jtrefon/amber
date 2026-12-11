@@ -384,3 +384,26 @@ TEST(provider_edit_seed_inherits_the_active_endpoint_only_when_the_definition_ha
     ASSERT_EQ(seed.api_base, std::string("https://api.kilo.ai/api/gateway"));
     ASSERT(seed.api_key.empty()); // the endpoint is a convenience, the key is not
 }
+
+// A persisted endpoint that cannot address a URL -- the exact shape that
+// reached ~/.config/amber/providers/opencode_zen.conf, where a pasted sentence
+// was saved after the base -- is refused at selection, naming the provider and
+// the field. The only symptom used to be curl's "URL using bad/illegal format
+// or missing URL" on the next turn, which pointed at nothing the user could fix.
+TEST(provider_repro_a_corrupt_endpoint_is_refused_by_name) {
+    ScopedConfigHome home;
+    write_provider(home.dir, "corrupt",
+                   "https://opencode.ai/zen/v1Synchronize with main at commit abc123.",
+                   /*with_key=*/true);
+
+    auto providers = agent::make_default_provider_service(agent::Config{});
+    const auto selection = providers->select("corrupt");
+    ASSERT(!selection.ok());
+    ASSERT(selection.error.find("corrupt") != std::string::npos);
+    ASSERT(selection.error.find("whitespace") != std::string::npos);
+
+    // A provider whose endpoint is sound still selects, so the check refuses
+    // the corruption rather than every user-configured provider.
+    write_provider(home.dir, "sound", "https://api.repro.example/v1", /*with_key=*/false);
+    ASSERT(providers->select("sound").ok());
+}

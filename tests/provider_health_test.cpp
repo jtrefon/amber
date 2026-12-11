@@ -200,6 +200,15 @@ TEST(classify_connection_accepts_a_2xx) {
     ASSERT(c.reason.empty());
 }
 
+TEST(replaces_rejected_key_refuses_the_token_the_server_just_refused) {
+    ASSERT_FALSE(agent::replaces_rejected_key("sk-old", "sk-old"));
+    ASSERT_FALSE(agent::replaces_rejected_key("sk-old", ""));
+    ASSERT(agent::replaces_rejected_key("sk-old", "sk-new"));
+    // A missing key has nothing to confirm: the first token is a replacement.
+    ASSERT(agent::replaces_rejected_key("", "sk-new"));
+    ASSERT_FALSE(agent::replaces_rejected_key("", ""));
+}
+
 TEST(classify_connection_does_not_call_an_unreachable_endpoint_rejected) {
     auto gemini = agent::make_gemini_dialect();
     agent::ModelsGetResult r;

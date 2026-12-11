@@ -146,6 +146,14 @@ ProviderSelection ProviderService::select(const std::string& name) const {
                     "add or amber.conf)";
         return sel;
     }
+    // A file that was written before the form validated its URL (or edited by
+    // hand) would otherwise reach curl, which answers "URL using bad/illegal
+    // format or missing URL" without naming the provider or the field.
+    if (const std::string base_error = api_base_error(p->api_base); !base_error.empty()) {
+        sel.error = "provider '" + name + "': " + base_error + " (edit it with /provider edit " +
+                    name + ")";
+        return sel;
+    }
     if (p->requires_key && p->api_key.empty())
         sel.warning = "provider '" + name + "' requires an API key";
     return sel;
@@ -181,6 +189,17 @@ bool ProviderService::validate(const std::string& name) {
     if (!p || p->api_base.empty())
         return false;
     return !catalog_->list_models(*p).empty();
+}
+
+void adopt_provider_preset(Config& cfg) {
+    if (cfg.provider_name.empty())
+        return;
+    const auto found = make_default_provider_service(cfg)->find(cfg.provider_name);
+    if (!found)
+        return;
+    cfg.session_header = found->session_header;
+    if (cfg.flavor.empty())
+        cfg.flavor = found->flavor;
 }
 
 void apply_selection(Config& cfg, const ProviderSelection& sel) {
@@ -224,6 +243,8 @@ void apply_selection(Config& cfg, const ProviderSelection& sel) {
     cfg.model_line.clear();
     cfg.model_verbosity.clear();
     cfg.model_verbosity_levels.clear();
+    cfg.model_api.clear();
+    cfg.model_api_base.clear();
     // The dialect the client resolves travels with the provider, so a provider
     // contributed by a plugin needs nothing from a table in the core. Derived
     // on every selection, never persisted. The session header name travels the

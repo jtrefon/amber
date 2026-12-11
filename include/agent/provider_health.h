@@ -87,6 +87,16 @@ ConnectionCheck classify_connection(const ModelsGetResult& result, const Dialect
 // is not a fetch. Blocking; callers run it behind the modal that asked.
 ConnectionCheck validate_connection(const Config& cfg);
 
+// A submitted key replaces one the endpoint just rejected only when it is a
+// different, non-empty value. The add dialog and the 401 dialog were one form:
+// Enter on the first field confirmed the seeded key, the switch opened that
+// form only while the key was empty, and the one-shot repair then retried the
+// token the server had refused.
+inline bool replaces_rejected_key(const std::string& rejected,
+                                  const std::string& proposed) noexcept {
+    return !proposed.empty() && proposed != rejected;
+}
+
 // The checkbox column in /get provider list:
 //   'x' configured, and the endpoint accepted the token
 //   '!' configured, but the probe did not confirm it: the token was rejected,

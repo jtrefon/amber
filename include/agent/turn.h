@@ -106,6 +106,10 @@ public:
     // The model closed the turn with its own reply.
     void close_with(const std::string& reply);
 
+    // The utterance stripped from the closing reply, if it was acceptable.
+    void note_suggestion(std::string suggestion) { suggestion_ = std::move(suggestion); }
+    const std::string& suggestion() const noexcept { return suggestion_; }
+
     // A bound ended the turn. The reply is the stop reason the host sees.
     void stop_with(const std::string& reply);
 
@@ -114,6 +118,11 @@ public:
     bool closed_by_model() const noexcept { return model_closed_; }
     bool ran_tools() const noexcept { return had_tool_calls_; }
     const std::string& last_failure() const noexcept { return last_failure_; }
+    // Why the last exchange stopped. Kept for the empty-reply log, where the
+    // provider's own reason ("stop", "length", ...) is the one fact that tells
+    // a silent model from a truncated or dead stream.
+    void record_finish_reason(std::string reason) { last_finish_reason_ = std::move(reason); }
+    const std::string& last_finish_reason() const noexcept { return last_finish_reason_; }
 
 private:
     FailStreak fail_streak_;
@@ -131,10 +140,12 @@ private:
     bool wall_noted_ = false;
     bool had_tool_calls_ = false;
     std::string last_failure_;
+    std::string last_finish_reason_;
     std::string last_call_key_;
     std::string last_loop_key_;
     std::string last_text_;
     std::string final_reply_;
+    std::string suggestion_;
     std::chrono::steady_clock::time_point start_;
     std::chrono::steady_clock::time_point deadline_;
 };

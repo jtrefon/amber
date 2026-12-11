@@ -57,6 +57,7 @@ public:
     Result on_char(char c); // printable character
     Result on_tab();        // Tab
     Result on_shift_tab();  // Shift-Tab (backward cycle)
+    bool dispatch_drawer_selection(Result& r);
     Result on_enter();
     Result on_newline();                      // Ctrl+J / Shift+Enter: insert '\n'
     Result on_paste(const std::string& text); // bracketed-paste content
@@ -156,6 +157,18 @@ public:
     void set_text(const std::string& t) {
         input_ = t;
         cursor_ = t.size();
+        suggestion_.clear();
+        recompute();
+    }
+    // Ghost text for an empty prompt. Tab inserts it; any edit dismisses it.
+    void set_suggestion(std::string text) {
+        suggestion_ = std::move(text);
+        recompute();
+    }
+    void clear_suggestion() {
+        if (suggestion_.empty() && shadow_.empty())
+            return;
+        suggestion_.clear();
         recompute();
     }
     void set_text_and_cursor(const std::string& t, size_t c) {
@@ -178,6 +191,7 @@ private:
     bool drawer_open_ = false;
     int drawer_sel_ = 0;
     std::string shadow_;      // faded completion hint after cursor
+    std::string suggestion_;  // next-step utterance, shown only on an empty line
     std::string kill_buffer_; // for Ctrl-Y (yank)
     std::string undo_buffer_; // for undo
     size_t undo_cursor_ = 0;

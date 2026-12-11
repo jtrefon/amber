@@ -28,11 +28,11 @@ list of what exists.
 
 ## 2. Status indicators
 
-Three compact cells, left of the model cell, after `[s…]`:
+Three compact cells, left of the model cell, after the window count:
 
 | Cell | Meaning | Tone |
 |---|---|---|
-| `[s2/3]` | active chat position / open chat windows | `Banner` |
+| `[2/3]` | active chat position / open chat windows | `Banner` |
 | `[t2]` | non-terminal tasks owned by the active window | `Warn` |
 | `[t2!1]` | running tasks plus one completed-undelivered task | `Warn` |
 | `[a1/2]` | active subagents / configured max | `Good` |
@@ -44,7 +44,7 @@ Rules:
 - The undelivered count comes from the owner's `TaskInbox` (`pending`), not from
   a UI-local copy.
 - `[a…]` is hidden when the `delegate` tool is unavailable or workers are disabled.
-- `[s…]` counts chat windows only; resource viewers never inflate it.
+- `[n/m]` counts chat windows only; resource viewers never inflate it.
 
 ## 3. Work board
 
@@ -104,7 +104,7 @@ No action silently kills work by closing its view.
 
 ## 7. Tests
 
-- **WS-01** status renders `[s2/3] [t2] [a1/2]`; `[t2!1]` carries undelivered;
+- **WS-01** status renders `[2/3] [t2] [a1/2]`; `[t2!1]` carries undelivered;
   no `jobs` or `watch` counter remains.
 - **WS-02** task owner/label is captured from the run scope; `/tasks start`
   captures the active window.

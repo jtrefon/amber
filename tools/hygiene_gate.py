@@ -18,6 +18,18 @@ that can be checked without a compiler, plus the one that needs one:
                     copyright boilerplate does not belong at the top. This is
                     a content rule, not a legal one: the repository license is
                     the LICENSE file.
+  terminal-write    A TUI module must not write to stdout/stderr itself
+                    (AGENTS.md, layout-engine spec invariant 7). Once curses is
+                    started it owns the screen: every cell is written by
+                    `doupdate()`, and a stray `fprintf(stderr, ...)` lands on the
+                    cell the cursor last painted. A trailing newline on the
+                    bottom row then scrolls the whole screen while ncurses keeps
+                    painting at its old coordinates -- the top border leaves the
+                    screen, the input line drops out of the view, and no repaint
+                    puts the frame back. That is a live-session corruption with
+                    no crash to point at, so it has to be refused structurally.
+                    `tui_main.cpp` is exempt: the entry point owns the terminal
+                    before `initscr` and after the guard restores it.
 
   self-contained    `--check-self-contained` compiles each header on its own, with
                     the exact flags the build uses (passed in by the Makefile -- it
@@ -85,6 +97,17 @@ CORE_PREFIXES = ("lib/", "include/agent/")
 LAYERING_INCLUDE = re.compile(r'^\s*#\s*include\s*[<"](tui|src|tools|plugins)/')
 HEADER_BOILERPLATE = re.compile(r"^\s*(?://|/\*|\*)?\s*(?:SPDX-|Copyright\b)",
                                 re.IGNORECASE)
+
+# `tui_main.cpp` is the process entry point: it owns the terminal before
+# `initscr` and after the guard restores it. Every other TUI module paints into
+# `tui::Surface`; the exceptions are acknowledged inline, so the count of them
+# stays visible.
+TERMINAL_OWNER = "tui/tui_main.cpp"
+STDIO_WRITE = re.compile(r"(?<!\w)(fprintf|fputs|fputc|fwrite|perror|printf|puts|putchar)\s*\(")
+# These write to stdout without naming it.
+IMPLICIT_STDOUT = ("printf", "puts", "putchar")
+STANDARD_STREAM = re.compile(r"\b(?:stderr|stdout)\b")
+IOSTREAM_WRITE = re.compile(r"\bstd::(?:cout|cerr|clog)\b")
 
 
 def is_excluded(rel):
@@ -168,6 +191,32 @@ def layering_findings(rel, source):
     return out
 
 
+def terminal_write_findings(rel, source):
+    """(line_number, text) for raw writes to the terminal from a TUI module."""
+    if not rel.startswith("tui/") or rel == TERMINAL_OWNER:
+        return []
+    out = []
+    for number, (line, original) in enumerate(paired_lines(source), start=1):
+        if acknowledged(original):
+            continue
+        if IOSTREAM_WRITE.search(line) or writes_to_a_standard_stream(line):
+            out.append((number, original.strip()))
+    return out
+
+
+def writes_to_a_standard_stream(line):
+    """True when the structural line writes to stdout/stderr via stdio."""
+    for match in STDIO_WRITE.finditer(line):
+        if match.group(1) in IMPLICIT_STDOUT:
+            return True
+        # The stream is an argument, so only the text after the call counts: a
+        # message that mentions "stderr" is not a write to it (and strip_noise
+        # blanks that string, which is why the structural line carries none).
+        if STANDARD_STREAM.search(line[match.end():]):
+            return True
+    return False
+
+
 def spdx_findings(source):
     """(1, text) when the first line is license/copyright boilerplate."""
     lines = source.split("\n")
@@ -196,6 +245,7 @@ def scan():
             hits += using_namespace_findings(source)
         hits += raw_memory_findings(source)
         hits += layering_findings(rel, source)
+        hits += terminal_write_findings(rel, source)
         hits += spdx_findings(source)
         if hits:
             findings[rel] = hits
@@ -266,7 +316,7 @@ def check_self_contained(cxx=None, cxxflags=None, verbose=True):
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     group = ap.add_mutually_exclusive_group(required=True)
-    group.add_argument("--check", action="store_true", help="gate: no using-namespace, raw new/delete, layering or boilerplate finding")
+    group.add_argument("--check", action="store_true", help="gate: no using-namespace, raw new/delete, layering, terminal-write or boilerplate finding")
     group.add_argument("--check-self-contained", action="store_true",
                        help="gate: every header compiles on its own (needs the toolchain)")
     group.add_argument("--report", action="store_true", help="list findings and exceptions")

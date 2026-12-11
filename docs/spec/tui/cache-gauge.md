@@ -43,10 +43,10 @@ token in the window was cached. `0 < ratio < 1%` shows `<1%`. No decimals.
 | no completed supported request | no segment |
 | provider reports no counters | no segment; `/plugin cache` explains |
 | cache off / TTL off | no segment |
-| newest sample older than TTL | `cache cold` |
-| only writes, no reads in window | `cache warm` |
-| at least one read | `cache N%` |
-| measured zero | `cache 0%` |
+| newest sample older than TTL | `↺cold` |
+| only writes, no reads in window | `↺warm` |
+| at least one read | `↺N%` |
+| measured zero | `↺0%` |
 
 `cache warm` distinguishes a cache-creating first call from a 0% miss.
 `cache cold` is the honest answer after idling past the TTL.
@@ -60,7 +60,8 @@ Text carries the meaning; colour is supplementary and works in ASCII/monochrome.
   StatusAlign::Left, StatusZone::Bottom)`.
 - Between `tps` (600) and the token totals (700); drops before the token totals
   on a narrow bar.
-- `cache 87%` / `cache cold` / `cache warm`; no sparkline.
+- `↺87%` / `↺cold` / `↺warm` (ASCII `@`); no sparkline. The same mark
+  prefixes the discounted count on the token meter.
 
 ## Surfaces
 

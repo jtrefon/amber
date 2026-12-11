@@ -63,6 +63,7 @@ enum class Role : std::uint8_t {
     Brand,
     GaugeOk,
     GaugeWarn,
+    GaugeHot,
     GaugeCrit,
     GaugeTrack,
     GaugeBright,

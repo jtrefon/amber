@@ -125,7 +125,7 @@ std::vector<StatusSegment> StatusRegistry::render(const StatusSnapshot& snapshot
         if (text.text.empty())
             continue; // a segment may decline to appear
         out.push_back({entry.id, std::move(text.text), text.tone, entry.drop_priority, entry.align,
-                       entry.zone});
+                       entry.zone, std::move(text.runs)});
     }
     return out;
 }

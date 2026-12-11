@@ -70,6 +70,12 @@ bool utf8();
 const char* emdash();
 const char* up();
 const char* down();
+// The cached-upstream mark. A letter after the unit would read as part of it
+// (`2.7mc`). This sits in front of the count. ASCII is `@`, not `c`.
+const char* cached();
+// Time to first token. A stopwatch, one column. ASCII is `:`, which does not
+// join the `ms` unit the way a letter would.
+const char* lag();
 // A single up chevron for "scrolled away from the live edge" ("^" in ASCII).
 const char* chevron_up();
 

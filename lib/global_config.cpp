@@ -34,6 +34,12 @@ GlobalConfig apply_global_selection(Config& cfg) {
         auto selection = providers->select(global.cfg.provider_name);
         if (selection.ok())
             apply_selection(cfg, selection);
+        else if (!selection.error.empty())
+            // A provider the file no longer answers for (renamed, removed, or a
+            // corrupted endpoint) used to be skipped in silence: the process
+            // kept amber.conf's endpoint and the first turn failed against the
+            // wrong server. The warning is printed before the terminal starts.
+            cfg.warnings.push_back(selection.error);
     }
     // A named profile is the user's account, endpoint and model as one value:
     // it overrides the provider selection, which can only carry the definition's

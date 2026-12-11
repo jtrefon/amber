@@ -4,6 +4,7 @@
 #include "usage_report.h"
 
 #include <agent/compact.h>
+#include <agent/next_suggestion.h>
 #include "feed_manager.h"
 #include "tui/list_panel.h"
 #include "tui/model_picker.h"
@@ -123,14 +124,22 @@ void Tui::fold_reasoning(Window& w) {
         append_line_to(w, P_REASONING, summary);
 }
 
-void Tui::flush_stream(Window& w) {
+void Tui::flush_stream(Window& w, bool closing) {
     fold_reasoning(w);
     if (w.stream_buf.empty())
         return;
     // Commit the streamed reply through the Markdown renderer so headings,
     // code fences, lists, etc. survive into the scrollback (the live preview
-    // in draw() already renders it as Markdown).
-    append_markdown(w, w.stream_buf);
+    // in draw() already renders it as Markdown). A closing trailer is the
+    // suggestion, already delivered to the composer, and stays out of the
+    // scrollback. Any other ending releases the held line.
+    std::string text = w.stream_buf;
+    if (closing) {
+        const agent::NextSuggestion split = agent::split_next_suggestion(text);
+        if (!split.suggestion.empty())
+            text = split.visible;
+    }
+    append_markdown(w, text);
     w.stream_buf.clear();
     w.stream_ts.clear();
     draw();
@@ -2232,8 +2241,17 @@ void SlashDispatcher::cmd_model_set(const std::string& arg) {
     tui_.cfg_.model = arg;
     tui_.cfg_.model_explicit = true;
     agent::apply_model_capabilities(tui_.cfg_, choice.caps);
-    if (tui_.win().agent)
+    if (tui_.win().agent) {
         tui_.win().agent->set_model(arg, choice.caps);
+        // The gauge and the next launch read cfg_, not only the agent. A model
+        // change clears a pin inside the agent; saving the old pin here would
+        // put it straight back.
+        if (const auto now = tui_.win().agent->config_snapshot()) {
+            tui_.cfg_.context_size = now->context_size;
+            tui_.cfg_.context_explicit = now->context_explicit;
+            tui_.cfg_.context_limit = now->context_limit;
+        }
+    }
     std::string global = agent::global_config_path();
     tui_.cfg_.save_global(global);
     tui_.providers_->remember_model(tui_.cfg_.provider_name, arg);
@@ -2544,6 +2562,10 @@ bool SlashDispatcher::ensure_provider_ready(const std::string& a, agent::Provide
         tui_.append_line(P_STATUS, "error: " + sel.error);
         return false;
     }
+    // A missing key is the first-run editor. A key that is present but wrong
+    // is not this branch: the switch must not pop the form on every select,
+    // and the 401 path (prompt_api_key) reopens the same editor and refuses
+    // to store the rejected token again. /provider edit is the manual path.
     if (sel.provider.requires_key && sel.provider.api_key.empty() && !sel.warning.empty()) {
         if (!prompt_provider_key(a, sel.provider))
             return false;
@@ -4427,41 +4449,33 @@ void Tui::test_connection(bool announce) {
     (void)announce;
 }
 
-std::string Tui::prompt_api_key(const std::string& reason) {
-    // Runs on the UI thread (EventRouter::resolve_api_key). Seed the form
-    // from the active provider's current values so only the key needs
-    // typing; Esc/Cancel returns "" (the agent then degrades gracefully).
+std::string Tui::prompt_api_key(const std::string&) {
+    // Runs on the UI thread (EventRouter::resolve_api_key). This is the
+    // provider editor, not a second two-field prompt: that prompt started on
+    // the provider name, and Enter confirmed the seeded key. The switch only
+    // opens the editor while the key is empty, so an expired token had no way
+    // back in. Esc returns "" and the turn degrades. The reason is the hook's
+    // text; the form titles itself, so the parameter is intentionally unused.
     const std::string provider = cfg_.provider_name.empty() ? "custom" : cfg_.provider_name;
-    agent::Config prov_cfg;
+    agent::Provider existing;
+    if (auto found = providers_->find(provider))
+        existing = *found;
+    agent::Config prov_cfg = agent::provider_edit_seed(cfg_, existing);
     prov_cfg.provider_name = provider;
-    prov_cfg.api_base = cfg_.api_base;
-    prov_cfg.api_key = cfg_.api_key;
-    prov_cfg.model = cfg_.model;
-    prov_cfg.model_explicit = cfg_.model_explicit;
-    prov_cfg.context_size = cfg_.context_size;
-    prov_cfg.context_explicit = cfg_.context_explicit;
-
-    std::vector<FieldSpec> fields = {
-        {"Provider", provider, false},
-        {"API Key", prov_cfg.api_key, true},
-    };
-    if (!form_edit("API key required", fields))
+    const std::string rejected = prov_cfg.api_key;
+    if (!edit_provider_form(prov_cfg, "Replace API key", rejected))
         return "";
-    std::string key = fields[1].value;
-    if (key.empty())
-        return ""; // blank = cancel
-    prov_cfg.api_key = key;
+    if (!agent::replaces_rejected_key(rejected, prov_cfg.api_key))
+        return "";
 
-    // Persist to the provider's own config file (overlays the preset on
-    // restart) and to the global config, exactly like the provider editor.
-    auto sel = providers_->find(provider);
-    agent::Provider existing = sel ? *sel : agent::Provider{};
     providers_->save(agent::provider_from_edit(existing, prov_cfg, existing.builtin));
-    cfg_.api_key = key;
+    cfg_.api_base = prov_cfg.api_base;
+    cfg_.api_key = prov_cfg.api_key;
+    cfg_.model = prov_cfg.model;
+    cfg_.model_explicit = prov_cfg.model_explicit;
     cfg_.provider_name = provider;
     cfg_.save_global(agent::global_config_path());
-    (void)reason;
-    return key;
+    return prov_cfg.api_key;
 }
 
 // Build the provider picker rows: one per provider (the active one marked, with

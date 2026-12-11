@@ -99,6 +99,7 @@ CORE_OBJS = $(BUILD_DIR)/lib/config.o \
             $(BUILD_DIR)/lib/loop_guard.o \
             $(BUILD_DIR)/lib/repair.o \
             $(BUILD_DIR)/lib/agent_helpers.o \
+            $(BUILD_DIR)/lib/next_suggestion.o \
             $(BUILD_DIR)/lib/turn.o \
             $(BUILD_DIR)/lib/artifacts.o \
             $(BUILD_DIR)/lib/tool_recovery.o \
