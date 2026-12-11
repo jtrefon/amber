@@ -1278,7 +1278,7 @@ void journey_settings_surface(const std::string& binary) {
                  "the approval switch did not round-trip", journey.tui))
         return;
 
-    if (!require(run_command(journey.tui, "/get work", "work.auto_attach: off"),
+    if (!require(run_command(journey.tui, "/get work", "work.auto_attach: all"),
                  "the work readout is wrong", journey.tui))
         return;
     if (!require(
@@ -1791,6 +1791,12 @@ void journey_tasks_control(const std::string& binary) {
                  "the UI never came up", journey.tui))
         return;
 
+    // This journey opens and closes the task viewer itself, so automatic
+    // attachment must not add a second tab (nor change where detach lands).
+    if (!require(run_command(journey.tui, "/set work auto_attach off", "work.auto_attach: off"),
+                 "auto attach was not turned off", journey.tui))
+        return;
+
     journey.tui.send("Write the plan. PLAN-TOOL\r");
     if (!require(journey.tui.wait_for("PLAN-TOOL-DONE", 30000),
                  "the plan tool result never reached the model", journey.tui))
@@ -1814,7 +1820,7 @@ void journey_tasks_control(const std::string& binary) {
     if (!require(run_command(journey.tui, "/tasks list", "JOURNEY-PROCESS"),
                  "/tasks list did not show the tool's task", journey.tui))
         return;
-    if (!require(run_command(journey.tui, "/tasks start sleep 30", "started task "),
+    if (!require(run_command(journey.tui, "/tasks start sleep 120", "started task "),
                  "/tasks start did not create the task", journey.tui))
         return;
     const std::string task = task_id_after(journey.tui.text(), "started task ");

@@ -971,6 +971,16 @@ void Tui::auto_attach_resources() {
             return resource_ever_focused(*window_manager_, kind, id);
         },
         [this](const std::string& id) { return tasks_->backend_id(id); });
+    // Only work that starts while the UI is up opens a viewer. Anything already
+    // running when the first tick fires belongs to the work board; opening a
+    // tab for it would replay history the user did not ask to see.
+    if (!auto_attach_seeded_) {
+        auto_attach_seeded_ = true;
+        for (const auto& step : steps)
+            if (step.action == AutoAttachStep::Action::Open)
+                auto_attached_.insert(step.key);
+        return;
+    }
     for (const auto& step : steps) {
         if (step.action == AutoAttachStep::Action::Open) {
             window_manager_->new_background_resource_window(step.kind, step.id, step.title);

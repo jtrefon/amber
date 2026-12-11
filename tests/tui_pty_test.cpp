@@ -404,6 +404,12 @@ private:
             message = R"({"role":"assistant","content":"NEXT-DONE"})";
         } else if (doomed_prompt) {
             message = R"({"role":"assistant","content":"CLEAR-NEXT-DONE"})";
+        } else if (checkpoint_probe && call == 1) {
+            finish = "tool_calls";
+            message =
+                R"({"role":"assistant","content":"","tool_calls":[{"id":"call_checkpoint","type":"function","function":{"name":"write","arguments":"{\"path\":\"checkpoint-e2e.txt\",\"edits\":[{\"old\":\"one\",\"new\":\"two\"}]}"}}]})";
+        } else if (checkpoint_probe) {
+            message = R"({"role":"assistant","content":"CHECKPOINT-DONE"})";
         } else if (worker_report) {
             message = R"({"role":"assistant","content":"PARENT-DONE"})";
         } else if (worker_probe) {
@@ -433,12 +439,6 @@ private:
             }
         } else if (report) {
             message = R"({"role":"assistant","content":"REPORT-ACK"})";
-        } else if (checkpoint_probe && call == 1) {
-            finish = "tool_calls";
-            message =
-                R"({"role":"assistant","content":"","tool_calls":[{"id":"call_checkpoint","type":"function","function":{"name":"write","arguments":"{\"path\":\"checkpoint-e2e.txt\",\"edits\":[{\"old\":\"one\",\"new\":\"two\"}]}"}}]})";
-        } else if (checkpoint_probe) {
-            message = R"({"role":"assistant","content":"CHECKPOINT-DONE"})";
         } else if (first) {
             const std::string args =
                 R"({"action":"start","profile":"process","command":"sh -c 'sleep 8; printf WATCH-DONE'","label":"pty-watch","deadline_s":30})";
@@ -1726,9 +1726,17 @@ TEST(work_board_resource_viewer_round_trip) {
         tui.send("\x07");
         tui.pump(300);
     };
+    // This journey opens and closes the viewer itself, so automatic attachment
+    // must not add a second tab for the same task underneath it.
+    run("/set work auto_attach off");
+    if (!require(tui.wait_for("work.auto_attach: off", 8000), "auto attach was not turned off",
+                 tui))
+        return;
     const auto task_id = [&tui]() {
+        // A resumed session keeps earlier journeys' scrollback on screen; the
+        // task this journey started is the newest one.
         const std::string text = tui.text();
-        const std::size_t at = text.find("started task ");
+        const std::size_t at = text.rfind("started task ");
         if (at == std::string::npos)
             return std::string();
         const std::size_t begin = at + 13;
@@ -1755,7 +1763,7 @@ TEST(work_board_resource_viewer_round_trip) {
     run("/tasks start");
     require(tui.wait_for("usage: /tasks start", 8000), "start usage missing", tui);
 
-    run("/tasks start sleep 30");
+    run("/tasks start sleep 120");
     if (!require(tui.wait_for("started task ", 10000), "the background task did not start", tui))
         return;
     const std::string id = task_id();
@@ -1764,7 +1772,7 @@ TEST(work_board_resource_viewer_round_trip) {
 
     // The old spelling is a visible alias over the same inventory.
     run("/job list");
-    require(tui.wait_for("sleep 30", 8000), "/job list did not reach /tasks", tui);
+    require(tui.wait_for("sleep 120", 8000), "/job list did not reach /tasks", tui);
     run("/tasks show " + id);
     require(tui.wait_for("state: running", 8000), "/tasks show did not print the record", tui);
     run("/tasks wait " + id);
@@ -1779,7 +1787,7 @@ TEST(work_board_resource_viewer_round_trip) {
     run("/tasks output " + id);
     if (!require(tui.wait_for("id: " + id, 10000), "the task viewer did not open", tui))
         return;
-    require(tui.text().find("sleep 30") != std::string::npos, "the viewer has no task label", tui);
+    require(tui.text().find("sleep 120") != std::string::npos, "the viewer has no task label", tui);
 
     run("/window detach");
     tui.pump(500);
@@ -1873,8 +1881,10 @@ TEST(checkpoint_turn_history_diff_and_undo_round_trip) {
     tui.send("checkpoint probe\r");
     if (!require(tui.wait_for("CHECKPOINT-DONE", 60000), "the checkpoint turn did not finish", tui))
         return;
-    if (!require(tui.wait_for("checkpoint: turn 1", 10000),
-                 "the turn did not report its checkpoint", tui))
+    // The session may resume earlier turns, so the number is not the point: a
+    // checkpoint reported for this turn is.
+    if (!require(tui.wait_for("checkpoint: turn ", 10000), "the turn did not report its checkpoint",
+                 tui))
         return;
     ASSERT_EQ(read_text_file(file), std::string("two\n"));
 
