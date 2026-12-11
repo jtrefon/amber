@@ -390,8 +390,8 @@ std::vector<RenderEngine::Seg> RenderEngine::top_segments() const {
     for (auto& segment : tui_.plugin_runtime_.status().render(build_status_snapshot())) {
         if (segment.zone != agent::StatusZone::Top || segment.align != agent::StatusAlign::Right)
             continue;
-        segs.push_back({std::move(segment.text), tone_pair(segment.tone), segment.drop_priority,
-                        segment.align, segment.id});
+        segs.emplace_back(std::move(segment.text), tone_pair(segment.tone), segment.drop_priority,
+                          segment.align, segment.id);
     }
     return segs;
 }

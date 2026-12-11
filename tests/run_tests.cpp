@@ -2900,6 +2900,63 @@ TEST(responses_url_trims_a_trailing_slash) {
     ASSERT_EQ(d->chat_url(cfg), std::string("https://gateway.example/v1/responses"));
 }
 
+// The ask is capped by the model's advertised output limit, and tools are only
+// advertised when the listing does not exclude them.
+TEST(openai_body_caps_tokens_and_honours_the_listed_tools) {
+    auto d = agent::make_dialect("openai");
+    agent::Message user;
+    user.role = "user";
+    user.content = "hi";
+
+    agent::ToolRegistry r;
+    agent::JobService jobs;
+    agent::TodoStore todos;
+    agent::register_default_tools(r, jobs, todos);
+
+    agent::Config cfg;
+    cfg.model = "qwen";
+    cfg.max_tokens = 8192;
+    cfg.model_max_output = 4096;
+
+    cfg.model_supported_parameters = {"temperature"};
+    const agent::json no_tools = d->build_chat_body(cfg, {user}, r.snapshot_tools(), false);
+    ASSERT_EQ(no_tools["max_tokens"].get<std::size_t>(), 4096u);
+    ASSERT(!no_tools.contains("tools"));
+
+    cfg.model_supported_parameters = {"tools"};
+    const agent::json with_tools = d->build_chat_body(cfg, {user}, r.snapshot_tools(), false);
+    ASSERT(with_tools["tools"].is_array());
+}
+
+// Qwen-style servers read thinking control from chat_template_kwargs; the budget
+// rides along only when thinking is on and it is positive.
+TEST(openai_body_carries_thinking_control_for_jinja_templates) {
+    auto d = agent::make_dialect("openai");
+    agent::Message user;
+    user.role = "user";
+    user.content = "hi";
+    agent::Config cfg;
+    cfg.model = "qwen";
+
+    cfg.thinking = "on";
+    cfg.thinking_budget = 512;
+    const agent::json on = d->build_chat_body(cfg, {user}, {}, false);
+    ASSERT_EQ(on["chat_template_kwargs"]["enable_thinking"].get<bool>(), true);
+    ASSERT_EQ(on["chat_template_kwargs"]["thinking_budget"].get<int>(), 512);
+
+    cfg.thinking_budget = 0;
+    const agent::json on_no_budget = d->build_chat_body(cfg, {user}, {}, false);
+    ASSERT(!on_no_budget["chat_template_kwargs"].contains("thinking_budget"));
+
+    cfg.thinking = "off";
+    const agent::json off = d->build_chat_body(cfg, {user}, {}, false);
+    ASSERT_EQ(off["chat_template_kwargs"]["enable_thinking"].get<bool>(), false);
+
+    cfg.thinking = "auto";
+    const agent::json deferred = d->build_chat_body(cfg, {user}, {}, false);
+    ASSERT(!deferred.contains("chat_template_kwargs"));
+}
+
 // A gateway that lists `anthropic/claude-*` often reports only the id. The
 // documented family fills limits and the thinking contract, so the picker and
 // the request are not left blank; a non-Claude id stays unknown.
