@@ -765,6 +765,23 @@ class CorpusProvenance(unittest.TestCase):
                                     expected_manifest=self.expected(data))
                 self.assertEqual(report.code, 1)
 
+    def test_endpoint_with_credentials_or_query_fails(self):
+        for base in ("https://user:pass@host/v1", "https://host/v1?api_key=secret",
+                     "https://host/v1#token"):
+            with self.subTest(api_base=base):
+                data = artifact(scenarios=3)
+                data["api_base"] = base
+                report = self.check(data, expected_manifest=self.expected(data))
+                self.assertEqual(report.code, 1)
+                self.assertIn("api_base", "\n".join(report.lines))
+
+    def test_public_endpoint_passes(self):
+        data = artifact(scenarios=3)
+        data["api_base"] = "https://gateway.example/v1"
+        report = self.check(data, expected_manifest=self.expected(data),
+                            initial_baseline=True)
+        self.assertEqual(report.code, 0, "\n".join(report.lines))
+
     def test_initial_baseline_is_an_explicit_nonclaim(self):
         data = artifact(scenarios=3)
         without = self.check(data, expected_manifest=self.expected(data))
