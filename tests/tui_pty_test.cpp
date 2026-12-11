@@ -2235,12 +2235,12 @@ TEST(provider_edit_moves_the_active_endpoint) {
     require(global.find(old_url) == std::string::npos,
             "the old endpoint is still in the global config", tui);
 
-    const size_t mark = tui.raw.size();
     tui.send("/get provider\r");
-    require(tui.wait_for(new_url, 10000), "the live session did not adopt the edited endpoint",
-            tui);
-    require(text_since(tui, mark).find("provider: custom (" + new_url + ")") != std::string::npos,
-            "the /get provider readout still shows the old connection", tui);
+    // Wait for the readout itself: the bare URL also matches the typed echo and
+    // the "updated" line, so checking the exact sentence is the assertion.
+    if (!require(tui.wait_for("provider: custom (" + new_url + ")", 10000),
+                 "the /get provider readout still shows the old connection", tui))
+        return;
 }
 
 TEST(provider_edit_clears_the_active_key_everywhere) {
