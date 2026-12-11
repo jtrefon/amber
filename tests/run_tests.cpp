@@ -2957,6 +2957,84 @@ TEST(openai_body_carries_thinking_control_for_jinja_templates) {
     ASSERT(!deferred.contains("chat_template_kwargs"));
 }
 
+// A gateway can answer 200 and only then report the upstream failure as an SSE
+// event. Every error shape has to reach stream_error() so the turn can retry.
+TEST(openai_stream_surfaces_the_gateway_error_message) {
+    auto d = agent::make_dialect("openai");
+    auto message_for = [&d](const std::string& payload) {
+        agent::Message out;
+        auto decoder = d->make_decoder(out, [](const agent::StreamChunk&) {}, "");
+        const std::string ev = "data: " + payload + "\n\n";
+        decoder->on_write(ev.c_str(), ev.size(), 1);
+        return decoder->stream_error();
+    };
+    ASSERT_EQ(message_for(R"({"error":"boom"})"), std::string("boom"));
+    ASSERT_EQ(message_for(R"({"error":{"message":"m1"}})"), std::string("m1"));
+    ASSERT_EQ(message_for(R"({"error":{"detail":"d1"}})"), std::string("d1"));
+    ASSERT_EQ(message_for(R"({"error":{"code":7}})"), std::string("{\"code\":7}"));
+    ASSERT_EQ(message_for(R"({"error":{},"message":"top"})"), std::string("{}"));
+    ASSERT_EQ(message_for(R"({"error":"x","error_type":"server"})"), std::string("x (server)"));
+}
+
+// OpenRouter streams its structured reasoning blocks one fragment at a time;
+// text and summary concatenate, data is replaced, and junk or out-of-range
+// fragments are dropped.
+TEST(openai_stream_merges_reasoning_detail_fragments) {
+    auto d = agent::make_dialect("openai");
+    agent::Message out;
+    auto decoder = d->make_decoder(out, [](const agent::StreamChunk&) {}, "");
+    auto send = [&decoder](const std::string& payload) {
+        const std::string ev = "data: " + payload + "\n\n";
+        decoder->on_write(ev.c_str(), ev.size(), 1);
+    };
+    send(R"({"choices":[{"delta":{"reasoning_details":[{"index":0,"text":"a"}]}}]})");
+    send(R"({"choices":[{"delta":{"reasoning_details":[{"index":0,"text":"b"}]}}]})");
+    send(R"({"choices":[{"delta":{"reasoning_details":[{"index":0,"summary":"s"}]}}]})");
+    send(R"({"choices":[{"delta":{"reasoning_details":[{"index":0,"data":"d"}]}}]})");
+    send(R"({"choices":[{"delta":{"reasoning_details":["junk"]}}]})");
+    send(R"({"choices":[{"delta":{"reasoning_details":[{"index":99999,"text":"no"}]}}]})");
+    decoder->finalize();
+    ASSERT(out.reasoning_details.is_array());
+    ASSERT_EQ(out.reasoning_details.size(), 1u);
+    ASSERT_EQ(out.reasoning_details[0]["text"].get<std::string>(), "ab");
+    ASSERT_EQ(out.reasoning_details[0]["summary"].get<std::string>(), "s");
+    ASSERT_EQ(out.reasoning_details[0]["data"].get<std::string>(), "d");
+}
+
+// System blocks merge into one message ahead of the turns, and a streaming chat
+// body asks the server for its final usage chunk.
+TEST(openai_body_merges_system_and_asks_for_stream_usage) {
+    auto d = agent::make_dialect("openai");
+    agent::Config cfg;
+    cfg.model = "gpt";
+    agent::Message first;
+    first.role = "system";
+    first.content = "one";
+    agent::Message second;
+    second.role = "system";
+    second.content = "two";
+    agent::Message user;
+    user.role = "user";
+    user.content = "hi";
+
+    const agent::json body = d->build_chat_body(cfg, {first, second, user}, {}, true);
+    ASSERT_EQ(body["stream_options"]["include_usage"].get<bool>(), true);
+    ASSERT_EQ(body["messages"][0]["role"].get<std::string>(), "system");
+    ASSERT_EQ(body["messages"][0]["content"].get<std::string>(), "one\n\ntwo");
+
+    const agent::json only_system = d->build_chat_body(cfg, {first}, {}, false);
+    ASSERT_EQ(only_system["messages"][0]["content"].get<std::string>(), "one");
+    ASSERT(!only_system.contains("stream_options"));
+}
+
+// A body that is not JSON at all still yields a message the transcript can show
+// instead of throwing into the turn loop.
+TEST(openai_parse_completion_reports_a_malformed_body) {
+    agent::Message m = agent::make_dialect("openai")->parse_completion("not json");
+    ASSERT_EQ(m.role, std::string("assistant"));
+    ASSERT(m.content.find("[error: malformed LLM response") == 0);
+}
+
 // A gateway that lists `anthropic/claude-*` often reports only the id. The
 // documented family fills limits and the thinking contract, so the picker and
 // the request are not left blank; a non-Claude id stays unknown.
