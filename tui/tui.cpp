@@ -758,8 +758,20 @@ AgentEvent Tui::run_compression(Window& my_win, size_t window_id) {
 // Event loop. run() is a facade; each step below owns one thing the loop does.
 // =========================================================================
 
+void Tui::show_next_suggestion(const std::string& text) {
+    if (!input_line_ || !input_line_->text().empty())
+        return;
+    input_line_->set_suggestion(text);
+}
+
+void Tui::dismiss_next_suggestion() {
+    if (input_line_)
+        input_line_->clear_suggestion();
+}
+
 void Tui::run() {
     CommandLine cl;
+    input_line_ = &cl;
     run_startup(cl);
     draft_store::DraftKeeper draft(active_workspace_root(), cl.text());
 
@@ -787,9 +799,7 @@ void Tui::run() {
 
         if (handle_key_binding(ch, cl))
             continue;
-        if (handle_ctrl_c(ch, cl))
-            continue;
-        if (handle_mouse(ch, cl))
+        if (handle_ctrl_c(ch, cl) || handle_mouse(ch, cl))
             continue;
 
         CommandLine::Result result;
@@ -810,6 +820,7 @@ void Tui::run() {
         }
     }
     draft.flush();
+    input_line_ = nullptr;
 }
 
 // First paint, config, and the command tree. The registry and tree are built

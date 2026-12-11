@@ -223,10 +223,9 @@ private:
     void append_markdown(Window& w, const std::string& md);
     size_t append_rich_to(Window& w, const rich::Line& l);
     void banner(const std::string& text), trim_lines(Window& w);
-    void fold_reasoning(Window& w);
-    void flush_stream(Window& w);
-    void flush();
-    void refresh_active_resource();
+    void fold_reasoning(Window& w), flush_stream(Window& w, bool closing = false);
+    void show_next_suggestion(const std::string& text), dismiss_next_suggestion();
+    void flush(), refresh_active_resource();
 
     // ---- rendering (owned by RenderEngine) -------------------------------
     void draw();
@@ -313,6 +312,7 @@ private:
     agent::PluginRuntime& plugin_runtime_;      // v2 runtime (registries + ledger)
     std::unique_ptr<FeedManager> feed_manager_; // feed leaves for completions
     std::string input_fill_;                    // /prompt result applied to the input line
+    CommandLine* input_line_ = nullptr;         // the composer, for the suggestion ghost
     std::unique_ptr<MenuController> menu_;
     tui::SettingRegistry settings_;
     void build_settings();

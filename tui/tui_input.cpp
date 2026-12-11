@@ -4,6 +4,7 @@
 #include "usage_report.h"
 
 #include <agent/compact.h>
+#include <agent/next_suggestion.h>
 #include "feed_manager.h"
 #include "tui/list_panel.h"
 #include "tui/model_picker.h"
@@ -123,14 +124,22 @@ void Tui::fold_reasoning(Window& w) {
         append_line_to(w, P_REASONING, summary);
 }
 
-void Tui::flush_stream(Window& w) {
+void Tui::flush_stream(Window& w, bool closing) {
     fold_reasoning(w);
     if (w.stream_buf.empty())
         return;
     // Commit the streamed reply through the Markdown renderer so headings,
     // code fences, lists, etc. survive into the scrollback (the live preview
-    // in draw() already renders it as Markdown).
-    append_markdown(w, w.stream_buf);
+    // in draw() already renders it as Markdown). A closing trailer is the
+    // suggestion, already delivered to the composer, and stays out of the
+    // scrollback. Any other ending releases the held line.
+    std::string text = w.stream_buf;
+    if (closing) {
+        const agent::NextSuggestion split = agent::split_next_suggestion(text);
+        if (!split.suggestion.empty())
+            text = split.visible;
+    }
+    append_markdown(w, text);
     w.stream_buf.clear();
     w.stream_ts.clear();
     draw();

@@ -86,6 +86,7 @@ class IAgentObserver {
 public:
     virtual ~IAgentObserver() = default;
     virtual void on_assistant(const std::string&) {}
+    virtual void on_suggestion(const std::string&) {}
     virtual void on_token(const std::string&) {}
     virtual void on_reasoning(const std::string&) {}
     virtual void on_tool_call(const std::string&, const json&) {}
@@ -135,9 +136,10 @@ struct AgentDeps {
 };
 
 struct AgentHooks {
-    std::function<void(const std::string&)> on_assistant; // final text msg
-    std::function<void(const std::string&)> on_token;     // streamed text delta
-    std::function<void(const std::string&)> on_reasoning; // streamed thinking delta
+    std::function<void(const std::string&)> on_assistant;  // final text msg
+    std::function<void(const std::string&)> on_suggestion; // Tab-to-accept utterance, not stored
+    std::function<void(const std::string&)> on_token;      // streamed text delta
+    std::function<void(const std::string&)> on_reasoning;  // streamed thinking delta
     std::function<void(const std::string&, const json&)> on_tool_call;
     // (name, result, args) — args are the original tool-call arguments so
     // hosts can describe what was actually run.
@@ -185,6 +187,7 @@ struct AgentHooks {
                IDebugSink* debug = nullptr) {
         if (observer) {
             on_assistant = [observer](const std::string& text) { observer->on_assistant(text); };
+            on_suggestion = [observer](const std::string& text) { observer->on_suggestion(text); };
             on_token = [observer](const std::string& text) { observer->on_token(text); };
             on_reasoning = [observer](const std::string& text) { observer->on_reasoning(text); };
             on_tool_call = [observer](const std::string& name, const json& args) {

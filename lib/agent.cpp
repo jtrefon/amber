@@ -10,6 +10,7 @@
 #include "agent/subagent.h"
 #include "agent/tool_call_parser.h"
 #include "agent/agent_helpers.h"
+#include "agent/next_suggestion.h"
 #include "agent/context_shape.h"
 #include "agent/dispatch.h"
 #include "agent/tools.h"
@@ -931,6 +932,8 @@ std::string Agent::finish_turn(Turn& turn) {
     // a duplicate), a stop reason is not.
     if (hooks_.on_assistant)
         hooks_.on_assistant(final_reply);
+    if (!in_subagent() && !turn.suggestion().empty() && hooks_.on_suggestion)
+        hooks_.on_suggestion(turn.suggestion());
     log_.event("assistant", {{"content", final_reply}});
     log_.event("turn_end", {{"content", final_reply}});
     if (hooks_.on_state)
@@ -1025,6 +1028,22 @@ bool Agent::fold_silent_reply(Turn& turn) {
     return false;
 }
 
+// A closing reply may end with a Tab utterance. Strip it before the push: a
+// sealed message cannot be rewritten, and the line must not join the prefix.
+// Tool calls, notices and truncations keep their text.
+static void take_closing_suggestion(Message& reply, const json& calls, const std::string& finish,
+                                    Turn& turn, std::string& content) {
+    const bool closing = (calls.is_null() || calls.empty()) && !reply.harness && finish != "length";
+    if (!closing)
+        return;
+    const NextSuggestion split = split_next_suggestion(content);
+    if (split.suggestion.empty())
+        return;
+    content = split.visible;
+    reply.content = content;
+    turn.note_suggestion(split.suggestion);
+}
+
 // Fold one iteration's reply into the turn. Returns true when the loop should
 // stop; the reply is pushed either way.
 //
@@ -1042,11 +1061,12 @@ bool Agent::advance_turn(Turn& turn, const std::vector<std::shared_ptr<Tool>>& t
     // dispatch snapshot so they actually execute.
     extract_embedded_tool_calls(reply);
     const json tc = reply.tool_calls;
-    const std::string content = reply.content;
+    std::string content = reply.content;
     const bool notice = reply.harness;
     const std::string failure = reply.failure_detail;
     const std::string finish = reply.finish_reason;
     turn.record_finish_reason(finish);
+    take_closing_suggestion(reply, tc, finish, turn, content);
     push_reply(std::move(reply));
 
     if (!tc.is_null() && !tc.empty())

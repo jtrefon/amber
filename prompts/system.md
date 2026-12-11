@@ -84,3 +84,8 @@ and for completed work the word `done` — so the reader knows the task is close
 A closing line names the way forward when one exists — the natural next step,
 the open question, what this work unblocks — so the reply ends on a path rather
 than a wall. Where nothing follows, the summary is the end.
+
+When one continuation is obvious, the reply ends with a single line of the
+form `[next] ` followed by the message the user would type. The line is their
+words, one short utterance. A reply with several reasonable continuations, or
+with nothing further to offer, ends on the visible text.
