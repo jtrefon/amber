@@ -52,10 +52,14 @@ void sanitize_node(json& node) {
 // a raw JSON object (object-typed arguments sent back to the API on the next
 // turn corrupt the conversation and arrive at the tool as `{}`).
 // The arguments object `fn` already holds, or an empty object.
+bool is_parsed_object(const json& v) {
+    return !v.is_discarded() && v.is_object();
+}
+
 json arguments_view(const json& fn) {
     if (fn.contains("arguments") && fn["arguments"].is_string()) {
         json v = json::parse(fn["arguments"].get<std::string>(), nullptr, false);
-        if (!v.is_discarded() && v.is_object())
+        if (is_parsed_object(v))
             return v;
     }
     return json::object();
@@ -71,14 +75,13 @@ void accumulate_string_arguments(json& fn, const std::string& piece) {
     const std::string cur = fn["arguments"].get<std::string>();
     json cur_obj = json::parse(cur, nullptr, false);
     json piece_obj = json::parse(piece, nullptr, false);
-    if (!cur_obj.is_discarded() && cur_obj.is_object() && !piece_obj.is_discarded() &&
-        piece_obj.is_object()) {
+    if (is_parsed_object(cur_obj) && is_parsed_object(piece_obj)) {
         for (auto it = piece_obj.begin(); it != piece_obj.end(); ++it)
             cur_obj[it.key()] = it.value();
         fn["arguments"] = cur_obj.dump();
         return;
     }
-    if (!cur_obj.is_discarded() && cur_obj.is_object())
+    if (is_parsed_object(cur_obj))
         return; // keep the object we already have
     fn["arguments"] = cur + piece;
 }
@@ -122,6 +125,12 @@ void accumulate_arguments(json& fn, const json& frag) {
 // (name never arrived — truncated stream) is equally unusable: dispatching it
 // would deny an "unknown tool" and leave an orphan tool-result referencing a
 // call that no longer exists.
+bool has_function_name(const json& fn) {
+    if (!fn.is_object() || !fn.contains("name") || !fn["name"].is_string())
+        return false;
+    return !fn["name"].get<std::string>().empty();
+}
+
 void drop_empty_tool_slots(json& calls) {
     if (calls.is_null() || !calls.is_array())
         return;
@@ -129,10 +138,8 @@ void drop_empty_tool_slots(json& calls) {
     for (auto& tc : calls) {
         if (!tc.is_object())
             continue;
-        const json& fn = tc.value("function", json::object());
-        bool has_name = fn.is_object() && fn.contains("name") && fn["name"].is_string() &&
-                        !fn["name"].get<std::string>().empty();
-        if (has_name)
+        const json fn = tc.value("function", json::object());
+        if (has_function_name(fn))
             dense.push_back(std::move(tc));
     }
     calls = std::move(dense);
@@ -150,11 +157,8 @@ json sanitize_tool_calls(const json& calls) {
     for (const auto& tc : calls) {
         if (!tc.is_object())
             continue;
-        const json& fn = tc.value("function", json::object());
-        if (!fn.is_object())
-            continue;
-        auto it = fn.find("name");
-        if (it == fn.end() || !it->is_string() || it->get<std::string>().empty())
+        const json fn = tc.value("function", json::object());
+        if (!has_function_name(fn))
             continue;
         json kept = tc;
         // Some paths (text-extracted calls, restored sessions) omit `type`;
