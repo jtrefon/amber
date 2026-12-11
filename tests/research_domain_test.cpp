@@ -804,6 +804,38 @@ TEST(research_proposal_rejection_retains_the_charter_and_plan) {
     ASSERT_FALSE(session.decisions().front().accepted);
 }
 
+TEST(research_steering_proposal_carries_its_advisory_payload) {
+    ResearchSession session = active_session_with_plan();
+    ASSERT_TRUE(session.start_execution().ok());
+    ResearchProposal change = proposal(1, 1, "A narrower question?");
+    change.impact = "Drops the second strategy from the current plan.";
+    change.alternatives = {"Keep the plan", "Defer to review"};
+    change.objections = {"The baseline evidence is thinner than the charter claims."};
+    ASSERT_TRUE(session.propose(change).ok());
+    ASSERT_TRUE(session.proposal().has_value());
+    ASSERT_EQ(session.proposal()->impact, change.impact);
+    ASSERT_TRUE(session.proposal()->alternatives == change.alternatives);
+    ASSERT_TRUE(session.proposal()->objections == change.objections);
+    ASSERT_TRUE(session.decide({1, true, "Accepted the narrower scope."}).ok());
+}
+
+TEST(research_steering_proposal_rejects_an_oversized_advisory_payload) {
+    ResearchSession session = active_session_with_plan();
+    ASSERT_TRUE(session.start_execution().ok());
+    ResearchProposal too_many = proposal(1, 1, "Too many alternatives?");
+    too_many.alternatives.assign(kMaxAdvisoryItems + 1, "an alternative");
+    expect_unchanged(session, DomainStatus::Invalid,
+                     [&](ResearchSession& s) { return s.propose(too_many); });
+    ResearchProposal too_long = proposal(1, 1, "An objection too long?");
+    too_long.objections = {std::string(kMaxReasonBytes + 1, 'x')};
+    expect_unchanged(session, DomainStatus::Invalid,
+                     [&](ResearchSession& s) { return s.propose(too_long); });
+    ResearchProposal blank = proposal(1, 1, "A blank objection?");
+    blank.objections = {"  "};
+    expect_unchanged(session, DomainStatus::Invalid,
+                     [&](ResearchSession& s) { return s.propose(blank); });
+}
+
 TEST(research_stale_proposal_decision_is_rejected) {
     ResearchSession session = active_session_with_plan();
     ASSERT_TRUE(session.propose(proposal(1, 1, "First?")).ok());
@@ -979,6 +1011,25 @@ TEST(research_snapshot_roundtrips_the_session) {
     ASSERT_TRUE(loaded.session.has_value());
     ASSERT_TRUE(*loaded.session == session);
     ASSERT_EQ(loaded.session->outcome_reason(), "worker lost");
+    fs::remove_all(root);
+}
+
+TEST(research_snapshot_roundtrips_a_steering_payload) {
+    const fs::path root = make_temp_root();
+    ResearchStore store(root);
+    ResearchSession session = active_session_with_plan();
+    ASSERT_TRUE(session.start_execution().ok());
+    ResearchProposal change = proposal(1, 1, "A narrower question?");
+    change.impact = "Drops the second strategy.";
+    change.alternatives = {"Keep the plan"};
+    change.objections = {"Evidence is thin."};
+    ASSERT_TRUE(session.propose(change).ok());
+    ASSERT_TRUE(store.save(session).ok());
+    const StoredResearch loaded = store.load(session.charter().id);
+    ASSERT_TRUE(loaded.result.ok());
+    ASSERT_TRUE(loaded.session.has_value());
+    ASSERT_TRUE(*loaded.session == session);
+    ASSERT_EQ(loaded.session->proposal()->objections.front(), "Evidence is thin.");
     fs::remove_all(root);
 }
 

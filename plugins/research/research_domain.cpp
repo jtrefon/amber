@@ -274,8 +274,10 @@ bool operator==(const CharterApproval& lhs, const CharterApproval& rhs) {
 }
 
 bool operator==(const ResearchProposal& lhs, const ResearchProposal& rhs) {
-    return std::tie(lhs.revision, lhs.base_charter_revision, lhs.summary, lhs.charter) ==
-           std::tie(rhs.revision, rhs.base_charter_revision, rhs.summary, rhs.charter);
+    return std::tie(lhs.revision, lhs.base_charter_revision, lhs.summary, lhs.charter, lhs.impact,
+                    lhs.alternatives, lhs.objections) ==
+           std::tie(rhs.revision, rhs.base_charter_revision, rhs.summary, rhs.charter, rhs.impact,
+                    rhs.alternatives, rhs.objections);
 }
 
 bool operator==(const RecordedDecision& lhs, const RecordedDecision& rhs) {
@@ -489,6 +491,16 @@ DomainResult ResearchSession::propose(ResearchProposal proposal) {
         return DomainResult::stale("proposal base charter revision is stale");
     if (is_blank(proposal.summary) || proposal.summary.size() > kMaxProposalBytes)
         return DomainResult::invalid("proposal summary is empty or exceeds 4096 bytes");
+    if (proposal.impact.size() > kMaxReasonBytes)
+        return DomainResult::invalid("proposal impact exceeds 4096 bytes");
+    if (proposal.alternatives.size() > kMaxAdvisoryItems ||
+        proposal.objections.size() > kMaxAdvisoryItems)
+        return DomainResult::invalid("proposal carries more than 16 alternatives or objections");
+    for (const std::vector<std::string>* items : {&proposal.alternatives, &proposal.objections})
+        for (const std::string& item : *items)
+            if (is_blank(item) || item.size() > kMaxReasonBytes)
+                return DomainResult::invalid("proposal alternatives and objections must be "
+                                             "non-empty and at most 4096 bytes");
     if (proposal.charter.id != charter_.id)
         return DomainResult::invalid("a proposal cannot change the research id");
     if (proposal.charter.revision != charter_.revision + 1)

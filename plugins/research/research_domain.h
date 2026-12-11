@@ -25,6 +25,9 @@ inline constexpr std::size_t kMaxDecisionHistory = 256;
 inline constexpr std::size_t kMaxProposalBytes = 4 * 1024;
 inline constexpr std::size_t kMaxReasonBytes = 4 * 1024;
 inline constexpr std::size_t kMaxLegStrategyBytes = 4 * 1024;
+// Advisory payload cap for one steering proposal: enough for the arguments a
+// person actually makes, not a place to smuggle a transcript.
+inline constexpr std::size_t kMaxAdvisoryItems = 16;
 
 enum class DomainStatus {
     Ok,
@@ -126,6 +129,13 @@ struct ResearchProposal {
     std::uint32_t base_charter_revision = 0;
     std::string summary;
     ResearchCharter charter;
+    // The advisory payload a steering proposal carries: what the change costs,
+    // what else was considered, and the evidence-based objections. Empty on a
+    // proposal that did not come from a conversation. It informs the decision;
+    // it neither grants authority nor acts as a veto.
+    std::string impact;
+    std::vector<std::string> alternatives;
+    std::vector<std::string> objections;
 };
 
 bool operator==(const ResearchProposal& lhs, const ResearchProposal& rhs);
