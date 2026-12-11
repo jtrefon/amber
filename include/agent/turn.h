@@ -106,6 +106,10 @@ public:
     // The model closed the turn with its own reply.
     void close_with(const std::string& reply);
 
+    // The utterance stripped from the closing reply, if it was acceptable.
+    void note_suggestion(std::string suggestion) { suggestion_ = std::move(suggestion); }
+    const std::string& suggestion() const noexcept { return suggestion_; }
+
     // A bound ended the turn. The reply is the stop reason the host sees.
     void stop_with(const std::string& reply);
 
@@ -141,6 +145,7 @@ private:
     std::string last_loop_key_;
     std::string last_text_;
     std::string final_reply_;
+    std::string suggestion_;
     std::chrono::steady_clock::time_point start_;
     std::chrono::steady_clock::time_point deadline_;
 };

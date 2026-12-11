@@ -22,6 +22,7 @@ void TuiWindowOpsHooks::on_switch() {
     // Pending tool lines are window-stamped — leave them alone: a
     // background window's spinner must close in place when its result
     // lands, not be dropped because the user looked at another window.
+    tui_.dismiss_next_suggestion();
     tui_.lazy_load_active();
     // The task feed is per-window: switching owners changes which ids are
     // worth completing under /tasks.

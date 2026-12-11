@@ -175,6 +175,7 @@ public:
     void on_tool_call(Window* w, const AgentEvent& ev);
     void on_tool_result(Window* w, const AgentEvent& ev);
     void on_assistant(Window* w, const AgentEvent& ev);
+    void on_suggestion(Window* w, const AgentEvent& ev);
     void on_error(Window* w, const AgentEvent& ev);
     void on_done(Window* w, const AgentEvent& ev);
     void on_compress_result(Window* w, const AgentEvent& ev);
