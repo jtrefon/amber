@@ -406,8 +406,9 @@ ResearchStatus ResearchSession::status() const {
     out.limits = charter_.limits;
     if (plan_.has_value()) {
         out.plan_revision = plan_->revision;
-        if (std::optional<std::vector<std::string>> order = topological_order(*plan_))
-            out.legs = std::move(*order);
+        // adopt_plan refuses an unorderable plan, so a present plan always
+        // orders; value_or keeps the empty default without a dead branch.
+        out.legs = topological_order(*plan_).value_or(std::vector<std::string>{});
     }
     out.decision_count = decisions_.size();
     if (proposal_.has_value()) {

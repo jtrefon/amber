@@ -15,6 +15,7 @@
 #include <cstdlib>
 #include <fcntl.h>
 #include <filesystem>
+#include <functional>
 #include <fstream>
 #include <optional>
 #include <ostream>
@@ -913,6 +914,34 @@ TEST(research_steering_proposal_rejects_an_oversized_advisory_payload) {
     blank.objections = {"  "};
     expect_unchanged(session, DomainStatus::Invalid,
                      [&](ResearchSession& s) { return s.propose(blank); });
+    ResearchProposal long_impact = proposal(1, 1, "An impact too long?");
+    long_impact.impact = std::string(kMaxReasonBytes + 1, 'x');
+    expect_unchanged(session, DomainStatus::Invalid,
+                     [&](ResearchSession& s) { return s.propose(long_impact); });
+    ResearchProposal too_many_objections = proposal(1, 1, "Too many objections?");
+    too_many_objections.objections.assign(kMaxAdvisoryItems + 1, "an objection");
+    expect_unchanged(session, DomainStatus::Invalid,
+                     [&](ResearchSession& s) { return s.propose(too_many_objections); });
+}
+
+TEST(research_proposal_equality_sees_every_field) {
+    const ResearchProposal base = proposal(1, 1, "Equal?");
+    ASSERT_TRUE(base == proposal(1, 1, "Equal?"));
+    std::vector<ResearchProposal> different;
+    const auto changed = [&base](auto mutate) {
+        ResearchProposal copy = base;
+        mutate(copy);
+        return copy;
+    };
+    different.push_back(changed([](ResearchProposal& p) { p.revision = 2; }));
+    different.push_back(changed([](ResearchProposal& p) { p.base_charter_revision = 2; }));
+    different.push_back(changed([](ResearchProposal& p) { p.summary = "other"; }));
+    different.push_back(changed([](ResearchProposal& p) { p.charter.question = "other"; }));
+    different.push_back(changed([](ResearchProposal& p) { p.impact = "x"; }));
+    different.push_back(changed([](ResearchProposal& p) { p.alternatives = {"a"}; }));
+    different.push_back(changed([](ResearchProposal& p) { p.objections = {"o"}; }));
+    for (const ResearchProposal& other : different)
+        ASSERT_FALSE(base == other);
 }
 
 TEST(research_stale_proposal_decision_is_rejected) {
@@ -1069,6 +1098,19 @@ TEST(research_outcome_reason_is_retained_and_refused_reasons_do_not_stick) {
 
 namespace {
 
+void rewrite_snapshot(const fs::path& file, const std::function<void(nlohmann::json&)>& mutate) {
+    nlohmann::json envelope;
+    {
+        std::ifstream in(file);
+        ASSERT_TRUE(in.good());
+        in >> envelope;
+    }
+    mutate(envelope["payload"]);
+    envelope["checksum"] = agent::sha256_hex(envelope["payload"].dump());
+    std::ofstream out(file, std::ios::trunc);
+    out << envelope.dump();
+}
+
 fs::path make_temp_root() {
     std::string pattern = (fs::temp_directory_path() / "amber-research-XXXXXX").string();
     std::vector<char> buffer(pattern.begin(), pattern.end());
@@ -1109,6 +1151,52 @@ TEST(research_snapshot_roundtrips_a_steering_payload) {
     ASSERT_TRUE(loaded.session.has_value());
     ASSERT_TRUE(*loaded.session == session);
     ASSERT_EQ(loaded.session->proposal()->objections.front(), "Evidence is thin.");
+    fs::remove_all(root);
+}
+
+TEST(research_snapshot_reads_a_proposal_without_the_advisory_payload) {
+    const fs::path root = make_temp_root();
+    ResearchStore store(root);
+    ResearchSession session = active_session_with_plan();
+    ASSERT_TRUE(session.start_execution().ok());
+    ASSERT_TRUE(session.propose(proposal(1, 1, "A narrower question?")).ok());
+    ASSERT_TRUE(store.save(session).ok());
+    const fs::path file = root / session.charter().id / kSnapshotName;
+    rewrite_snapshot(file, [](nlohmann::json& payload) {
+        payload["proposal"].erase("impact");
+        payload["proposal"].erase("alternatives");
+        payload["proposal"].erase("objections");
+    });
+    const StoredResearch loaded = store.load(session.charter().id);
+    ASSERT_TRUE(loaded.result.ok());
+    ASSERT_TRUE(loaded.session.has_value());
+    ASSERT_TRUE(loaded.session->proposal().has_value());
+    ASSERT_TRUE(loaded.session->proposal()->impact.empty());
+    ASSERT_TRUE(loaded.session->proposal()->alternatives.empty());
+    fs::remove_all(root);
+}
+
+TEST(research_snapshot_rejects_a_malformed_advisory_payload) {
+    const fs::path root = make_temp_root();
+    ResearchStore store(root);
+    ResearchSession session = active_session_with_plan();
+    ASSERT_TRUE(session.start_execution().ok());
+    ASSERT_TRUE(session.propose(proposal(1, 1, "A narrower question?")).ok());
+    ASSERT_TRUE(store.save(session).ok());
+    const fs::path file = root / session.charter().id / kSnapshotName;
+    for (int variant = 0; variant < 2; ++variant) {
+        rewrite_snapshot(file, [variant](nlohmann::json& payload) {
+            if (variant == 0) {
+                payload["proposal"]["alternatives"] = "not-an-array";
+            } else {
+                payload["proposal"]["alternatives"] = nlohmann::json::array({"an alternative"});
+                payload["proposal"]["objections"] = nlohmann::json::array({1});
+            }
+        });
+        const StoredResearch loaded = store.load(session.charter().id);
+        ASSERT_FALSE(loaded.result.ok());
+        ASSERT_TRUE(loaded.result.status == DomainStatus::Invalid);
+    }
     fs::remove_all(root);
 }
 
