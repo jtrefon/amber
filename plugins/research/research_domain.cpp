@@ -274,8 +274,10 @@ bool operator==(const CharterApproval& lhs, const CharterApproval& rhs) {
 }
 
 bool operator==(const ResearchProposal& lhs, const ResearchProposal& rhs) {
-    return std::tie(lhs.revision, lhs.base_charter_revision, lhs.summary, lhs.charter) ==
-           std::tie(rhs.revision, rhs.base_charter_revision, rhs.summary, rhs.charter);
+    return std::tie(lhs.revision, lhs.base_charter_revision, lhs.summary, lhs.charter, lhs.impact,
+                    lhs.alternatives, lhs.objections) ==
+           std::tie(rhs.revision, rhs.base_charter_revision, rhs.summary, rhs.charter, rhs.impact,
+                    rhs.alternatives, rhs.objections);
 }
 
 bool operator==(const RecordedDecision& lhs, const RecordedDecision& rhs) {
@@ -393,6 +395,37 @@ std::optional<ResearchPhase> ResearchSession::phase() const noexcept {
     return std::nullopt;
 }
 
+ResearchStatus ResearchSession::status() const {
+    ResearchStatus out;
+    out.id = charter_.id;
+    out.state = state_;
+    out.terminal = terminal();
+    out.phase = phase();
+    out.charter_revision = charter_.revision;
+    out.charter_digest = charter_digest(charter_);
+    out.limits = charter_.limits;
+    if (plan_.has_value()) {
+        out.plan_revision = plan_->revision;
+        // adopt_plan refuses an unorderable plan, so a present plan always
+        // orders; value_or keeps the empty default without a dead branch.
+        out.legs = topological_order(*plan_).value_or(std::vector<std::string>{});
+    }
+    out.decision_count = decisions_.size();
+    if (proposal_.has_value()) {
+        out.proposal_revision = proposal_->revision;
+        out.proposal_summary = proposal_->summary;
+    }
+    out.awaiting_charter_approval = state_ == ResearchState::AwaitingCharterApproval;
+    if (state_ == ResearchState::Paused) {
+        out.resume_phase = paused_phase_;
+    } else if (state_ == ResearchState::Interrupted) {
+        out.resume_phase = resume_point_.phase;
+        out.resume_to_decision = resume_point_.kind == ResumeKind::AwaitingDecision;
+    }
+    out.outcome_reason = outcome_reason_;
+    return out;
+}
+
 DomainResult ResearchSession::submit_for_approval() {
     if (terminal())
         return DomainResult::refused("research is in a terminal state");
@@ -476,6 +509,27 @@ DomainResult ResearchSession::begin_review() {
     return DomainResult::accepted();
 }
 
+namespace {
+
+// The advisory payload is bounded separately from the charter so a proposal
+// stays a proposal, not a transcript. Kept out of propose() to keep that
+// decision table readable and under the complexity cap.
+DomainResult validate_advisory(const ResearchProposal& proposal) {
+    if (proposal.impact.size() > kMaxReasonBytes)
+        return DomainResult::invalid("proposal impact exceeds 4096 bytes");
+    if (proposal.alternatives.size() > kMaxAdvisoryItems ||
+        proposal.objections.size() > kMaxAdvisoryItems)
+        return DomainResult::invalid("proposal carries more than 16 alternatives or objections");
+    for (const std::vector<std::string>* items : {&proposal.alternatives, &proposal.objections})
+        for (const std::string& item : *items)
+            if (is_blank(item) || item.size() > kMaxReasonBytes)
+                return DomainResult::invalid("proposal alternatives and objections must be "
+                                             "non-empty and at most 4096 bytes");
+    return DomainResult::accepted();
+}
+
+} // namespace
+
 DomainResult ResearchSession::propose(ResearchProposal proposal) {
     if (terminal())
         return DomainResult::refused("research is in a terminal state");
@@ -489,6 +543,8 @@ DomainResult ResearchSession::propose(ResearchProposal proposal) {
         return DomainResult::stale("proposal base charter revision is stale");
     if (is_blank(proposal.summary) || proposal.summary.size() > kMaxProposalBytes)
         return DomainResult::invalid("proposal summary is empty or exceeds 4096 bytes");
+    if (DomainResult advisory = validate_advisory(proposal); !advisory.ok())
+        return advisory;
     if (proposal.charter.id != charter_.id)
         return DomainResult::invalid("a proposal cannot change the research id");
     if (proposal.charter.revision != charter_.revision + 1)
