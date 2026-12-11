@@ -447,7 +447,7 @@
     "work": {
      "action": "core.config.get.work",
      "help": "Show background work viewer settings.",
-     "man": "Reports work.auto_attach. Off keeps viewers manual; agents, jobs and all open a background viewer for each newly running sub-agent, background job or both without moving focus, and an unfocused viewer closes when the work reaches a terminal state. See '/set work auto_attach' to change it."
+     "man": "Reports work.auto_attach. all (the default) opens a tab for each newly running sub-agent, background job and watch. agents and jobs narrow that to one kind. off leaves viewers manual. A new tab does not take focus, and an unfocused tab closes when the work reaches a terminal state. See '/set work auto_attach' to change it."
     },
     "input": {
      "action": "core.config.get.input",
@@ -720,8 +720,8 @@
      "children": {
       "auto_attach": {
        "action": "core.config.set.work.auto_attach",
-       "help": "Open viewers for background work (off/agents/jobs/all).",
-       "man": "off (the default) leaves viewers manual. agents opens one for each newly running sub-agent, jobs for each background process, all for both. Viewers open in the background: focus never moves. On completion an unfocused viewer closes; a focused one keeps the final output. '/set work auto_attach <mode>' persists the choice.",
+       "help": "Open tabs for background work (all/agents/jobs/off).",
+       "man": "all (the default) opens a tab for each newly running sub-agent, background job and watch. agents and jobs narrow that to one kind. off leaves viewers manual. Tabs open in the background: focus stays where it is. On completion an unfocused tab closes; a focused one keeps the final output. The tab is yellow, marked, and reachable with Alt+number. '/set work auto_attach <mode>' persists the choice.",
        "choices": [
         "off",
         "agents",

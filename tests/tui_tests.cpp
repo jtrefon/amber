@@ -2150,6 +2150,31 @@ TEST(auto_attach_plan_opens_new_running_work_and_is_mode_scoped) {
     ASSERT_EQ(both.size(), 2u);
 }
 
+TEST(work_auto_attach_defaults_to_opening_every_viewer) {
+    ASSERT_EQ(agent::Config{}.work_auto_attach, std::string("all"));
+}
+
+TEST(auto_attach_plan_opens_a_watch_from_its_backend_id) {
+    agent::TaskRecord watch;
+    watch.kind = agent::TaskKind::Watch;
+    watch.id = "task-w";
+    watch.label = "ci";
+    watch.state = agent::TaskState::Running;
+    std::unordered_set<std::string> attached;
+    const auto none = [](const std::string&, const std::string&) { return false; };
+    const auto id = [](const std::string& task) {
+        return task == "task-w" ? std::string("gh-1") : std::string{};
+    };
+    const auto steps = tui::plan_auto_attach("all", {}, {watch}, attached, none, id);
+    ASSERT_EQ(steps.size(), 1u);
+    ASSERT(steps[0].action == tui::AutoAttachStep::Action::Open);
+    ASSERT_EQ(steps[0].kind, std::string("watch"));
+    ASSERT_EQ(steps[0].id, std::string("gh-1"));
+    ASSERT(steps[0].title.find("watch gh-1") != std::string::npos);
+    ASSERT(tui::plan_auto_attach("agents", {}, {watch}, attached, none, id).empty());
+    ASSERT(tui::plan_auto_attach("all", {}, {watch}, attached, none).empty());
+}
+
 TEST(auto_attach_plan_does_not_reopen_attached_work) {
     agent::JobInfo running;
     running.id = "1";
@@ -2220,8 +2245,7 @@ TEST(window_manager_background_resource_does_not_steal_focus) {
     ASSERT(viewer.read_only);
     ASSERT(!viewer.agent);
     ASSERT_EQ(wm.active(), before); // focus never moves implicitly
-    ASSERT_EQ(wm.count(), 2u);
-    ASSERT_EQ(wm.chat_count(), 1u); // resource viewers are not chat windows
+    ASSERT_EQ(wm.count(), 2u);      // the viewer is a window, not a hidden count
 }
 
 TEST(window_manager_close_resource_hands_focus_back) {
@@ -2249,25 +2273,26 @@ TEST(window_manager_close_background_resource_keeps_focus) {
     ASSERT(!viewer.ever_focused);
     ASSERT(wm.close_resource_window("job", "7"));
     ASSERT_EQ(wm.active(), chat);
-    ASSERT_EQ(wm.chat_count(), 1u);
+    ASSERT_EQ(wm.count(), 1u);
 }
 
-TEST(window_manager_chat_position_never_exceeds_the_chat_count) {
-    // The [n/m] cell counts chat windows, so its numerator must too: focusing
-    // a viewer that sits after two chats reads 2/2, never 3/2.
+TEST(window_manager_counts_a_viewer_in_the_window_index) {
+    // [n/m] is active+1 / count(). A viewer after two chats is 3/3, and
+    // Alt+3 reaches it.
     agent::Config cfg;
     agent::ToolRegistry reg;
     tui::WindowManager wm(cfg, reg);
     wm.new_window("chat");
     wm.new_window("chat");
-    ASSERT_EQ(wm.chat_position(), 2u);
+    ASSERT_EQ(wm.active() + 1, 2u);
+    ASSERT_EQ(wm.count(), 2u);
     wm.new_background_resource_window("job", "7", "job 7");
     ASSERT(wm.focus_resource("job", "7"));
-    ASSERT_EQ(wm.chat_count(), 2u);
-    ASSERT_EQ(wm.chat_position(), 2u);
-    // Back on a chat, the numerator is that chat's own position.
+    ASSERT_EQ(wm.count(), 3u);
+    ASSERT_EQ(wm.active() + 1, 3u);
     wm.set_active(0);
-    ASSERT_EQ(wm.chat_position(), 1u);
+    ASSERT_EQ(wm.active() + 1, 1u);
+    ASSERT_EQ(wm.count(), 3u);
 }
 
 TEST(windowops_switch_to_valid_index) {

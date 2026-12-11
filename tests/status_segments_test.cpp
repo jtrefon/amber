@@ -378,28 +378,20 @@ TEST(core_segments_omit_what_is_not_known) {
     ASSERT_TRUE(text_of(out, "mcp").empty());
 }
 
-TEST(core_segments_show_tasks_and_agents_as_separate_cells) {
+TEST(core_segments_leave_background_work_off_the_bar) {
     auto registry = core_registry();
     StatusSnapshot one = base_snapshot();
-    one.running_tasks = 1;
+    one.running_tasks = 3;
     one.undelivered_tasks = 1;
     one.subagents_available = true;
     one.active_agents = 1;
-    one.max_agents = 2;
+    one.max_agents = 4;
+    one.waiting_agents = 2;
     auto out = registry.render(one);
-    ASSERT_EQ(text_of(out, "tasks"), std::string("[t1!1]"));
-    ASSERT_EQ(text_of(out, "agents"), std::string("[a1/2]"));
-    ASSERT_TRUE(text_of(out, "activity").empty());
-
-    StatusSnapshot many = base_snapshot();
-    many.running_tasks = 3;
-    many.subagents_available = true;
-    many.active_agents = 1;
-    many.max_agents = 4;
-    many.waiting_agents = 2;
-    out = registry.render(many);
-    ASSERT_EQ(text_of(out, "tasks"), std::string("[t3]"));
-    ASSERT_EQ(text_of(out, "agents"), std::string("[a1/4+2]"));
+    // The work is a window. A count beside the window cell cannot be opened.
+    ASSERT_TRUE(text_of(out, "tasks").empty());
+    ASSERT_TRUE(text_of(out, "agents").empty());
+    ASSERT_EQ(text_of(out, "window"), std::string("[2/3]"));
 }
 
 TEST(core_segments_prefer_a_running_tool_over_idle) {

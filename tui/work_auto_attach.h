@@ -16,7 +16,7 @@ namespace tui {
 struct AutoAttachStep {
     enum class Action { Open, Close, Forget };
     Action action = Action::Open;
-    std::string kind; // "job" | "agent"
+    std::string kind; // "job" | "agent" | "watch"
     std::string id;
     std::string title; // Open only
     std::string key;   // bookkeeping key ("job:<id>" / "agent:<id>")
@@ -28,10 +28,13 @@ struct AutoAttachStep {
 //     user never looked at it (`ever_focused`), otherwise it is left standing
 //     with the final output.
 // Focus is never part of a step, by construction.
+// `watch_id` resolves a watch task to the id its viewer reads. `all` opens that
+// viewer; an empty id leaves the watch on the work board. Other modes ignore it.
 std::vector<AutoAttachStep> plan_auto_attach(
     const std::string& mode, const std::vector<agent::JobInfo>& jobs,
     const std::vector<agent::TaskRecord>& tasks, const std::unordered_set<std::string>& attached,
-    const std::function<bool(const std::string& kind, const std::string& id)>& ever_focused);
+    const std::function<bool(const std::string& kind, const std::string& id)>& ever_focused,
+    const std::function<std::string(const std::string& task_id)>& watch_id = {});
 
 } // namespace tui
 

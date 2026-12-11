@@ -56,12 +56,6 @@ public:
     std::vector<std::unique_ptr<Window>>& all() noexcept { return windows_; }
     const std::vector<std::unique_ptr<Window>>& all() const noexcept { return windows_; }
     size_t count() const noexcept { return windows_.size(); }
-    // Chat windows only: resource viewers are not sessions and never inflate
-    // the [n/m] window count.
-    size_t chat_count() const noexcept;
-    // 1-based position of the active window among chat windows, so the [n/m]
-    // cell never reads index > count while a resource viewer is focused.
-    size_t chat_position() const noexcept;
     bool valid_index(size_t idx) const noexcept { return idx < windows_.size(); }
 
     // The project's shared skill catalog / memory store. Skills and learned

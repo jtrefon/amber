@@ -152,25 +152,6 @@ bool WindowManager::close_resource_window(const std::string& kind, const std::st
     return false;
 }
 
-std::size_t WindowManager::chat_count() const noexcept {
-    std::size_t chats = 0;
-    for (const auto& window : windows_)
-        if (window->kind == Window::Kind::Chat)
-            ++chats;
-    return chats;
-}
-
-std::size_t WindowManager::chat_position() const noexcept {
-    std::size_t seen = 0;
-    for (std::size_t i = 0; i < windows_.size(); ++i) {
-        if (windows_[i]->kind == Window::Kind::Chat)
-            ++seen;
-        if (i == active_)
-            break;
-    }
-    return seen;
-}
-
 void WindowManager::set_active(size_t idx) noexcept {
     active_ = idx;
     if (idx >= windows_.size())

@@ -237,6 +237,7 @@ private:
     // shared_ptrs, so a job that outlives the drain is still safe to read.
     std::vector<detail::WatchedJob> watched_jobs_;
     std::unordered_set<std::string> auto_attached_;
+    bool auto_attach_seeded_ = false; // the first tick sees what predates the UI
 
     // ---- session persistence (owned by SessionController) ----------------
     void autosave();
@@ -407,8 +408,7 @@ private:
     void auto_attach_resources();
     // Drain watch-observer usage into each owner window's ledger.
     void poll_watch_usage();
-    bool handle_option_key(int& ch, CommandLine& cl);
-    bool handle_key_binding(int ch, CommandLine& cl);
+    bool handle_option_key(int& ch, CommandLine& cl), handle_key_binding(int ch, CommandLine& cl);
     bool cancel_active_run(int ch, CommandLine& cl);
     bool handle_ctrl_c(int ch, CommandLine& cl);
     bool handle_mouse(int ch, CommandLine& cl);

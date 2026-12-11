@@ -18,6 +18,10 @@ enum class Role {
     DoneTab,
     AttentionTab,
     ErrorTab,
+    // A background viewer. Yellow, so it does not read as a chat, and reverse
+    // while it is the window Alt+number would land on.
+    TemporaryTab,
+    TemporaryActive,
     Overflow,
     Separator,
 };
@@ -37,6 +41,7 @@ struct Tab {
     bool active = false;
     bool running = false;
     Attention attention = Attention::None;
+    bool temporary = false;
 };
 
 struct Span {
