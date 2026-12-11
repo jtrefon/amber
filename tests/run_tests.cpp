@@ -3035,6 +3035,50 @@ TEST(openai_parse_completion_reports_a_malformed_body) {
     ASSERT(m.content.find("[error: malformed LLM response") == 0);
 }
 
+// Malformed tool calls must never reach the transcript: a non-object entry, an
+// entry with no function name and one with an empty type are dropped or
+// repaired, and every call that survives is name-bearing and typed.
+TEST(openai_parse_completion_drops_malformed_tool_calls) {
+    const std::string raw =
+        R"({"choices":[{"message":{"role":"assistant","content":"","tool_calls":[)"
+        R"("junk",)"
+        R"({"id":"a"},)"
+        R"({"id":"b","type":"","function":{"name":""}},)"
+        R"({"id":"c","function":{"name":"bash","arguments":"{}"}}]}}]})";
+    agent::Message m = agent::make_dialect("openai")->parse_completion(raw);
+    ASSERT(m.tool_calls.is_array());
+    bool found = false;
+    for (const auto& call : m.tool_calls) {
+        if (!call.is_object())
+            continue;
+        const agent::json fn = call.value("function", agent::json::object());
+        ASSERT(!fn.value("name", std::string()).empty());
+        ASSERT_EQ(call["type"].get<std::string>(), "function");
+        if (fn.value("name", std::string()) == "bash")
+            found = true;
+    }
+    ASSERT(found);
+}
+
+// Arguments streamed as text have to concatenate into one JSON string, not
+// replace each other.
+TEST(openai_stream_accumulates_partial_json_arguments) {
+    auto d = agent::make_dialect("openai");
+    agent::Message out;
+    auto decoder = d->make_decoder(out, [](const agent::StreamChunk&) {}, "");
+    const std::string first =
+        "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"c9\","
+        "\"type\":\"function\",\"function\":{\"name\":\"bash\","
+        "\"arguments\":\"{\\\"a\\\"\"}}]}}]}\n\n";
+    const std::string second = "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,"
+                               "\"function\":{\"arguments\":\":1}\"}}]}}]}\n\n";
+    decoder->on_write(first.c_str(), first.size(), 1);
+    decoder->on_write(second.c_str(), second.size(), 1);
+    decoder->finalize();
+    ASSERT_EQ(out.tool_calls[0]["function"]["arguments"].get<std::string>(),
+              std::string("{\"a\":1}"));
+}
+
 // A gateway that lists `anthropic/claude-*` often reports only the id. The
 // documented family fills limits and the thinking contract, so the picker and
 // the request are not left blank; a non-Claude id stays unknown.

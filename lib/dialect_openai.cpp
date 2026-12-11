@@ -1277,7 +1277,13 @@ namespace {
 
 json parsed_tool_calls(const json& calls) {
     for (const auto& tc : calls) {
+        // A gateway can put anything in this array; a non-object entry has no
+        // `function` and must be skipped, never passed to value() (which throws).
+        if (!tc.is_object())
+            continue;
         const json fn = tc.value("function", json::object());
+        if (!fn.is_object())
+            continue;
         const std::string raw = fn.value("arguments", "");
         if (!raw.empty() && json::parse(raw, nullptr, false).is_discarded())
             return json::value_t::null;
