@@ -147,10 +147,10 @@ struct Config {
     bool stream = true;             // use SSE streaming when supported
     bool subagent_parallel = false; // workers run concurrently (env AMBER_SUBAGENT_PARALLEL)
     int subagent_max = 1;           // max concurrent workers (env AMBER_SUBAGENT_MAX)
-    // Background work viewers: off | agents | jobs | all (default off). When
-    // on, the TUI opens a viewer for newly running work without stealing
-    // focus, and closes it on completion unless it was focused.
-    std::string work_auto_attach = "off";
+    // Background work viewers: off | agents | jobs | all. The default opens a
+    // tab for each new job, sub-agent and watch without stealing focus, and
+    // closes it on completion unless it was focused.
+    std::string work_auto_attach = "all";
     // Payload cap for one tool result at the context boundary (env
     // AMBER_MAX_TOOL_RESULT_BYTES). Oversized output keeps both ends with a
     // marker that reports the omitted bytes, so one long read cannot dominate

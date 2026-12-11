@@ -299,8 +299,10 @@ int RenderEngine::gauge_pair(double f) {
 // functions of this snapshot, so nothing on the bar reaches into TUI state.
 agent::StatusSnapshot RenderEngine::build_status_snapshot() const {
     agent::StatusSnapshot snapshot;
-    snapshot.window_index = static_cast<int>(tui_.window_manager_->chat_position());
-    snapshot.window_count = static_cast<int>(tui_.window_manager_->chat_count());
+    // Every window, including a temporary viewer. The painted tab number, this
+    // cell and Alt+number are the same index.
+    snapshot.window_index = static_cast<int>(tui_.window_manager_->active() + 1);
+    snapshot.window_count = static_cast<int>(tui_.window_manager_->count());
     // The bar describes the ACTIVE window: model/mode/telemetry are that
     // window's agent state, not process globals.
     const Window& w = tui_.win();
@@ -376,12 +378,11 @@ std::vector<RenderEngine::Seg> RenderEngine::bar_segments() const {
             seg.spans.emplace_back(run.text, tone_pair(run.tone));
         segs.push_back(std::move(seg));
     }
-    // Reserve the global queue slot even at zero so submitting a prompt cannot
-    // displace the other segments. Use the banner's own background.
+    // A zero reads as a control. The slot appears only while prompts are waiting.
     const size_t queued = tui_.runs_.pending_total();
-    segs.insert(segs.begin(),
-                {status_bar_layout::queue_text(queued), queued > 0 ? P_GAUGE_WARN : P_BAR_DIM, 0,
-                 agent::StatusAlign::Left, "queue"});
+    if (queued > 0)
+        segs.insert(segs.begin(), {status_bar_layout::queue_text(queued), P_GAUGE_WARN, 0,
+                                   agent::StatusAlign::Left, "queue"});
     return segs;
 }
 
@@ -723,6 +724,9 @@ constexpr TopRolePaint kTopRolePaint[] = {
     {top_bar::Role::DoneTab, P_GAUGE_OK, paint::bold},
     {top_bar::Role::AttentionTab, P_GAUGE_WARN, paint::bold},
     {top_bar::Role::ErrorTab, P_GAUGE_CRIT, paint::bold},
+    // Background work: yellow while running, emphasised once focused.
+    {top_bar::Role::TemporaryTab, P_GAUGE_WARN, paint::bold},
+    {top_bar::Role::TemporaryActive, P_GAUGE_WARN, paint::reverse | paint::bold},
     {top_bar::Role::Overflow, P_BAR_DIM, 0},
     {top_bar::Role::Separator, P_BANNER, 0},
 };
@@ -745,7 +749,7 @@ std::vector<top_bar::Tab> RenderEngine::top_tabs() const {
     std::vector<top_bar::Tab> tabs;
     const Window& active = tui_.win();
     for (const auto& wp : tui_.window_manager_->all()) {
-        if (!wp || wp->kind != Window::Kind::Chat)
+        if (!wp)
             continue;
         top_bar::Attention attention = top_bar::Attention::None;
         switch (wp->attention) {
@@ -761,8 +765,8 @@ std::vector<top_bar::Tab> RenderEngine::top_tabs() const {
         case Window::Attention::None:
             break;
         }
-        tabs.push_back(
-            {wp->id, wp->title, wp.get() == &active, tui_.runs_.busy(wp->id), attention});
+        tabs.push_back({wp->id, wp->title, wp.get() == &active, tui_.runs_.busy(wp->id), attention,
+                        wp->kind == Window::Kind::Resource});
     }
     return tabs;
 }

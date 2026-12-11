@@ -43,20 +43,39 @@ std::string truncate_cols(const std::string& s, int max_cols, bool utf8) {
     return s.substr(0, end) + tail;
 }
 
+std::string temporary_mark(bool temporary, bool utf8) {
+    if (!temporary)
+        return {};
+    // A child arrow: this window is a viewer, not a session. ASCII keeps one
+    // column so the rail's width arithmetic does not depend on the locale.
+    return utf8 ? "\u21b3 " : "> ";
+}
+
 std::string tab_body(const Tab& tab, int index, int title_cols, bool utf8) {
     const std::string title =
         truncate_cols(tab.title.empty() ? "chat" : tab.title, title_cols, utf8);
     const std::string marker = attention_glyph(tab.running, tab.attention, utf8);
     // A single terminal-cell divider distinguishes adjacent labels without
     // consuming another row. The close control shares the tab's style.
-    return (utf8 ? "\u2502" : "|") + std::to_string(index) + " " + title + " " + marker;
+    return (utf8 ? "\u2502" : "|") + std::to_string(index) + " " +
+           temporary_mark(tab.temporary, utf8) + title + " " + marker;
 }
 
 std::string close_label(bool utf8) {
     return " " + close_glyph(utf8) + " ";
 }
 
+Role temporary_role(const Tab& tab) {
+    if (tab.attention == Attention::NeedsInput)
+        return Role::AttentionTab;
+    if (tab.attention == Attention::Error)
+        return Role::ErrorTab;
+    return tab.active ? Role::TemporaryActive : Role::TemporaryTab;
+}
+
 Role tab_role(const Tab& tab) {
+    if (tab.temporary)
+        return temporary_role(tab);
     if (tab.active)
         return Role::ActiveTab;
     switch (tab.attention) {

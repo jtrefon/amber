@@ -32,13 +32,30 @@ void plan_one(const std::string& kind, const std::string& id, const std::string&
     out.push_back({action, kind, id, {}, key});
 }
 
+void plan_watches(const std::string& mode, const std::vector<agent::TaskRecord>& tasks,
+                  const std::function<std::string(const std::string&)>& watch_id,
+                  const PlanInput& in, std::vector<AutoAttachStep>& out) {
+    if (mode != "all" || !watch_id)
+        return;
+    for (const auto& task : tasks) {
+        if (task.kind != agent::TaskKind::Watch)
+            continue;
+        const std::string id = watch_id(task.id);
+        if (id.empty())
+            continue;
+        plan_one("watch", id, "watch " + id + " \u2014 " + task.label,
+                 !agent::task_state_terminal(task.state), in, out);
+    }
+}
+
 } // namespace
 
 std::vector<AutoAttachStep>
 plan_auto_attach(const std::string& mode, const std::vector<agent::JobInfo>& jobs,
                  const std::vector<agent::TaskRecord>& tasks,
                  const std::unordered_set<std::string>& attached,
-                 const std::function<bool(const std::string&, const std::string&)>& ever_focused) {
+                 const std::function<bool(const std::string&, const std::string&)>& ever_focused,
+                 const std::function<std::string(const std::string&)>& watch_id) {
     std::vector<AutoAttachStep> steps;
     if (mode == "off")
         return steps;
@@ -53,6 +70,7 @@ plan_auto_attach(const std::string& mode, const std::vector<agent::JobInfo>& job
             plan_one("agent", task.id, "agent " + task.id + " \u2014 " + task.label,
                      worker_live(task), in, steps);
     }
+    plan_watches(mode, tasks, watch_id, in, steps);
     return steps;
 }
 

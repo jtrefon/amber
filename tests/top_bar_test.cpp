@@ -144,6 +144,28 @@ TEST(top_bar_close_control_shares_the_tab_style) {
         ASSERT(span.text.find("\u00d7") == std::string::npos || span.text == " \u00d7 ");
 }
 
+TEST(top_bar_marks_a_temporary_viewer) {
+    std::vector<Tab> tabs = {
+        {1, "amber", true, false, tui::top_bar::Attention::None, false},
+        {2, "price it", false, false, tui::top_bar::Attention::None, true},
+    };
+    const Layout layout = tui::top_bar::layout(tabs, 80);
+    const auto* temp = find_role(layout, Role::TemporaryTab);
+    ASSERT(temp != nullptr);
+    ASSERT(temp->text.find("\u21b3") != std::string::npos);
+    ASSERT(temp->text.find("price it") != std::string::npos);
+    const Layout ascii = tui::top_bar::layout(tabs, 80, false);
+    const auto* ascii_temp = find_role(ascii, Role::TemporaryTab);
+    ASSERT(ascii_temp != nullptr);
+    ASSERT(ascii_temp->text.find('>') != std::string::npos);
+
+    tabs[0].active = false;
+    tabs[1].active = true;
+    const Layout focused = tui::top_bar::layout(tabs, 80);
+    ASSERT(find_role(focused, Role::TemporaryActive) != nullptr);
+    ASSERT(find_role(focused, Role::TemporaryTab) == nullptr);
+}
+
 TEST(top_bar_tabs_have_terminal_cell_boundaries) {
     const Layout layout = tui::top_bar::layout(two_tabs(), 80);
     const auto* inactive = find_role(layout, Role::InactiveTab);

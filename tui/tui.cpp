@@ -965,11 +965,12 @@ bool resource_ever_focused(const WindowManager& windows, const std::string& kind
 } // namespace
 
 void Tui::auto_attach_resources() {
-    const auto steps =
-        plan_auto_attach(cfg_.work_auto_attach, jobs_.list(), tasks_->all(), auto_attached_,
-                         [this](const std::string& kind, const std::string& id) {
-                             return resource_ever_focused(*window_manager_, kind, id);
-                         });
+    const auto steps = plan_auto_attach(
+        cfg_.work_auto_attach, jobs_.list(), tasks_->all(), auto_attached_,
+        [this](const std::string& kind, const std::string& id) {
+            return resource_ever_focused(*window_manager_, kind, id);
+        },
+        [this](const std::string& id) { return tasks_->backend_id(id); });
     for (const auto& step : steps) {
         if (step.action == AutoAttachStep::Action::Open) {
             window_manager_->new_background_resource_window(step.kind, step.id, step.title);
@@ -1301,10 +1302,12 @@ void Tui::choose_open_tab() {
     std::vector<std::size_t> indices;
     const auto& all = window_manager_->all();
     for (std::size_t i = 0; i < all.size(); ++i) {
-        if (!all[i] || all[i]->kind != Window::Kind::Chat)
+        if (!all[i])
             continue;
-        labels.push_back(std::to_string(labels.size() + 1) + " " +
-                         (all[i]->title.empty() ? "chat" : all[i]->title));
+        // The number is the window index, the same one Alt+number and the tab
+        // rail use, so a temporary viewer is reachable from the overflow list.
+        const std::string title = all[i]->title.empty() ? "chat" : all[i]->title;
+        labels.push_back(std::to_string(i + 1) + " " + title);
         indices.push_back(i);
     }
     const int selected = ModalHost{}.choose("Open sessions", labels);
