@@ -128,7 +128,9 @@ struct StatusText {
     StatusTone tone = StatusTone::Dim;
     // When non-empty, the painter draws these in order and `text` is their
     // concatenation, so width measurement and a host that ignores runs still
-    // see the whole segment.
+    // see the whole segment. Initialized so a partial aggregate init such as
+    // StatusText{"x", tone} stays fully initialized (and warning-free under
+    // -Wmissing-field-initializers, which the WERROR build promotes).
     std::vector<StatusRun> runs = std::vector<StatusRun>();
 };
 
@@ -177,6 +179,31 @@ struct UsageTotals {
         }
     }
 };
+
+// The upstream bill, once a protocol has reported a cache. `full` is the
+// part billed at the normal input price (the new delta, and any cache
+// write is excluded because that is a creation, not the discount).
+// `cached` is the prefix the provider reread. `split` is false when the
+// provider did not report a cache, or the counters are not a subset of
+// `prompt` — the meter then shows the upstream total and no discount.
+struct UpstreamSplit {
+    bool split = false;
+    long full = 0;
+    long cached = 0;
+};
+
+inline UpstreamSplit upstream_split(const UsageTotals& usage) noexcept {
+    UpstreamSplit out;
+    if (!usage.measured_cache)
+        return out;
+    const long full = usage.prompt_tokens - usage.cache_read_tokens - usage.cache_write_tokens;
+    if (full < 0 || usage.cache_read_tokens < 0)
+        return out;
+    out.split = true;
+    out.full = full;
+    out.cached = usage.cache_read_tokens;
+    return out;
+}
 
 // What the host publishes about itself each frame. Segments are pure functions
 // of this snapshot: they are called during frame composition, so they must be

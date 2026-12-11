@@ -2,6 +2,7 @@
 
 #include "agent/compact.h"
 #include "agent/llm.h"
+#include "agent/statusbar.h"
 
 namespace agent::plugins::cache {
 
@@ -77,21 +78,25 @@ std::string state_text(const Readout& readout, Metric metric, const std::string&
     return reuse_text(readout, metric, ttl);
 }
 
+std::string bar_label(const std::string& rest) {
+    return std::string("  ") + agent::bar::cached() + rest;
+}
+
 std::string bar_text(const Readout& readout) {
     switch (readout.state) {
     case State::NoData:
     case State::Unsupported:
         return {};
     case State::Cold:
-        return "  cache cold";
+        return bar_label("cold");
     case State::Warm:
-        return "  cache warm";
+        return bar_label("warm");
     case State::Reuse:
         break;
     }
     if (below_minimum(readout))
-        return "  cache cold";
-    return "  cache " + percent_text(readout);
+        return bar_label("cold");
+    return bar_label(percent_text(readout));
 }
 
 } // namespace agent::plugins::cache

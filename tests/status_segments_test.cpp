@@ -4,6 +4,7 @@
 
 #include "agent/core_segments.h"
 #include "agent/extensions.h"
+#include "agent/statusbar.h"
 #include "agent/plugin_console.h"
 #include "agent/plugin_runtime.h"
 #include "test_util.h"
@@ -109,6 +110,15 @@ TEST(status_registry_skips_segments_that_decline) {
     ASSERT_TRUE(out[0].tone == StatusTone::Good);
 }
 
+TEST(status_text_partial_init_leaves_runs_empty) {
+    // The default initializer on `runs` is what keeps StatusText{"x", tone}
+    // a fully-initialized aggregate under -Wmissing-field-initializers.
+    const StatusText t{"x", StatusTone::Good};
+    ASSERT_EQ(t.text, std::string("x"));
+    ASSERT_TRUE(t.tone == StatusTone::Good);
+    ASSERT_TRUE(t.runs.empty());
+}
+
 TEST(status_registry_carries_drop_priority) {
     StatusRegistry registry;
     registry.add("plug", "keep", 100, 0,
@@ -160,12 +170,46 @@ TEST(core_segments_render_the_expected_bar) {
     // if the vendor were the provider.
     ASSERT_EQ(text_of(out, "model"), std::string(" [kilocode|qwen3(high)]"));
     ASSERT_EQ(text_of(out, "mode"), std::string(" write "));
-    ASSERT_EQ(text_of(out, "lag"), std::string("  lag 240ms"));
+    ASSERT_EQ(text_of(out, "lag"), std::string("  ") + bar::lag() + " 240ms");
     ASSERT_EQ(text_of(out, "tps"), std::string("  47 t/s"));
     // 12500 -> two significant digits -> "13k"; 340 stays exact.
     const std::string tokens = text_of(out, "tokens");
     ASSERT(tokens.find("13k") != std::string::npos);
     ASSERT(tokens.find("340") != std::string::npos);
+    ASSERT(tokens.find("cached") == std::string::npos);
+}
+
+// Cache is a subset of upstream. The first number is what was billed at
+// full price; "cached" is the reread. Downstream is not split.
+TEST(core_segments_split_upstream_when_cache_was_reported) {
+    auto registry = core_registry();
+    StatusSnapshot s = base_snapshot();
+    s.usage.prompt_tokens = 100;
+    s.usage.completion_tokens = 5;
+    s.usage.cache_read_tokens = 80;
+    s.usage.measured_cache = true;
+    const std::string tokens = text_of(registry.render(s), "tokens");
+    ASSERT(tokens.find("20") != std::string::npos);
+    ASSERT(tokens.find(std::string(agent::bar::cached()) + "80") != std::string::npos);
+    ASSERT(tokens.find("cached") == std::string::npos);
+    ASSERT(tokens.find("5") != std::string::npos);
+
+    // Anthropic's prompt already includes the read and the write. The write
+    // is not the discount, so it leaves the full-price figure too.
+    s.usage.prompt_tokens = 2400;
+    s.usage.cache_read_tokens = 900;
+    s.usage.cache_write_tokens = 300;
+    const std::string anthropic = text_of(registry.render(s), "tokens");
+    ASSERT(anthropic.find("1.2k") != std::string::npos);
+    ASSERT(anthropic.find(std::string(agent::bar::cached()) + "900") != std::string::npos);
+
+    // A cache count larger than the prompt is not a subset. Show the total.
+    s.usage.prompt_tokens = 10;
+    s.usage.cache_read_tokens = 40;
+    s.usage.cache_write_tokens = 0;
+    const std::string broken = text_of(registry.render(s), "tokens");
+    ASSERT(broken.find("cached") == std::string::npos);
+    ASSERT(broken.find("10") != std::string::npos);
 }
 
 // The lag readout is TTFB of the last exchange, and a slow first token on a
@@ -175,16 +219,16 @@ TEST(core_segments_compact_a_long_latency) {
     auto registry = core_registry();
     StatusSnapshot s = base_snapshot();
     s.latency_ms = 12345;
-    ASSERT_EQ(text_of(registry.render(s), "lag"), std::string("  lag 12s"));
+    ASSERT_EQ(text_of(registry.render(s), "lag"), std::string("  ") + bar::lag() + " 12s");
 
     s.latency_ms = 1500;
-    ASSERT_EQ(text_of(registry.render(s), "lag"), std::string("  lag 1.5s"));
+    ASSERT_EQ(text_of(registry.render(s), "lag"), std::string("  ") + bar::lag() + " 1.5s");
 
     s.latency_ms = 2000;
-    ASSERT_EQ(text_of(registry.render(s), "lag"), std::string("  lag 2s"));
+    ASSERT_EQ(text_of(registry.render(s), "lag"), std::string("  ") + bar::lag() + " 2s");
 
     s.latency_ms = 999;
-    ASSERT_EQ(text_of(registry.render(s), "lag"), std::string("  lag 999ms"));
+    ASSERT_EQ(text_of(registry.render(s), "lag"), std::string("  ") + bar::lag() + " 999ms");
 }
 
 int drop_of(const std::vector<StatusSegment>& segments, const std::string& id) {

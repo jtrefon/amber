@@ -281,7 +281,7 @@ void set_gauge_monochrome(Theme& theme, const RoleStyle& banner, const RoleStyle
     set(Role::GaugeBright, brand);
 }
 
-void apply_monochrome(Theme& theme) {
+void apply_monochrome_base(Theme& theme) {
     auto set = [&theme](Role role_id, RoleStyle style) { theme.set(role_id, style); };
     set(Role::Surface, role(Color::Default, Color::Default));
     set(Role::SurfaceAlt, role(Color::Default, Color::Default, false, true));
@@ -301,6 +301,10 @@ void apply_monochrome(Theme& theme) {
     set(Role::Hint, role(Color::Default, Color::Default, false, true));
     set(Role::Shadow, role(Color::Default, Color::Default, false, true));
     set_dialog_monochrome(theme);
+}
+
+void apply_monochrome_bar(Theme& theme) {
+    auto set = [&theme](Role role_id, RoleStyle style) { theme.set(role_id, style); };
     RoleStyle banner = role(Color::Default, Color::Default);
     banner.reverse = true;
     set(Role::Banner, banner);
@@ -312,6 +316,11 @@ void apply_monochrome(Theme& theme) {
     RoleStyle shine_hi = role(Color::Default, Color::Default, true);
     shine_hi.underline = true;
     set(Role::ShineHi, shine_hi);
+}
+
+void apply_monochrome(Theme& theme) {
+    apply_monochrome_base(theme);
+    apply_monochrome_bar(theme);
 }
 
 } // namespace
