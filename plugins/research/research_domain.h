@@ -176,6 +176,30 @@ enum class ResearchPhase {
 
 bool is_terminal(ResearchState state) noexcept;
 
+// A cheap, immutable projection of the durable session for a host UI. It is a
+// pure function of the aggregate: no inference, no I/O, no ambient time, and
+// reading it never mutates the session. Attempt-level facts (which legs run,
+// budget spent or reserved, findings) belong to the coordinator, which adds
+// them around this snapshot rather than inside it.
+struct ResearchStatus {
+    std::string id;
+    ResearchState state = ResearchState::Draft;
+    bool terminal = false;
+    std::optional<ResearchPhase> phase; // set only while Active
+    std::uint32_t charter_revision = 0;
+    std::string charter_digest;
+    std::optional<std::uint32_t> plan_revision;
+    std::vector<std::string> legs; // topological order of the adopted plan
+    std::size_t decision_count = 0;
+    std::optional<std::uint32_t> proposal_revision; // awaiting a decision
+    std::string proposal_summary;
+    bool awaiting_charter_approval = false;
+    std::optional<ResearchPhase> resume_phase; // Paused or Interrupted
+    bool resume_to_decision = false;           // Interrupted on a pending proposal
+    std::string outcome_reason;
+    ResourceLimits limits;
+};
+
 // A single-owner aggregate. It has no lock and no ambient time: exactly one
 // thread mutates it and every operation is a deterministic function of the
 // current record and the caller's input. Terminal states reject every mutation.
@@ -192,6 +216,7 @@ public:
     const std::string& outcome_reason() const noexcept { return outcome_reason_; }
     bool terminal() const noexcept { return is_terminal(state_); }
     std::optional<ResearchPhase> phase() const noexcept;
+    ResearchStatus status() const;
     std::string digest() const { return charter_digest(charter_); }
 
     DomainResult submit_for_approval();

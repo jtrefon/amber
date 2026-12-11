@@ -804,6 +804,85 @@ TEST(research_proposal_rejection_retains_the_charter_and_plan) {
     ASSERT_FALSE(session.decisions().front().accepted);
 }
 
+TEST(research_status_is_a_pure_copy_of_the_session) {
+    ResearchSession session = valid_session();
+    const ResearchSession before = session;
+    const ResearchStatus first = session.status();
+    const ResearchStatus second = session.status();
+    ASSERT_TRUE(session == before);
+    ASSERT_TRUE(first.state == ResearchState::Draft);
+    ASSERT_FALSE(first.terminal);
+    ASSERT_FALSE(first.phase.has_value());
+    ASSERT_FALSE(first.plan_revision.has_value());
+    ASSERT_TRUE(first.legs.empty());
+    ASSERT_FALSE(first.proposal_revision.has_value());
+    ASSERT_FALSE(first.awaiting_charter_approval);
+    ASSERT_FALSE(first.resume_phase.has_value());
+    ASSERT_EQ(first.id, session.charter().id);
+    ASSERT_EQ(first.charter_revision, 1u);
+    ASSERT_EQ(first.charter_digest, session.digest());
+    ASSERT_EQ(first.limits.token_budget, session.charter().limits.token_budget);
+    ASSERT_EQ(second.charter_digest, first.charter_digest);
+}
+
+TEST(research_status_reports_active_execution_and_plan_order) {
+    ResearchSession session = active_session_with_plan();
+    ASSERT_TRUE(session.start_execution().ok());
+    const ResearchStatus status = session.status();
+    ASSERT_TRUE(status.state == ResearchState::Active);
+    ASSERT_FALSE(status.terminal);
+    ASSERT_TRUE(status.phase.has_value() && *status.phase == ResearchPhase::Execute);
+    ASSERT_TRUE(status.plan_revision.has_value() && *status.plan_revision == 1u);
+    ASSERT_EQ(status.legs.size(), 2u);
+    ASSERT_EQ(status.legs.front(), "leg-baseline");
+    ASSERT_EQ(status.legs.back(), "leg-candidate");
+    ASSERT_TRUE(status.awaiting_charter_approval == false);
+}
+
+TEST(research_status_reports_a_pending_proposal) {
+    ResearchSession session = active_session_with_plan();
+    ASSERT_TRUE(session.start_execution().ok());
+    ResearchProposal change = proposal(1, 1, "A narrower question?");
+    change.summary = "Narrow the scope to one strategy.";
+    ASSERT_TRUE(session.propose(change).ok());
+    const ResearchStatus status = session.status();
+    ASSERT_TRUE(status.state == ResearchState::AwaitingDecision);
+    ASSERT_TRUE(status.proposal_revision.has_value() && *status.proposal_revision == 1u);
+    ASSERT_EQ(status.proposal_summary, change.summary);
+    ASSERT_EQ(status.decision_count, 0u);
+    ASSERT_FALSE(status.phase.has_value());
+}
+
+TEST(research_status_reports_pause_and_interrupt_resume_points) {
+    ResearchSession session = active_session_with_plan();
+    ASSERT_TRUE(session.start_execution().ok());
+    ASSERT_TRUE(session.pause().ok());
+    const ResearchStatus paused = session.status();
+    ASSERT_TRUE(paused.state == ResearchState::Paused);
+    ASSERT_TRUE(paused.resume_phase.has_value() && *paused.resume_phase == ResearchPhase::Execute);
+    ASSERT_FALSE(paused.resume_to_decision);
+
+    ASSERT_TRUE(session.resume().ok());
+    ASSERT_TRUE(session.interrupt("worker lost").ok());
+    const ResearchStatus interrupted = session.status();
+    ASSERT_TRUE(interrupted.state == ResearchState::Interrupted);
+    ASSERT_TRUE(interrupted.resume_phase.has_value() &&
+                *interrupted.resume_phase == ResearchPhase::Execute);
+    ASSERT_FALSE(interrupted.resume_to_decision);
+    ASSERT_EQ(interrupted.outcome_reason, "worker lost");
+}
+
+TEST(research_status_reports_a_terminal_failure) {
+    ResearchSession session = active_session_with_plan();
+    ASSERT_TRUE(session.start_execution().ok());
+    ASSERT_TRUE(session.fail("provider outage").ok());
+    const ResearchStatus status = session.status();
+    ASSERT_TRUE(status.state == ResearchState::Failed);
+    ASSERT_TRUE(status.terminal);
+    ASSERT_EQ(status.outcome_reason, "provider outage");
+    ASSERT_FALSE(status.phase.has_value());
+}
+
 TEST(research_steering_proposal_carries_its_advisory_payload) {
     ResearchSession session = active_session_with_plan();
     ASSERT_TRUE(session.start_execution().ok());

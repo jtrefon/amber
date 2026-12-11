@@ -395,6 +395,36 @@ std::optional<ResearchPhase> ResearchSession::phase() const noexcept {
     return std::nullopt;
 }
 
+ResearchStatus ResearchSession::status() const {
+    ResearchStatus out;
+    out.id = charter_.id;
+    out.state = state_;
+    out.terminal = terminal();
+    out.phase = phase();
+    out.charter_revision = charter_.revision;
+    out.charter_digest = charter_digest(charter_);
+    out.limits = charter_.limits;
+    if (plan_.has_value()) {
+        out.plan_revision = plan_->revision;
+        if (std::optional<std::vector<std::string>> order = topological_order(*plan_))
+            out.legs = std::move(*order);
+    }
+    out.decision_count = decisions_.size();
+    if (proposal_.has_value()) {
+        out.proposal_revision = proposal_->revision;
+        out.proposal_summary = proposal_->summary;
+    }
+    out.awaiting_charter_approval = state_ == ResearchState::AwaitingCharterApproval;
+    if (state_ == ResearchState::Paused) {
+        out.resume_phase = paused_phase_;
+    } else if (state_ == ResearchState::Interrupted) {
+        out.resume_phase = resume_point_.phase;
+        out.resume_to_decision = resume_point_.kind == ResumeKind::AwaitingDecision;
+    }
+    out.outcome_reason = outcome_reason_;
+    return out;
+}
+
 DomainResult ResearchSession::submit_for_approval() {
     if (terminal())
         return DomainResult::refused("research is in a terminal state");
