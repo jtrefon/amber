@@ -134,6 +134,7 @@ EvidenceRecord view_source(const std::string& id, const std::string& retrieved_a
 
 TEST(research_view_without_a_plan) {
     const fs::path root = view_root("no-plan");
+    fs::create_directories(root / "res-cache-prefill");
     const ResearchSession session = draft_session();
     const ResearchView view = build_view(session, AttemptLedger(root), EvidenceLedger(root));
     ASSERT_TRUE(view.status.state == ResearchState::Draft);
@@ -316,6 +317,7 @@ TEST(research_view_counts_damaged_and_unrelated_evidence) {
     const ResearchSession session = executing_session();
     const fs::path dir = root / session.charter().id;
     fs::create_directories(dir);
+    std::ofstream(dir / "a") << "short name";
     std::ofstream(dir / "notes.txt") << "not evidence";
     std::ofstream(dir / "empty.json");
     std::ofstream(dir / "broken.json") << "not json";

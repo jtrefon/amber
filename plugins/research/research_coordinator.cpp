@@ -455,16 +455,19 @@ enum class AttemptRead { NotReservation, Unreadable, Record };
 
 AttemptRead read_attempt(const fs::path& dir, const fs::directory_entry& entry,
                          AttemptRecord& out) {
-    const bool regular = entry.is_regular_file();
+    if (!entry.is_regular_file())
+        return AttemptRead::NotReservation;
     const std::string name = entry.path().filename().string();
-    const bool reservation = regular && json_name(name) && !result_name(name);
-    if (!reservation)
+    if (!json_name(name))
+        return AttemptRead::NotReservation;
+    if (result_name(name))
         return AttemptRead::NotReservation;
     const std::optional<json> payload = payload_of(entry.path());
     if (!payload)
         return AttemptRead::Unreadable;
-    const bool leg_named = payload->contains("leg_id") && (*payload)["leg_id"].is_string();
-    if (!leg_named)
+    if (!payload->contains("leg_id"))
+        return AttemptRead::Unreadable;
+    if (!(*payload)["leg_id"].is_string())
         return AttemptRead::Unreadable;
     out.attempt_id = name.substr(0, name.size() - 5);
     out.leg_id = (*payload)["leg_id"].get<std::string>();
@@ -489,9 +492,10 @@ AttemptScan AttemptLedger::scan(std::string_view research_id) const {
     if (!id.ok())
         return out;
     const fs::path dir = root_ / std::string(research_id) / "attempts";
-    for (const fs::directory_entry& entry : entries_in(dir)) {
+    const std::vector<fs::directory_entry> entries = entries_in(dir);
+    for (std::size_t index = 0; index < entries.size(); ++index) {
         AttemptRecord record;
-        const AttemptRead read = read_attempt(dir, entry, record);
+        const AttemptRead read = read_attempt(dir, entries[index], record);
         if (read == AttemptRead::Unreadable)
             ++out.unreadable;
         if (read == AttemptRead::Record)

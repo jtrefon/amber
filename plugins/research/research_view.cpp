@@ -77,7 +77,8 @@ LegView make_leg(const std::string& id, const std::map<std::string, const Resear
     leg.depends_on = plan_legs.at(id)->depends_on;
     LegFacts leg_facts;
     const auto found = facts.find(id);
-    if (found != facts.end())
+    const bool has_attempts = found != facts.end();
+    if (has_attempts)
         leg_facts = found->second;
     leg.attempts = leg_facts.attempts;
     if (leg_facts.open)
