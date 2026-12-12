@@ -563,6 +563,41 @@ TEST(config_save_settings_roundtrip) {
     std::remove(path.c_str());
 }
 
+TEST(config_mode_defaults_to_yolo_and_persists) {
+    const std::string path = "/tmp/amber_settings_mode.conf";
+    const std::pair<agent::AgentMode, const char*> modes[] = {
+        {agent::AgentMode::Read, "read"},
+        {agent::AgentMode::Write, "write"},
+        {agent::AgentMode::Yolo, "yolo"},
+    };
+    for (const auto& [mode, text] : modes) {
+        agent::Config chosen;
+        ASSERT_TRUE(chosen.mode == agent::AgentMode::Yolo);
+        chosen.mode = mode;
+        ASSERT_TRUE(chosen.save_settings(path));
+        agent::Config loaded;
+        loaded.load(path);
+        ASSERT_TRUE(loaded.mode == mode);
+        std::ifstream in(path);
+        const std::string body((std::istreambuf_iterator<char>(in)), {});
+        ASSERT_TRUE(body.find(std::string("mode=") + text + "\n") != std::string::npos);
+    }
+    std::remove(path.c_str());
+}
+
+TEST(config_mode_rejects_an_unknown_value) {
+    const std::string path = "/tmp/amber_settings_mode_bad.conf";
+    {
+        std::ofstream f(path);
+        f << "mode=sometimes\n";
+    }
+    agent::Config c;
+    c.load(path);
+    ASSERT_TRUE(c.mode == agent::AgentMode::Yolo);
+    ASSERT_FALSE(c.warnings.empty());
+    std::remove(path.c_str());
+}
+
 TEST(config_save_settings_keeps_llm_global) {
     // The project-local settings file must NOT duplicate LLM provider config
     // (api_base / api_key / model / context_size); those stay in the global
@@ -7211,6 +7246,7 @@ TEST(dispatch_duplicate_detection_rules) {
 
 TEST(dispatch_auto_approves_in_write_mode) {
     agent::Config cfg;
+    cfg.mode = agent::AgentMode::Write;
     agent::ToolRegistry reg;
     agent::ConversationLog log;
     reg.register_tool(agent::make_bash_tool());

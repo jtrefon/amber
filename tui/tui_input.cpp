@@ -4876,6 +4876,11 @@ void SlashDispatcher::apply_policy_mode(const std::string& v) {
     tui_.cfg_.mode = m;
     if (tui_.win().agent)
         tui_.win().agent->set_mode(m);
+    // The mode is a project setting: a restart must restore what the user chose,
+    // whichever path changed it (the cycle shortcut and /set policy mode).
+    if (!tui_.cfg_.save_settings(tui_.session_controller_->settings_path()))
+        tui_.append_line(P_STATUS,
+                         "warning: could not save to " + tui_.session_controller_->settings_path());
 }
 
 void SlashDispatcher::add_policy_settings() {
