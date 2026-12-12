@@ -210,11 +210,14 @@ DomainResult ConsultationLane::run(const ConsultationRequest& request, const Res
     std::string reason;
     std::optional<ConsultationAnswer> reply = model_.ask(prompt, cancel, reason);
     if (!reply.has_value()) {
-        if (cancel.is_requested())
-            return fail(ConsultationState::Cancelled,
-                        reason.empty() ? "consultation was cancelled" : reason);
-        return fail(ConsultationState::Failed,
-                    reason.empty() ? "the consultation model returned no answer" : reason);
+        if (cancel.is_requested()) {
+            if (reason.empty())
+                return fail(ConsultationState::Cancelled, "consultation was cancelled");
+            return fail(ConsultationState::Cancelled, std::move(reason));
+        }
+        if (reason.empty())
+            return fail(ConsultationState::Failed, "the consultation model returned no answer");
+        return fail(ConsultationState::Failed, std::move(reason));
     }
     DomainResult checked =
         validate_consultation_answer(*reply, prompt.evidence_ids, request.research_id);

@@ -262,6 +262,103 @@ TEST(consultation_prompt_keeps_only_the_last_turns) {
     fs::remove_all(root);
 }
 
+TEST(consultation_prompt_includes_a_finding_and_accepts_a_valid_proposal) {
+    const fs::path root = fs::temp_directory_path() / "amber-consultation-finding";
+    fs::remove_all(root);
+    const ResearchSession session = executing_session();
+    EvidenceLedger evidence_ledger(root);
+    ASSERT_TRUE(evidence_ledger.put(evidence_record("ev-found", "From the ledger.")).ok());
+    const ResearchView view = build_view(session, AttemptLedger(root), evidence_ledger);
+    ScriptedModel model;
+    ConsultationLane lane(model);
+    const ConsultationPrompt prompt =
+        lane.build(view, session.charter(), {evidence_record("ev-found", "From the ledger.")},
+                   question_request("What did we find?"));
+    ASSERT_TRUE(prompt.user.find("[ev-found]") != std::string::npos);
+    ConsultationAnswer answer;
+    answer.text = "Narrow it.";
+    answer.proposal = proposal_at(1, 1);
+    ASSERT_TRUE(
+        validate_consultation_answer(answer, prompt.evidence_ids, "res-cache-prefill").ok());
+    fs::remove_all(root);
+}
+
+TEST(consultation_run_rejects_an_invalid_request) {
+    const fs::path root = fs::temp_directory_path() / "amber-consultation-bad-request";
+    fs::remove_all(root);
+    const ResearchSession session = executing_session();
+    const ResearchView view = build_view(session, AttemptLedger(root), EvidenceLedger(root));
+    ScriptedModel model;
+    ConsultationLane lane(model);
+    ConsultationRequest bad = question_request("Why?");
+    bad.research_id = "Bad Id";
+    agent::CancellationToken cancel;
+    ASSERT_TRUE(lane.run(bad, view, session.charter(), {}, cancel).status == DomainStatus::Invalid);
+    ASSERT_TRUE(lane.turns().empty());
+    ASSERT_EQ(model.calls, 0);
+    fs::remove_all(root);
+}
+
+TEST(consultation_failure_without_a_reason_names_the_default) {
+    const fs::path root = fs::temp_directory_path() / "amber-consultation-default-reason";
+    fs::remove_all(root);
+    const ResearchSession session = executing_session();
+    const ResearchView view = build_view(session, AttemptLedger(root), EvidenceLedger(root));
+    ScriptedModel model;
+    ConsultationLane lane(model);
+    agent::CancellationToken cancel;
+    ASSERT_TRUE(lane.run(question_request("Why?"), view, session.charter(), {}, cancel).status ==
+                DomainStatus::Refused);
+    ASSERT_EQ(lane.last_error(), "the consultation model returned no answer");
+    ScriptedModel cancelled;
+    cancelled.cancel = true;
+    ConsultationLane cancelled_lane(cancelled);
+    agent::CancellationToken second;
+    ASSERT_TRUE(
+        cancelled_lane.run(question_request("Why?"), view, session.charter(), {}, second).status ==
+        DomainStatus::Refused);
+    ASSERT_EQ(cancelled_lane.last_error(), "cancelled");
+    fs::remove_all(root);
+}
+
+TEST(consultation_mark_queued_and_reentrant_turn_keep_the_state_honest) {
+    const fs::path root = fs::temp_directory_path() / "amber-consultation-reentrant";
+    fs::remove_all(root);
+    const ResearchSession session = executing_session();
+    const ResearchView view = build_view(session, AttemptLedger(root), EvidenceLedger(root));
+    class ReentrantModel : public ConsultationModel {
+    public:
+        ConsultationLane* lane = nullptr;
+        const ResearchView* view = nullptr;
+        const ResearchCharter* charter = nullptr;
+        ConsultationState observed = ConsultationState::Idle;
+        DomainStatus nested = DomainStatus::Ok;
+        std::optional<ConsultationAnswer> ask(const ConsultationPrompt&, agent::CancellationToken&,
+                                              std::string&) override {
+            lane->mark_queued();
+            observed = lane->state();
+            agent::CancellationToken cancel;
+            ConsultationRequest request = question_request("nested");
+            const auto result = lane->run(request, *view, *charter, {}, cancel);
+            nested = result.status;
+            ConsultationAnswer answer;
+            answer.text = "Outer answer.";
+            return answer;
+        }
+    } model;
+    ConsultationLane lane(model);
+    model.lane = &lane;
+    model.view = &view;
+    model.charter = &session.charter();
+    agent::CancellationToken cancel;
+    ASSERT_TRUE(lane.run(question_request("Outer?"), view, session.charter(), {}, cancel).ok());
+    ASSERT_TRUE(model.observed == ConsultationState::Running);
+    ASSERT_TRUE(model.nested == DomainStatus::Refused);
+    ASSERT_TRUE(lane.state() == ConsultationState::Answered);
+    ASSERT_EQ(lane.turns().size(), 1u);
+    fs::remove_all(root);
+}
+
 TEST(consultation_evidence_selection_ignores_unknown_and_duplicate_ids) {
     const fs::path root = fs::temp_directory_path() / "amber-consultation-select2";
     fs::remove_all(root);
