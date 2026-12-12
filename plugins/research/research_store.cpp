@@ -197,6 +197,9 @@ json proposal_json(const ResearchProposal& proposal) {
     node["charter"] = charter_json(proposal.charter);
     node["revision"] = proposal.revision;
     node["summary"] = proposal.summary;
+    node["impact"] = proposal.impact;
+    node["alternatives"] = proposal.alternatives;
+    node["objections"] = proposal.objections;
     return node;
 }
 
@@ -210,10 +213,29 @@ json decision_json(const RecordedDecision& decision) {
     return node;
 }
 
+bool advisory_from(const json& node, const char* key, std::vector<std::string>& into) {
+    const auto it = node.find(key);
+    if (it == node.end())
+        return true; // snapshots written before the advisory payload existed
+    if (!it->is_array())
+        return false;
+    for (const auto& item : *it) {
+        if (!item.is_string())
+            return false;
+        into.push_back(item.get<std::string>());
+    }
+    return true;
+}
+
 bool proposal_from(const json& node, ResearchProposal& proposal) {
     proposal.base_charter_revision = node.at("base_charter_revision").get<std::uint32_t>();
     proposal.revision = node.at("revision").get<std::uint32_t>();
     proposal.summary = node.at("summary").get<std::string>();
+    proposal.impact = node.value("impact", std::string{});
+    if (!advisory_from(node, "alternatives", proposal.alternatives))
+        return false;
+    if (!advisory_from(node, "objections", proposal.objections))
+        return false;
     return charter_from(node.at("charter"), proposal.charter);
 }
 
