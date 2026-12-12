@@ -449,6 +449,61 @@ DomainResult AttemptLedger::conclude(const ResearchSession& session) const {
     return DomainResult::accepted();
 }
 
+namespace {
+
+enum class AttemptRead { NotReservation, Unreadable, Record };
+
+AttemptRead read_attempt(const fs::path& dir, const fs::directory_entry& entry,
+                         AttemptRecord& out) {
+    const bool regular = entry.is_regular_file();
+    const std::string name = entry.path().filename().string();
+    const bool reservation = regular && json_name(name) && !result_name(name);
+    if (!reservation)
+        return AttemptRead::NotReservation;
+    const std::optional<json> payload = payload_of(entry.path());
+    if (!payload)
+        return AttemptRead::Unreadable;
+    const bool leg_named = payload->contains("leg_id") && (*payload)["leg_id"].is_string();
+    if (!leg_named)
+        return AttemptRead::Unreadable;
+    out.attempt_id = name.substr(0, name.size() - 5);
+    out.leg_id = (*payload)["leg_id"].get<std::string>();
+    out.charter_revision = payload->value("charter_revision", 0u);
+    out.token_reserve = payload->value("token_reserve", std::uint64_t{0});
+    const fs::path result = dir / (out.attempt_id + ".result.json");
+    out.settled = fs::is_regular_file(result);
+    if (!out.settled)
+        return AttemptRead::Record;
+    const std::optional<json> outcome = payload_of(result);
+    if (!outcome)
+        return AttemptRead::Unreadable;
+    out.succeeded = outcome->value("succeeded", false);
+    return AttemptRead::Record;
+}
+
+} // namespace
+
+AttemptScan AttemptLedger::scan(std::string_view research_id) const {
+    AttemptScan out;
+    const DomainResult id = validate_research_id(research_id);
+    if (!id.ok())
+        return out;
+    const fs::path dir = root_ / std::string(research_id) / "attempts";
+    for (const fs::directory_entry& entry : entries_in(dir)) {
+        AttemptRecord record;
+        const AttemptRead read = read_attempt(dir, entry, record);
+        if (read == AttemptRead::Unreadable)
+            ++out.unreadable;
+        if (read == AttemptRead::Record)
+            out.records.push_back(std::move(record));
+    }
+    std::sort(out.records.begin(), out.records.end(),
+              [](const AttemptRecord& left, const AttemptRecord& right) {
+                  return left.attempt_id < right.attempt_id;
+              });
+    return out;
+}
+
 std::vector<AttemptReservation> AttemptLedger::open(std::string_view research_id) const {
     std::vector<AttemptReservation> pending;
     const DomainResult id = validate_research_id(research_id);

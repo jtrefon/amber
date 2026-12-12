@@ -367,6 +367,59 @@ DomainResult EvidenceLedger::put(const EvidenceRecord& record) const {
     return DomainResult::accepted();
 }
 
+namespace {
+
+bool json_file_name(const std::string& name) {
+    constexpr std::string_view suffix = ".json";
+    return name.size() > suffix.size() &&
+           name.compare(name.size() - suffix.size(), suffix.size(), suffix) == 0;
+}
+
+bool read_evidence(const fs::path& path, EvidenceRecord& out) {
+    const std::string bytes = read_regular(path);
+    if (bytes.empty())
+        return false;
+    try {
+        return open_envelope(bytes, out);
+    } catch (const json::exception&) {
+        return false;
+    }
+}
+
+} // namespace
+
+EvidenceListing EvidenceLedger::recent(std::string_view research_id, std::size_t limit) const {
+    EvidenceListing listing;
+    const DomainResult id = validate_research_id(research_id);
+    if (!id.ok())
+        return listing;
+    const fs::path dir = root_ / std::string(research_id);
+    if (fs::is_directory(dir)) {
+        for (const fs::directory_entry& entry : fs::directory_iterator(dir)) {
+            const bool regular = entry.is_regular_file();
+            const bool json_file = json_file_name(entry.path().filename().string());
+            if (!regular || !json_file)
+                continue;
+            EvidenceRecord record;
+            if (!read_evidence(entry.path(), record)) {
+                ++listing.unreadable;
+                continue;
+            }
+            ++listing.total;
+            listing.records.push_back(std::move(record));
+        }
+    }
+    std::sort(listing.records.begin(), listing.records.end(),
+              [](const EvidenceRecord& left, const EvidenceRecord& right) {
+                  if (left.retrieved_at != right.retrieved_at)
+                      return left.retrieved_at > right.retrieved_at;
+                  return left.id < right.id;
+              });
+    if (listing.records.size() > limit)
+        listing.records.resize(limit);
+    return listing;
+}
+
 DomainResult EvidenceLedger::get(std::string_view research_id, std::string_view evidence_id,
                                  EvidenceRecord& out) const {
     fs::path path;
