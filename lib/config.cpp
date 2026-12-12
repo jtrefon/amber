@@ -660,9 +660,9 @@ void Config::apply_environment() {
     env_string("AMBER_SYSTEM_PROMPT", system_prompt_path);
     env_string("AMBER_TOOLS_PROMPT", tools_prompt_path);
     env_string("AMBER_THINKING", thinking);
-    if (const char* mode = std::getenv("AMBER_MODE"); mode && *mode) {
+    if (const char* env_mode = std::getenv("AMBER_MODE"); env_mode && *env_mode) {
         std::vector<std::string> ignored;
-        apply_mode_key(*this, mode, ignored);
+        apply_mode_key(*this, env_mode, ignored);
     }
     env_string("AMBER_LOG", log_path);
     env_string("AMBER_DEBUG", debug_log);
