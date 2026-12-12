@@ -585,6 +585,14 @@ TEST(config_mode_defaults_to_yolo_and_persists) {
     std::remove(path.c_str());
 }
 
+TEST(config_mode_can_be_overridden_by_the_environment) {
+    setenv("AMBER_MODE", "read", 1);
+    agent::Config c;
+    c.apply_environment();
+    ASSERT_TRUE(c.mode == agent::AgentMode::Read);
+    unsetenv("AMBER_MODE");
+}
+
 TEST(config_mode_rejects_an_unknown_value) {
     const std::string path = "/tmp/amber_settings_mode_bad.conf";
     {
