@@ -493,9 +493,9 @@ AttemptScan AttemptLedger::scan(std::string_view research_id) const {
         return out;
     const fs::path dir = root_ / std::string(research_id) / "attempts";
     const std::vector<fs::directory_entry> entries = entries_in(dir);
-    for (std::size_t index = 0; index < entries.size(); ++index) {
+    for (const fs::directory_entry& entry : entries) {
         AttemptRecord record;
-        const AttemptRead read = read_attempt(dir, entries[index], record);
+        const AttemptRead read = read_attempt(dir, entry, record);
         if (read == AttemptRead::Unreadable)
             ++out.unreadable;
         if (read == AttemptRead::Record)

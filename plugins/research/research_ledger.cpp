@@ -409,8 +409,7 @@ EvidenceListing EvidenceLedger::recent(std::string_view research_id, std::size_t
     if (!fs::is_directory(dir))
         return listing;
     const std::vector<fs::directory_entry> entries = entries_in(dir);
-    for (std::size_t index = 0; index < entries.size(); ++index) {
-        const fs::directory_entry& entry = entries[index];
+    for (const fs::directory_entry& entry : entries) {
         if (!entry.is_regular_file())
             continue;
         if (!json_file_name(entry.path().filename().string()))
