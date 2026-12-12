@@ -61,20 +61,34 @@ ResearchPlan view_plan() {
     return plan;
 }
 
+ResearchPlan three_leg_plan() {
+    ResearchPlan plan;
+    plan.revision = 1;
+    plan.base_charter_revision = 1;
+    plan.legs.push_back(ResearchLeg{"leg-a", {}, "First."});
+    plan.legs.push_back(ResearchLeg{"leg-b", {"leg-a"}, "Second."});
+    plan.legs.push_back(ResearchLeg{"leg-c", {"leg-b"}, "Third."});
+    return plan;
+}
+
 ResearchSession draft_session() {
     std::optional<ResearchSession> session = ResearchSession::create(view_charter());
     ASSERT_TRUE(session.has_value());
     return *session;
 }
 
-ResearchSession executing_session() {
+ResearchSession executing_session(const ResearchPlan& plan) {
     std::optional<ResearchSession> session = ResearchSession::create(view_charter());
     ASSERT_TRUE(session.has_value());
     ASSERT_TRUE(session->submit_for_approval().ok());
     ASSERT_TRUE(session->approve({session->charter().revision, session->digest()}).ok());
-    ASSERT_TRUE(session->adopt_plan(view_plan(), 0).ok());
+    ASSERT_TRUE(session->adopt_plan(plan, 0).ok());
     ASSERT_TRUE(session->start_execution().ok());
     return *session;
+}
+
+ResearchSession executing_session() {
+    return executing_session(view_plan());
 }
 
 AttemptIntent view_intent(const std::string& leg, const std::string& attempt,
@@ -255,19 +269,28 @@ TEST(research_view_scan_counts_a_file_without_a_leg) {
     const fs::path root = view_root("scan-no-leg");
     const fs::path attempts = root / "res-cache-prefill" / "attempts";
     fs::create_directories(attempts / "nested");
-    nlohmann::json payload;
-    payload["research_id"] = "res-cache-prefill";
-    payload["attempt_id"] = "attempt-x";
-    nlohmann::json envelope;
-    envelope["schema"] = 1;
-    envelope["checksum"] = agent::sha256_hex(payload.dump());
-    envelope["payload"] = payload;
-    std::ofstream out(attempts / "attempt-x.json");
-    out << envelope.dump();
-    out.close();
+    const auto write_envelope = [&attempts](const std::string& name,
+                                            const nlohmann::json& payload) {
+        nlohmann::json envelope;
+        envelope["schema"] = 1;
+        envelope["checksum"] = agent::sha256_hex(payload.dump());
+        envelope["payload"] = payload;
+        std::ofstream out(attempts / (name + ".json"));
+        out << envelope.dump();
+    };
+    nlohmann::json no_leg;
+    no_leg["research_id"] = "res-cache-prefill";
+    no_leg["attempt_id"] = "attempt-x";
+    write_envelope("attempt-x", no_leg);
+    nlohmann::json numeric_leg;
+    numeric_leg["research_id"] = "res-cache-prefill";
+    numeric_leg["attempt_id"] = "attempt-y";
+    numeric_leg["leg_id"] = 7;
+    write_envelope("attempt-y", numeric_leg);
+    std::ofstream(attempts / "notes.txt") << "not an attempt";
     const AttemptLedger ledger(root);
     ASSERT_TRUE(ledger.scan("res-cache-prefill").records.empty());
-    ASSERT_EQ(ledger.scan("res-cache-prefill").unreadable, 1u);
+    ASSERT_EQ(ledger.scan("res-cache-prefill").unreadable, 2u);
     fs::remove_all(root);
 }
 
@@ -313,6 +336,22 @@ TEST(research_view_orders_equal_dates_by_id) {
     ASSERT_EQ(view.findings.size(), 2u);
     ASSERT_EQ(view.findings[0].id, "ev-a");
     ASSERT_EQ(view.findings[1].id, "ev-b");
+    fs::remove_all(root);
+}
+
+TEST(research_view_blocks_a_leg_behind_a_blocked_dependency) {
+    const fs::path root = view_root("blocked-chain");
+    const ResearchSession session = executing_session(three_leg_plan());
+    AttemptLedger ledger(root);
+    for (int index = 1; index <= 3; ++index) {
+        const std::string attempt = "attempt-" + std::to_string(index);
+        ASSERT_TRUE(ledger.reserve(session, view_intent("leg-a", attempt, 5), {}, 0).ok());
+        ASSERT_TRUE(ledger.settle(session.charter().id, attempt, false).ok());
+    }
+    const ResearchView view = build_view(session, ledger, EvidenceLedger(root));
+    ASSERT_TRUE(leg_is(view, "leg-a", LegState::Failed));
+    ASSERT_TRUE(leg_is(view, "leg-b", LegState::Blocked));
+    ASSERT_TRUE(leg_is(view, "leg-c", LegState::Blocked));
     fs::remove_all(root);
 }
 

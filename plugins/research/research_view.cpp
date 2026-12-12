@@ -33,17 +33,6 @@ std::map<std::string, LegFacts> collect_facts(const AttemptScan& scan) {
     return facts;
 }
 
-std::vector<std::string> depends_on(const std::optional<ResearchPlan>& plan,
-                                    const std::string& leg_id) {
-    if (!plan.has_value())
-        return {};
-    for (const ResearchLeg& leg : plan->legs) {
-        if (leg.id == leg_id)
-            return leg.depends_on;
-    }
-    return {};
-}
-
 struct DependencyFlags {
     bool ready = true;
     bool blocked = false;
@@ -54,12 +43,11 @@ DependencyFlags evaluate_dependencies(const std::vector<std::string>& depends_on
                                       const std::set<std::string>& exhausted) {
     DependencyFlags flags;
     for (const std::string& dependency : depends_on) {
-        const auto state = states.find(dependency);
-        if (state == states.end())
-            continue;
-        if (state->second != LegState::Succeeded)
+        // Topological order guarantees every dependency was resolved already.
+        const LegState state = states.at(dependency);
+        if (state != LegState::Succeeded)
             flags.ready = false;
-        if (state->second == LegState::Blocked || exhausted.count(dependency) != 0)
+        if (state == LegState::Blocked || exhausted.count(dependency) != 0)
             flags.blocked = true;
     }
     return flags;
@@ -81,19 +69,23 @@ LegState state_of(const LegFacts& facts, const DependencyFlags& dependencies) {
 
 // One leg's state from its own attempts and its already-resolved dependencies.
 // The caller supplies legs in plan order, so every dependency is in states.
-LegView make_leg(const std::string& id, const std::optional<ResearchPlan>& plan,
+LegView make_leg(const std::string& id, const std::map<std::string, const ResearchLeg*>& plan_legs,
                  const std::map<std::string, LegFacts>& facts,
                  const std::map<std::string, LegState>& states, std::set<std::string>& exhausted) {
     LegView leg;
     leg.id = id;
-    leg.depends_on = depends_on(plan, id);
+    leg.depends_on = plan_legs.at(id)->depends_on;
+    LegFacts leg_facts;
     const auto found = facts.find(id);
-    const LegFacts leg_facts = found == facts.end() ? LegFacts{} : found->second;
+    if (found != facts.end())
+        leg_facts = found->second;
     leg.attempts = leg_facts.attempts;
     if (leg_facts.open)
         leg.open_attempt_id = leg_facts.open_attempt_id;
     const DependencyFlags dependencies = evaluate_dependencies(leg.depends_on, states, exhausted);
-    if (leg_facts.failures >= kMaxAttemptsPerLeg && !leg_facts.succeeded)
+    // A leg refused at the cap can never succeed afterwards, so a count at the
+    // cap is terminal even if an earlier attempt had succeeded.
+    if (leg_facts.failures >= kMaxAttemptsPerLeg)
         exhausted.insert(id);
     leg.state = state_of(leg_facts, dependencies);
     return leg;
@@ -134,13 +126,18 @@ ResearchView build_view(const ResearchSession& session, const AttemptLedger& att
     }
 
     const std::optional<ResearchPlan> plan = session.plan();
-    const std::map<std::string, LegFacts> facts = collect_facts(scan);
     std::map<std::string, LegState> states;
     std::set<std::string> exhausted;
-    for (const std::string& id : view.status.legs) {
-        LegView leg = make_leg(id, plan, facts, states, exhausted);
-        states[leg.id] = leg.state;
-        view.legs.push_back(std::move(leg));
+    if (plan.has_value()) {
+        std::map<std::string, const ResearchLeg*> plan_legs;
+        for (const ResearchLeg& leg : plan->legs)
+            plan_legs[leg.id] = &leg;
+        const std::map<std::string, LegFacts> facts = collect_facts(scan);
+        for (const std::string& id : view.status.legs) {
+            LegView leg = make_leg(id, plan_legs, facts, states, exhausted);
+            states[leg.id] = leg.state;
+            view.legs.push_back(std::move(leg));
+        }
     }
 
     const EvidenceListing listing = evidence.recent(session.charter().id, finding_limit);
