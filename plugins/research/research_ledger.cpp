@@ -367,6 +367,73 @@ DomainResult EvidenceLedger::put(const EvidenceRecord& record) const {
     return DomainResult::accepted();
 }
 
+namespace {
+
+bool json_file_name(const std::string& name) {
+    constexpr std::string_view suffix = ".json";
+    if (name.size() <= suffix.size())
+        return false;
+    return name.compare(name.size() - suffix.size(), suffix.size(), suffix) == 0;
+}
+
+std::vector<fs::directory_entry> entries_in(const fs::path& dir) {
+    std::vector<fs::directory_entry> entries;
+    fs::directory_iterator it(dir);
+    const fs::directory_iterator end;
+    while (it != end) {
+        entries.push_back(*it);
+        ++it;
+    }
+    return entries;
+}
+
+bool read_evidence(const fs::path& path, EvidenceRecord& out) {
+    const std::string bytes = read_regular(path);
+    if (bytes.empty())
+        return false;
+    try {
+        return open_envelope(bytes, out);
+    } catch (const json::exception&) {
+        return false;
+    }
+}
+
+} // namespace
+
+EvidenceListing EvidenceLedger::recent(std::string_view research_id, std::size_t limit) const {
+    EvidenceListing listing;
+    const DomainResult id = validate_research_id(research_id);
+    if (!id.ok())
+        return listing;
+    const fs::path dir = root_ / std::string(research_id);
+    if (!fs::is_directory(dir))
+        return listing;
+    const std::vector<fs::directory_entry> entries = entries_in(dir);
+    for (const fs::directory_entry& entry : entries) {
+        if (!entry.is_regular_file())
+            continue;
+        if (!json_file_name(entry.path().filename().string()))
+            continue;
+        EvidenceRecord record;
+        const bool readable = read_evidence(entry.path(), record);
+        if (!readable) {
+            ++listing.unreadable;
+            continue;
+        }
+        ++listing.total;
+        listing.records.push_back(std::move(record));
+    }
+    std::sort(listing.records.begin(), listing.records.end(),
+              [](const EvidenceRecord& left, const EvidenceRecord& right) {
+                  if (left.retrieved_at != right.retrieved_at)
+                      return left.retrieved_at > right.retrieved_at;
+                  return left.id < right.id;
+              });
+    if (listing.records.size() > limit)
+        listing.records.resize(limit);
+    return listing;
+}
+
 DomainResult EvidenceLedger::get(std::string_view research_id, std::string_view evidence_id,
                                  EvidenceRecord& out) const {
     fs::path path;
