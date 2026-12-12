@@ -6,6 +6,7 @@
 
 #include "plugins/research/research_evidence.h"
 
+#include <cstddef>
 #include <filesystem>
 #include <optional>
 #include <string>
@@ -14,9 +15,20 @@
 
 namespace agent::plugins::research {
 
+// A bounded read of the records a host would show: the newest by the record's
+// own retrieved_at text (ties by id), with the readable total and the count of
+// files that did not parse. It reads no clock and writes nothing.
+struct EvidenceListing {
+    std::size_t total = 0;
+    std::size_t unreadable = 0;
+    std::vector<EvidenceRecord> records;
+};
+
 class EvidenceLedger {
 public:
     explicit EvidenceLedger(std::filesystem::path root);
+
+    EvidenceListing recent(std::string_view research_id, std::size_t limit) const;
 
     DomainResult put(const EvidenceRecord& record) const;
     DomainResult get(std::string_view research_id, std::string_view evidence_id,

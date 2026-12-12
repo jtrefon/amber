@@ -3,6 +3,7 @@
 
 #include "plugins/research/research_domain.h"
 
+#include <cstddef>
 #include <cstdint>
 #include <filesystem>
 #include <optional>
@@ -58,9 +59,31 @@ struct AttemptReservation {
     bool succeeded = false;
 };
 
+// One recorded attempt as the ledger stored it. A reservation with a
+// settlement file is settled; the outcome is the recorded result, never an
+// inference from a missing file or from elapsed time.
+struct AttemptRecord {
+    std::string attempt_id;
+    std::string leg_id;
+    std::uint32_t charter_revision = 0;
+    std::uint64_t token_reserve = 0;
+    bool settled = false;
+    bool succeeded = false;
+};
+
+// A full, deterministic read of one research record's attempts, ordered by
+// attempt id. A file that does not parse is counted and skipped: a status
+// snapshot still renders while a record is damaged, and it does not guess.
+struct AttemptScan {
+    std::vector<AttemptRecord> records;
+    std::size_t unreadable = 0;
+};
+
 class AttemptLedger {
 public:
     explicit AttemptLedger(std::filesystem::path root);
+
+    AttemptScan scan(std::string_view research_id) const;
 
     // elapsed_seconds is the caller's measured time and is always supplied:
     // an empty value is unknown and is refused; the ledger does not read a clock
