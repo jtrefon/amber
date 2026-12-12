@@ -16,20 +16,14 @@ namespace agent {
 namespace {
 
 const char* mode_name(AgentMode mode) noexcept {
-    switch (mode) {
-    case AgentMode::Read:
-        return "read";
-    case AgentMode::Write:
-        return "write";
-    case AgentMode::Yolo:
-        return "yolo";
-    }
-    return "write";
+    static constexpr const char* kNames[] = {
+        "read",
+        "write",
+        "yolo",
+    };
+    return kNames[static_cast<std::size_t>(mode)];
 }
 
-// Tolerant numeric parsing: one bad value skips that key (default kept) and
-// is reported in Config::warnings — it must never abort startup or discard
-// the whole config file.
 bool parse_num(const std::string& key, const std::string& val, std::vector<std::string>& warnings,
                long& out) {
     try {

@@ -23,45 +23,19 @@ std::string clipped(std::string text, std::size_t max_bytes) {
 }
 
 const char* state_name(ResearchState state) {
-    switch (state) {
-    case ResearchState::Draft:
-        return "draft";
-    case ResearchState::AwaitingCharterApproval:
-        return "awaiting charter approval";
-    case ResearchState::Active:
-        return "active";
-    case ResearchState::AwaitingDecision:
-        return "awaiting decision";
-    case ResearchState::Paused:
-        return "paused";
-    case ResearchState::Interrupted:
-        return "interrupted";
-    case ResearchState::Completed:
-        return "completed";
-    case ResearchState::Failed:
-        return "failed";
-    case ResearchState::Cancelled:
-        return "cancelled";
-    }
-    return "unknown";
+    static constexpr const char* kNames[] = {"draft",     "awaiting charter approval",
+                                             "active",    "awaiting decision",
+                                             "paused",    "interrupted",
+                                             "completed", "failed",
+                                             "cancelled"};
+    return kNames[static_cast<std::size_t>(state)];
 }
 
 const char* leg_state_name(LegState state) {
-    switch (state) {
-    case LegState::Pending:
-        return "pending";
-    case LegState::Ready:
-        return "ready";
-    case LegState::Running:
-        return "running";
-    case LegState::Succeeded:
-        return "succeeded";
-    case LegState::Failed:
-        return "failed";
-    case LegState::Blocked:
-        return "blocked";
-    }
-    return "unknown";
+    static constexpr const char* kNames[] = {
+        "pending", "ready", "running", "succeeded", "failed", "blocked",
+    };
+    return kNames[static_cast<std::size_t>(state)];
 }
 
 void append_charter(std::ostringstream& out, const ResearchCharter& charter) {

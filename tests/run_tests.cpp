@@ -593,6 +593,14 @@ TEST(config_mode_can_be_overridden_by_the_environment) {
     unsetenv("AMBER_MODE");
 }
 
+TEST(config_mode_ignores_an_empty_environment_override) {
+    setenv("AMBER_MODE", "", 1);
+    agent::Config c;
+    c.apply_environment();
+    ASSERT_TRUE(c.mode == agent::AgentMode::Yolo);
+    unsetenv("AMBER_MODE");
+}
+
 TEST(config_mode_rejects_an_unknown_value) {
     const std::string path = "/tmp/amber_settings_mode_bad.conf";
     {

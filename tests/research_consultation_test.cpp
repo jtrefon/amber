@@ -9,6 +9,7 @@
 #include <optional>
 #include <string>
 
+using agent::plugins::research::AttemptIntent;
 using agent::plugins::research::AttemptLedger;
 using agent::plugins::research::build_view;
 using agent::plugins::research::ConsultationAnswer;
@@ -209,6 +210,87 @@ TEST(consultation_answer_rejects_blank_and_oversize_text) {
     ConsultationAnswer huge;
     huge.text = std::string(agent::plugins::research::kMaxConsultationAnswerBytes + 1, 'x');
     ASSERT_TRUE(validate_consultation_answer(huge, {}, "res-cache-prefill").status ==
+                DomainStatus::Invalid);
+}
+
+TEST(consultation_prompt_reports_a_draft_and_an_open_attempt) {
+    const fs::path root = fs::temp_directory_path() / "amber-consultation-states";
+    fs::remove_all(root);
+    ScriptedModel model;
+    ConsultationLane lane(model);
+    const ResearchSession draft = ResearchSession::create(consultation_charter()).value();
+    const ResearchView draft_view = build_view(draft, AttemptLedger(root), EvidenceLedger(root));
+    const ConsultationPrompt draft_prompt =
+        lane.build(draft_view, draft.charter(), {}, question_request("Where are we?"));
+    ASSERT_TRUE(draft_prompt.user.find("State: draft") != std::string::npos);
+    ASSERT_TRUE(draft_prompt.user.find("phase:") == std::string::npos);
+
+    const ResearchSession running = executing_session();
+    AttemptLedger ledger(root);
+    ASSERT_TRUE(ledger
+                    .reserve(running,
+                             AttemptIntent{"res-cache-prefill", "leg-baseline", "attempt-1", 1, 5},
+                             {}, 0)
+                    .ok());
+    const ResearchView running_view = build_view(running, ledger, EvidenceLedger(root));
+    const ConsultationPrompt running_prompt =
+        lane.build(running_view, running.charter(), {}, question_request("What is running?"));
+    ASSERT_TRUE(running_prompt.user.find(", open attempt-1") != std::string::npos);
+    fs::remove_all(root);
+}
+
+TEST(consultation_prompt_keeps_only_the_last_turns) {
+    const fs::path root = fs::temp_directory_path() / "amber-consultation-history-prompt";
+    fs::remove_all(root);
+    const ResearchSession session = executing_session();
+    const ResearchView view = build_view(session, AttemptLedger(root), EvidenceLedger(root));
+    ScriptedModel model;
+    ConsultationAnswer answer;
+    answer.text = "An answer.";
+    model.script = answer;
+    ConsultationLane lane(model);
+    agent::CancellationToken cancel;
+    for (int index = 0; index < 5; ++index) {
+        ASSERT_TRUE(lane.run(question_request("Question " + std::to_string(index)), view,
+                             session.charter(), {}, cancel)
+                        .ok());
+    }
+    const ConsultationPrompt prompt =
+        lane.build(view, session.charter(), {}, question_request("And now?"));
+    ASSERT_TRUE(prompt.user.find("Earlier question: Question 0") == std::string::npos);
+    ASSERT_TRUE(prompt.user.find("Earlier question: Question 1") != std::string::npos);
+    fs::remove_all(root);
+}
+
+TEST(consultation_evidence_selection_ignores_unknown_and_duplicate_ids) {
+    const fs::path root = fs::temp_directory_path() / "amber-consultation-select2";
+    fs::remove_all(root);
+    const ResearchSession session = executing_session();
+    const ResearchView view = build_view(session, AttemptLedger(root), EvidenceLedger(root));
+    ScriptedModel model;
+    ConsultationLane lane(model);
+    const std::vector<EvidenceRecord> evidence = {evidence_record("ev-1", "kept")};
+    const ConsultationPrompt prompt =
+        lane.build(view, session.charter(), evidence,
+                   question_request("What?", {"ev-missing", "ev-1", "ev-1"}));
+    ASSERT_EQ(prompt.evidence_ids.size(), 1u);
+    ASSERT_EQ(prompt.evidence_ids[0], "ev-1");
+    fs::remove_all(root);
+}
+
+TEST(consultation_rejects_an_oversize_question_and_bad_evidence_id) {
+    ConsultationRequest huge = question_request(std::string(4097, 'x'));
+    ASSERT_TRUE(agent::plugins::research::validate_consultation_request(huge).status ==
+                DomainStatus::Invalid);
+    ConsultationRequest bad_evidence = question_request("Why?", {"Bad Id"});
+    ASSERT_TRUE(agent::plugins::research::validate_consultation_request(bad_evidence).status ==
+                DomainStatus::Invalid);
+    ConsultationAnswer base_zero;
+    base_zero.text = "A change.";
+    agent::plugins::research::ResearchProposal proposal = proposal_at(1, 1);
+    proposal.base_charter_revision = 0;
+    base_zero.proposal = proposal;
+    ASSERT_TRUE(validate_consultation_answer(base_zero, {}, "res-cache-prefill").status ==
                 DomainStatus::Invalid);
 }
 
