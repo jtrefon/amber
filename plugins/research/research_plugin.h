@@ -6,6 +6,7 @@
 // agent and performs no model call; execution and consultation arrive through
 // the host port in a later slice.
 
+#include "agent/extensions.h"
 #include "agent/plugin_core.h"
 #include "plugins/research/research_commands.h"
 #include "plugins/research/research_service.h"
@@ -24,9 +25,7 @@ public:
     std::string id() const override { return "research"; }
     std::string version() const override { return "0.1.0"; }
     std::string name() const override { return "Research"; }
-    std::string description() const override {
-        return "Bounded, evidence-led research sessions";
-    }
+    std::string description() const override { return "Bounded, evidence-led research sessions"; }
 
     bool initialize(const PluginContext& ctx) override;
     void shutdown() override;
@@ -34,6 +33,8 @@ public:
     std::vector<std::unique_ptr<Capability>> capabilities() override;
 
 private:
+    CommandSpec command_spec();
+    PanelSpec panel_spec();
     research::ResearchCommands* commands();
     void refresh();
     std::vector<std::string> panel_lines() const;

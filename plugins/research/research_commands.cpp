@@ -19,7 +19,9 @@ std::vector<std::string> split(const std::string& text) {
     return parts;
 }
 
-std::optional<std::string> read_bounded(const std::string& path, std::size_t cap) {
+} // namespace
+
+std::optional<std::string> read_bounded_file(const std::string& path, std::size_t cap) {
     std::ifstream file(path, std::ios::binary);
     if (!file)
         return std::nullopt;
@@ -29,7 +31,7 @@ std::optional<std::string> read_bounded(const std::string& path, std::size_t cap
     return bytes;
 }
 
-DomainResult parse_charter(const std::string& bytes, ResearchCharter& charter) {
+DomainResult parse_charter_json(std::string_view bytes, ResearchCharter& charter) {
     try {
         const nlohmann::json document = nlohmann::json::parse(bytes);
         charter.id = document.value("id", std::string());
@@ -50,7 +52,8 @@ DomainResult parse_charter(const std::string& bytes, ResearchCharter& charter) {
             charter.limits.max_concurrent_legs = limits.value("max_concurrent_legs", 1u);
             charter.limits.wall_seconds = limits.value("wall_seconds", std::uint64_t{3600});
             charter.limits.token_budget = limits.value("token_budget", std::uint64_t{100000});
-            charter.limits.storage_bytes = limits.value("storage_bytes", std::uint64_t{64} * 1024 * 1024);
+            charter.limits.storage_bytes =
+                limits.value("storage_bytes", std::uint64_t{64} * 1024 * 1024);
         }
     } catch (const std::exception&) {
         return DomainResult::invalid("the charter document is not valid JSON");
@@ -58,7 +61,7 @@ DomainResult parse_charter(const std::string& bytes, ResearchCharter& charter) {
     return validate_charter(charter);
 }
 
-DomainResult parse_plan(const std::string& bytes, ResearchPlan& plan) {
+DomainResult parse_plan_json(std::string_view bytes, ResearchPlan& plan) {
     try {
         const nlohmann::json document = nlohmann::json::parse(bytes);
         plan.revision = document.value("revision", 1u);
@@ -78,8 +81,6 @@ DomainResult parse_plan(const std::string& bytes, ResearchPlan& plan) {
     }
     return DomainResult::accepted();
 }
-
-} // namespace
 
 ResearchCommands::ResearchCommands(ResearchService& service) : service_(service) {}
 
@@ -149,11 +150,11 @@ std::string ResearchCommands::start(const std::string& arg) {
     const std::vector<std::string> tokens = split(arg);
     if (tokens.size() != 1)
         return "error: usage: /research start <charter.json>";
-    const std::optional<std::string> bytes = read_bounded(tokens[0], kMaxCharterBytes);
+    const std::optional<std::string> bytes = read_bounded_file(tokens[0], kMaxCharterBytes);
     if (!bytes.has_value())
         return "error: the charter file is missing or too large";
     ResearchCharter charter;
-    DomainResult parsed = parse_charter(*bytes, charter);
+    DomainResult parsed = parse_charter_json(*bytes, charter);
     if (!parsed.ok())
         return "error: " + parsed.reason;
     DomainResult started = service_.start(charter);
@@ -186,19 +187,18 @@ std::string ResearchCommands::plan(const std::string& arg) {
     const std::vector<std::string> tokens = split(arg);
     if (tokens.size() != 1 || current_.empty())
         return "error: usage: /research plan <plan.json>";
-    const std::optional<std::string> bytes = read_bounded(tokens[0], kMaxCharterBytes);
+    const std::optional<std::string> bytes = read_bounded_file(tokens[0], kMaxCharterBytes);
     if (!bytes.has_value())
         return "error: the plan file is missing or too large";
     ResearchPlan adopted;
-    DomainResult parsed = parse_plan(*bytes, adopted);
+    DomainResult parsed = parse_plan_json(*bytes, adopted);
     if (!parsed.ok())
         return "error: " + parsed.reason;
     StoredResearch stored = service_.load(current_);
     if (!stored.result.ok())
         return "error: " + stored.result.reason;
-    const std::uint32_t expected = stored.session->plan().has_value()
-                                       ? stored.session->plan()->revision
-                                       : 0;
+    const std::uint32_t expected =
+        stored.session->plan().has_value() ? stored.session->plan()->revision : 0;
     DomainResult applied = service_.adopt_plan(current_, adopted, expected);
     if (!applied.ok())
         return "error: " + applied.reason;

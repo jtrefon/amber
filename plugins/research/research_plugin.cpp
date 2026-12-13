@@ -37,7 +37,9 @@ void ResearchPlugin::shutdown() {
     view_ = research::ResearchView{};
 }
 
-void ResearchPlugin::tick() { refresh(); }
+void ResearchPlugin::tick() {
+    refresh();
+}
 
 void ResearchPlugin::refresh() {
     view_ = commands_ ? commands_->current_view() : research::ResearchView{};
@@ -72,12 +74,10 @@ std::string ResearchPlugin::status_text() const {
     return "research " + view_.status.id + " " + research::state_name(view_.status.state);
 }
 
-std::vector<std::unique_ptr<Capability>> ResearchPlugin::capabilities() {
-    CommandSpec spec;
-    spec.name = "research";
-    spec.help = "Bounded, evidence-led research sessions";
-    spec.man = "Usage: /research status|legs|inspect|start|approve|plan|run|pause|resume|cancel|export";
-    spec.subtree = nlohmann::json::parse(R"({
+namespace {
+
+nlohmann::json research_subtree() {
+    return nlohmann::json::parse(R"({
         "status": {"help": "Show the session state and charter revision", "man": "Usage: /research status [id]"},
         "legs": {"help": "List legs, attempts and open attempts", "man": "Usage: /research legs [id]"},
         "inspect": {"help": "Show the charter, decisions and pending proposal", "man": "Usage: /research inspect [id]"},
@@ -90,6 +90,17 @@ std::vector<std::unique_ptr<Capability>> ResearchPlugin::capabilities() {
         "cancel": {"help": "Cancel the session", "man": "Usage: /research cancel <reason>"},
         "export": {"help": "Write the bibliography and status beside the session", "man": "Usage: /research export <dir>"}
     })");
+}
+
+} // namespace
+
+CommandSpec ResearchPlugin::command_spec() {
+    CommandSpec spec;
+    spec.name = "research";
+    spec.help = "Bounded, evidence-led research sessions";
+    spec.man =
+        "Usage: /research status|legs|inspect|start|approve|plan|run|pause|resume|cancel|export";
+    spec.subtree = research_subtree();
 
     auto bind = [this](std::string (research::ResearchCommands::*method)(const std::string&)) {
         return [this, method](const std::string& arg) {
@@ -109,20 +120,24 @@ std::vector<std::unique_ptr<Capability>> ResearchPlugin::capabilities() {
     spec.handlers["resume"] = bind(&research::ResearchCommands::resume);
     spec.handlers["cancel"] = bind(&research::ResearchCommands::cancel);
     spec.handlers["export"] = bind(&research::ResearchCommands::export_session);
+    return spec;
+}
 
-    std::vector<std::unique_ptr<Capability>> caps;
-    caps.push_back(std::make_unique<CommandCapability>(std::move(spec)));
-
+PanelSpec ResearchPlugin::panel_spec() {
     PanelSpec panel;
     panel.id = "research";
     panel.title = "Research";
     panel.lines = [this](int) { return panel_lines(); };
-    caps.push_back(std::make_unique<PanelCapability>(std::move(panel)));
+    return panel;
+}
 
+std::vector<std::unique_ptr<Capability>> ResearchPlugin::capabilities() {
+    std::vector<std::unique_ptr<Capability>> caps;
+    caps.push_back(std::make_unique<CommandCapability>(command_spec()));
+    caps.push_back(std::make_unique<PanelCapability>(panel_spec()));
     caps.push_back(std::make_unique<StatusSegmentCapability>(
-        "research", 45, 70, [this](const StatusSnapshot&) {
-            return StatusText{status_text(), StatusTone::Dim};
-        }));
+        "research", 45, 70,
+        [this](const StatusSnapshot&) { return StatusText{status_text(), StatusTone::Dim}; }));
     return caps;
 }
 

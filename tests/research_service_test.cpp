@@ -46,8 +46,7 @@ ResearchPlan two_leg_plan(std::uint32_t revision, std::uint32_t base) {
 
 class TempRoot {
 public:
-    TempRoot()
-        : root(fs::temp_directory_path() / "amber-research-service-test") {
+    TempRoot() : root(fs::temp_directory_path() / "amber-research-service-test") {
         fs::remove_all(root);
         fs::create_directories(root);
     }
@@ -85,8 +84,7 @@ TEST(research_service_approve_uses_the_stored_digest) {
     ASSERT_TRUE(service.start(valid_charter()).ok());
     StoredResearch stored = service.load("res-cache-prefill");
     ASSERT_TRUE(stored.session.has_value());
-    ASSERT_TRUE(service.approve("res-cache-prefill", {1, "stale"}).status ==
-                DomainStatus::Stale);
+    ASSERT_TRUE(service.approve("res-cache-prefill", {1, "stale"}).status == DomainStatus::Stale);
     ASSERT_TRUE(service.approve("res-cache-prefill", {1, stored.session->digest()}).ok());
     ASSERT_TRUE(service.load("res-cache-prefill").session->state() == ResearchState::Active);
 }
@@ -138,8 +136,7 @@ TEST(research_service_export_writes_once) {
     ASSERT_TRUE(service.export_session("res-cache-prefill", dir).ok());
     ASSERT_TRUE(fs::exists(dir / "res-cache-prefill-status.txt"));
     ASSERT_TRUE(fs::exists(dir / "res-cache-prefill-bibliography.md"));
-    ASSERT_TRUE(service.export_session("res-cache-prefill", dir).status ==
-                DomainStatus::Refused);
+    ASSERT_TRUE(service.export_session("res-cache-prefill", dir).status == DomainStatus::Refused);
     ASSERT_TRUE(service.export_session("res-cache-prefill", temp.root / "missing").status ==
                 DomainStatus::Invalid);
 }

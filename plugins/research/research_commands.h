@@ -8,9 +8,18 @@
 
 #include "plugins/research/research_service.h"
 
+#include <optional>
+#include <string_view>
+
 #include <string>
 
 namespace agent::plugins::research {
+
+// Host-facing file adapters. Both validate the parsed document before it is
+// used, and neither invents a value the file did not carry.
+DomainResult parse_charter_json(std::string_view bytes, ResearchCharter& charter);
+DomainResult parse_plan_json(std::string_view bytes, ResearchPlan& plan);
+std::optional<std::string> read_bounded_file(const std::string& path, std::size_t cap);
 
 class ResearchCommands {
 public:
