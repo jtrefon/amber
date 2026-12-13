@@ -276,3 +276,49 @@ TEST(research_commands_export_refuses_an_existing_status_file) {
     existing.close();
     ASSERT_TRUE(commands.export_session(dir.string()).rfind("error:", 0) == 0);
 }
+
+TEST(research_commands_cover_missing_current_and_service_failures) {
+    TempRoot temp;
+    ResearchService service(temp.root);
+    ResearchCommands commands(service);
+
+    // No current session: approve/plan/propose refuse on the short-circuit.
+    ASSERT_TRUE(commands.approve("1 digest").rfind("error:", 0) == 0);
+    ASSERT_TRUE(
+        commands.plan(temp.write("plan.json", plan_document()).string()).rfind("error:", 0) == 0);
+    ASSERT_TRUE(commands.propose(temp.write("proposal.json", proposal_document()).string())
+                    .rfind("error:", 0) == 0);
+
+    ASSERT_TRUE(commands.start(temp.write("charter.json", charter_document()).string())
+                    .find("awaiting approval") != std::string::npos);
+    const std::string digest = service.load("res-cache-prefill").session->digest();
+    ASSERT_TRUE(commands.approve("1 " + digest).find("approved") != std::string::npos);
+
+    // Plan twice: the second adoption computes the expected revision from the
+    // plan the session already carries.
+    ASSERT_TRUE(commands.plan(temp.write("plan.json", plan_document()).string()).find("adopted") !=
+                std::string::npos);
+    nlohmann::json second = plan_document();
+    second["revision"] = 2;
+    ASSERT_TRUE(commands.plan(temp.write("plan2.json", second).string()).find("adopted") !=
+                std::string::npos);
+
+    // A stale plan revision is refused by the compare-and-swap.
+    nlohmann::json stale = plan_document();
+    stale["revision"] = 1;
+    ASSERT_TRUE(commands.plan(temp.write("stale-plan.json", stale).string()).rfind("error:", 0) ==
+                0);
+
+    // Propose once, then a stale proposal at the same revision is refused.
+    const std::string proposal = temp.write("proposal.json", proposal_document()).string();
+    ASSERT_TRUE(commands.propose(proposal).find("proposed") != std::string::npos);
+    ASSERT_TRUE(commands.propose(proposal).rfind("error:", 0) == 0);
+
+    // Inspect renders the pending proposal.
+    ASSERT_TRUE(commands.inspect("").find("proposal rev") != std::string::npos);
+
+    // Decide validates the revision and the verb before accepting.
+    ASSERT_TRUE(commands.decide("x accept why").rfind("error:", 0) == 0);
+    ASSERT_TRUE(commands.decide("1 open why").rfind("error:", 0) == 0);
+    ASSERT_TRUE(commands.decide("1 accept narrowed").find("accepted") != std::string::npos);
+}
