@@ -21,6 +21,11 @@ on:
         description: 'Existing release tag to build and publish, e.g. v0.5.1'
         required: true
         type: string
+      initial_baseline:
+        description: 'Record a first qualified baseline (non-claim; maintainer-approved)'
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -93,7 +98,11 @@ jobs:
             git diff --name-only "$(git rev-list --max-parents=0 HEAD)" "${tag}" \
               > /tmp/release-changed.txt
           fi
-          make bench-release-check VERSION="${tag#v}" CHANGED_PATHS=/tmp/release-changed.txt
+          args=()
+          if [[ "${{ inputs.initial_baseline }}" == "true" ]]; then
+            args+=("BENCH_INITIAL_BASELINE=1")
+          fi
+          make bench-release-check VERSION="${tag#v}" CHANGED_PATHS=/tmp/release-changed.txt "${args[@]}"
 
       - name: Configure
         run: ./configure --prefix=/usr
