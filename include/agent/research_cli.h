@@ -12,7 +12,7 @@ namespace agent {
 // 0 ok, 2 invalid input, 3 refused by state, 4 stale compare-and-swap,
 // 5 not found, 6 unavailable.
 int run_research_cli(const std::vector<std::string>& args, std::ostream& out, std::ostream& err,
-                     std::string root = {});
+                     const std::string& root = {});
 
 } // namespace agent
 

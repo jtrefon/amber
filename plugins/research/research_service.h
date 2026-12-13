@@ -28,15 +28,15 @@ public:
 
     // Creates the session, submits the charter for approval and persists it.
     DomainResult start(ResearchCharter charter);
-    DomainResult approve(std::string_view id, CharterApproval approval);
+    DomainResult approve(std::string_view id, const CharterApproval& approval);
     DomainResult propose(std::string_view id, const ResearchProposal& proposal);
-    DomainResult decide(std::string_view id, ResearchDecision decision);
-    DomainResult adopt_plan(std::string_view id, ResearchPlan plan,
+    DomainResult decide(std::string_view id, const ResearchDecision& decision);
+    DomainResult adopt_plan(std::string_view id, const ResearchPlan& plan,
                             std::uint32_t expected_revision);
     DomainResult start_execution(std::string_view id);
     DomainResult pause(std::string_view id);
     DomainResult resume(std::string_view id);
-    DomainResult cancel(std::string_view id, std::string reason);
+    DomainResult cancel(std::string_view id, const std::string& reason);
 
     StoredResearch load(std::string_view id) const;
     ResearchView view(const ResearchSession& session,

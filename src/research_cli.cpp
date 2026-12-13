@@ -118,7 +118,7 @@ std::optional<Options> parse_options(const std::vector<std::string>& args, std::
             continue;
         }
         const std::optional<std::string> value = take_value(args, i, err);
-        if (!value.has_value())
+        if (!value)
             return std::nullopt;
         if (flag == "--revision") {
             if (!apply_revision(options, *value, err))
@@ -219,6 +219,10 @@ int status_or_legs(ResearchService& service, const Options& options, bool legs, 
         err << "error: " << stored.result.reason << "\n";
         return exit_code(stored.result);
     }
+    if (!stored.session) {
+        err << "error: the session snapshot is missing\n";
+        return kInvalid;
+    }
     const ResearchView view = service.view(*stored.session);
     if (!legs && options.json_out.empty()) {
         out << service.status_text(*stored.session);
@@ -239,6 +243,10 @@ int inspect(ResearchService& service, const Options& options, std::ostream& out,
         err << "error: " << stored.result.reason << "\n";
         return exit_code(stored.result);
     }
+    if (!stored.session) {
+        err << "error: the session snapshot is missing\n";
+        return kInvalid;
+    }
     out << inspect_text(*stored.session);
     return kOk;
 }
@@ -249,7 +257,7 @@ int start(ResearchService& service, const Options& options, std::ostream& out, s
         return kInvalid;
     }
     const std::optional<std::string> bytes = read_bounded_file(options.charter, kMaxCharterBytes);
-    if (!bytes.has_value()) {
+    if (!bytes) {
         err << "error: the charter file is missing or too large\n";
         return kInvalid;
     }
@@ -294,7 +302,7 @@ int adopt_plan(ResearchService& service, const Options& options, std::ostream& o
         return kInvalid;
     }
     const std::optional<std::string> bytes = read_bounded_file(options.plan, kMaxCharterBytes);
-    if (!bytes.has_value()) {
+    if (!bytes) {
         err << "error: the plan file is missing or too large\n";
         return kInvalid;
     }
@@ -308,6 +316,10 @@ int adopt_plan(ResearchService& service, const Options& options, std::ostream& o
     if (!stored.result.ok()) {
         err << "error: " << stored.result.reason << "\n";
         return exit_code(stored.result);
+    }
+    if (!stored.session) {
+        err << "error: the session snapshot is missing\n";
+        return kInvalid;
     }
     const std::uint32_t expected =
         stored.session->plan().has_value() ? stored.session->plan()->revision : 0;
@@ -329,7 +341,7 @@ int propose(ResearchService& service, const Options& options, std::ostream& out,
         return kInvalid;
     }
     const std::optional<std::string> bytes = read_bounded_file(options.proposal, kMaxCharterBytes);
-    if (!bytes.has_value()) {
+    if (!bytes) {
         err << "error: the proposal file is missing or too large\n";
         return kInvalid;
     }
@@ -432,9 +444,9 @@ int dispatch(ResearchService& service, const Options& options, std::ostream& out
 } // namespace
 
 int run_research_cli(const std::vector<std::string>& args, std::ostream& out, std::ostream& err,
-                     std::string root) {
+                     const std::string& root) {
     const std::optional<Options> parsed = parse_options(args, err);
-    if (!parsed.has_value())
+    if (!parsed)
         return kInvalid;
     const std::filesystem::path research_root = resolve_root(root);
     std::error_code ignored;

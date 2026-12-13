@@ -15,13 +15,14 @@ DomainResult ResearchService::start(ResearchCharter charter) {
     DomainResult valid = validate_charter(charter);
     if (!valid.ok())
         return valid;
-    std::optional<ResearchSession> session = ResearchSession::create(std::move(charter));
-    if (!session.has_value())
+    std::optional<ResearchSession> created = ResearchSession::create(std::move(charter));
+    if (!created)
         return DomainResult::invalid("the charter was refused");
-    DomainResult submitted = session->submit_for_approval();
+    ResearchSession session = std::move(*created);
+    DomainResult submitted = session.submit_for_approval();
     if (!submitted.ok())
         return submitted;
-    return store_.save(*session);
+    return store_.save(session);
 }
 
 DomainResult ResearchService::mutate(std::string_view id,
@@ -29,19 +30,21 @@ DomainResult ResearchService::mutate(std::string_view id,
     StoredResearch stored = store_.load(id);
     if (!stored.result.ok())
         return stored.result;
+    if (!stored.session)
+        return DomainResult::invalid("the session snapshot is missing");
     DomainResult applied = op(*stored.session);
     if (!applied.ok())
         return applied;
     return store_.save(*stored.session);
 }
 
-DomainResult ResearchService::approve(std::string_view id, CharterApproval approval) {
-    return mutate(id, [approval](ResearchSession& session) { return session.approve(approval); });
+DomainResult ResearchService::approve(std::string_view id, const CharterApproval& approval) {
+    return mutate(id, [&approval](ResearchSession& session) { return session.approve(approval); });
 }
 
-DomainResult ResearchService::adopt_plan(std::string_view id, ResearchPlan plan,
+DomainResult ResearchService::adopt_plan(std::string_view id, const ResearchPlan& plan,
                                          std::uint32_t expected_revision) {
-    return mutate(id, [plan, expected_revision](ResearchSession& session) {
+    return mutate(id, [&plan, expected_revision](ResearchSession& session) {
         return session.adopt_plan(plan, expected_revision);
     });
 }
@@ -54,8 +57,8 @@ DomainResult ResearchService::propose(std::string_view id, const ResearchProposa
     return mutate(id, [&proposal](ResearchSession& session) { return session.propose(proposal); });
 }
 
-DomainResult ResearchService::decide(std::string_view id, ResearchDecision decision) {
-    return mutate(id, [decision](ResearchSession& session) { return session.decide(decision); });
+DomainResult ResearchService::decide(std::string_view id, const ResearchDecision& decision) {
+    return mutate(id, [&decision](ResearchSession& session) { return session.decide(decision); });
 }
 
 DomainResult ResearchService::pause(std::string_view id) {
@@ -66,8 +69,8 @@ DomainResult ResearchService::resume(std::string_view id) {
     return mutate(id, [](ResearchSession& session) { return session.resume(); });
 }
 
-DomainResult ResearchService::cancel(std::string_view id, std::string reason) {
-    return mutate(id, [reason](ResearchSession& session) { return session.cancel(reason); });
+DomainResult ResearchService::cancel(std::string_view id, const std::string& reason) {
+    return mutate(id, [&reason](ResearchSession& session) { return session.cancel(reason); });
 }
 
 StoredResearch ResearchService::load(std::string_view id) const {
@@ -99,6 +102,8 @@ DomainResult ResearchService::export_session(std::string_view id,
     StoredResearch stored = store_.load(id);
     if (!stored.result.ok())
         return stored.result;
+    if (!stored.session)
+        return DomainResult::invalid("the session snapshot is missing");
     std::error_code ignored;
     if (!std::filesystem::is_directory(dir, ignored))
         return DomainResult::invalid("the export directory does not exist");

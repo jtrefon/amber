@@ -125,6 +125,8 @@ std::string ResearchCommands::status(const std::string& arg) {
     StoredResearch stored = service_.load(id);
     if (!stored.result.ok())
         return "error: " + stored.result.reason;
+    if (!stored.session)
+        return "error: the session snapshot is missing";
     remember(id);
     return service_.status_text(*stored.session);
 }
@@ -136,6 +138,8 @@ std::string ResearchCommands::legs(const std::string& arg) {
     StoredResearch stored = service_.load(id);
     if (!stored.result.ok())
         return "error: " + stored.result.reason;
+    if (!stored.session)
+        return "error: the session snapshot is missing";
     remember(id);
     const ResearchView view = service_.view(*stored.session);
     std::string out;
@@ -158,6 +162,8 @@ std::string ResearchCommands::inspect(const std::string& arg) {
     StoredResearch stored = service_.load(id);
     if (!stored.result.ok())
         return "error: " + stored.result.reason;
+    if (!stored.session)
+        return "error: the session snapshot is missing";
     remember(id);
     const ResearchSession& session = *stored.session;
     std::string out = "question: " + session.charter().question + "\n";
@@ -176,7 +182,7 @@ std::string ResearchCommands::start(const std::string& arg) {
     if (tokens.size() != 1)
         return "error: usage: /research start <charter.json>";
     const std::optional<std::string> bytes = read_bounded_file(tokens[0], kMaxCharterBytes);
-    if (!bytes.has_value())
+    if (!bytes)
         return "error: the charter file is missing or too large";
     ResearchCharter charter;
     DomainResult parsed = parse_charter_json(*bytes, charter);
@@ -189,6 +195,8 @@ std::string ResearchCommands::start(const std::string& arg) {
     StoredResearch stored = service_.load(charter.id);
     if (!stored.result.ok())
         return "error: " + stored.result.reason;
+    if (!stored.session)
+        return "error: the session snapshot is missing";
     return "research " + charter.id + ": awaiting approval, digest " + stored.session->digest();
 }
 
@@ -213,7 +221,7 @@ std::string ResearchCommands::plan(const std::string& arg) {
     if (tokens.size() != 1 || current_.empty())
         return "error: usage: /research plan <plan.json>";
     const std::optional<std::string> bytes = read_bounded_file(tokens[0], kMaxCharterBytes);
-    if (!bytes.has_value())
+    if (!bytes)
         return "error: the plan file is missing or too large";
     ResearchPlan adopted;
     DomainResult parsed = parse_plan_json(*bytes, adopted);
@@ -222,6 +230,8 @@ std::string ResearchCommands::plan(const std::string& arg) {
     StoredResearch stored = service_.load(current_);
     if (!stored.result.ok())
         return "error: " + stored.result.reason;
+    if (!stored.session)
+        return "error: the session snapshot is missing";
     const std::uint32_t expected =
         stored.session->plan().has_value() ? stored.session->plan()->revision : 0;
     DomainResult applied = service_.adopt_plan(current_, adopted, expected);
@@ -235,7 +245,7 @@ std::string ResearchCommands::propose(const std::string& arg) {
     if (tokens.size() != 1 || current_.empty())
         return "error: usage: /research propose <proposal.json>";
     const std::optional<std::string> bytes = read_bounded_file(tokens[0], kMaxCharterBytes);
-    if (!bytes.has_value())
+    if (!bytes)
         return "error: the proposal file is missing or too large";
     ResearchProposal proposal;
     DomainResult parsed = parse_proposal_json(*bytes, proposal);
@@ -334,6 +344,8 @@ ResearchView ResearchCommands::current_view(std::size_t finding_limit) const {
         return ResearchView{};
     StoredResearch stored = service_.load(current_);
     if (!stored.result.ok())
+        return ResearchView{};
+    if (!stored.session)
         return ResearchView{};
     return service_.view(*stored.session, finding_limit);
 }
