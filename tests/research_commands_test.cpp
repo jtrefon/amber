@@ -199,3 +199,80 @@ TEST(research_commands_reject_bad_arguments_and_files) {
     ASSERT_TRUE(commands.export_session((temp.root / "missing-dir").string()).rfind("error:", 0) ==
                 0);
 }
+
+TEST(research_commands_parsers_cover_defaults_and_edges) {
+    ResearchCharter charter;
+    ASSERT_TRUE(parse_charter_json("{}", charter).status == DomainStatus::Invalid);
+    ASSERT_TRUE(parse_charter_json(charter_document().dump(), charter).ok());
+    nlohmann::json partial = charter_document();
+    partial["limits"] = {{"max_legs", 4}};
+    ResearchCharter limited;
+    ASSERT_TRUE(parse_charter_json(partial.dump(), limited).ok());
+    ASSERT_EQ(limited.limits.max_legs, 4u);
+    ASSERT_EQ(limited.limits.max_concurrent_legs, 1u);
+    ASSERT_TRUE(parse_charter_json("{", charter).status == DomainStatus::Invalid);
+
+    ResearchPlan plan;
+    ASSERT_TRUE(parse_plan_json("{}", plan).ok());
+    ASSERT_TRUE(plan.legs.empty());
+    ASSERT_TRUE(parse_plan_json(R"({"legs": 5})", plan).ok());
+    ASSERT_TRUE(plan.legs.empty());
+    ASSERT_TRUE(parse_plan_json(R"({"legs": []})", plan).ok());
+    ASSERT_TRUE(plan.legs.empty());
+    ASSERT_TRUE(parse_plan_json(R"({"legs": [{}]})", plan).ok());
+    ASSERT_EQ(plan.legs.size(), 1u);
+    ASSERT_TRUE(plan.legs[0].id.empty());
+    ASSERT_TRUE(parse_plan_json(R"({"legs": [5]})", plan).status == DomainStatus::Invalid);
+    ASSERT_TRUE(parse_plan_json("{", plan).status == DomainStatus::Invalid);
+
+    ResearchProposal proposal;
+    ASSERT_TRUE(parse_proposal_json("{}", proposal).status == DomainStatus::Invalid);
+    ASSERT_TRUE(parse_proposal_json(R"({"charter": {}})", proposal).status ==
+                DomainStatus::Invalid);
+    ASSERT_TRUE(parse_proposal_json(proposal_document().dump(), proposal).ok());
+    nlohmann::json minimal = proposal_document();
+    minimal.erase("alternatives");
+    minimal.erase("objections");
+    ASSERT_TRUE(parse_proposal_json(minimal.dump(), proposal).ok());
+    ASSERT_TRUE(parse_proposal_json("{", proposal).status == DomainStatus::Invalid);
+}
+
+TEST(research_commands_read_bounded_file_refuses_missing_and_oversized) {
+    TempRoot temp;
+    ASSERT_FALSE(read_bounded_file((temp.root / "missing.json").string(), 16).has_value());
+    const fs::path big = temp.root / "big.json";
+    std::ofstream file(big);
+    file << std::string(32, 'x');
+    file.close();
+    ASSERT_FALSE(read_bounded_file(big.string(), 16).has_value());
+    ASSERT_TRUE(read_bounded_file(big.string(), 64).has_value());
+}
+
+TEST(research_commands_report_load_failures_for_each_verb) {
+    TempRoot temp;
+    ResearchService service(temp.root);
+    ResearchCommands commands(service);
+    ASSERT_TRUE(commands.start(temp.write("charter.json", charter_document()).string())
+                    .find("awaiting approval") != std::string::npos);
+    ASSERT_TRUE(commands.status("missing").rfind("error:", 0) == 0);
+    ASSERT_TRUE(commands.legs("missing").rfind("error:", 0) == 0);
+    ASSERT_TRUE(commands.inspect("missing").rfind("error:", 0) == 0);
+    ASSERT_TRUE(commands.run("missing").rfind("error:", 0) == 0);
+    ASSERT_TRUE(commands.pause("missing").rfind("error:", 0) == 0);
+    ASSERT_TRUE(commands.resume("missing").rfind("error:", 0) == 0);
+    ASSERT_TRUE(commands.status("").find("awaiting approval") != std::string::npos);
+}
+
+TEST(research_commands_export_refuses_an_existing_status_file) {
+    TempRoot temp;
+    ResearchService service(temp.root);
+    ResearchCommands commands(service);
+    ASSERT_TRUE(commands.start(temp.write("charter.json", charter_document()).string())
+                    .find("awaiting approval") != std::string::npos);
+    const fs::path dir = temp.root / "export-status";
+    fs::create_directories(dir);
+    std::ofstream existing(dir / "res-cache-prefill-status.txt");
+    existing << "existing";
+    existing.close();
+    ASSERT_TRUE(commands.export_session(dir.string()).rfind("error:", 0) == 0);
+}

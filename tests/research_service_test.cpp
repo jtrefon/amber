@@ -6,6 +6,7 @@
 #include "test_util.h"
 
 #include <filesystem>
+#include <fstream>
 
 using namespace agent::plugins::research;
 namespace fs = std::filesystem;
@@ -169,4 +170,37 @@ TEST(research_service_reports_missing_sessions_stale_plans_and_bad_proposals) {
     ASSERT_TRUE(service.view(*stored.session).legs.empty());
     ASSERT_TRUE(service.status_text(*stored.session).find("res-cache-prefill") !=
                 std::string::npos);
+}
+
+TEST(research_service_reports_a_pending_proposal_and_refuses_a_status_export) {
+    TempRoot temp;
+    ResearchService service(temp.root);
+    ASSERT_TRUE(service.start(valid_charter()).ok());
+    const std::string digest = service.load("res-cache-prefill").session->digest();
+    ASSERT_TRUE(service.approve("res-cache-prefill", {1, digest}).ok());
+    ResearchCharter revised = valid_charter();
+    revised.revision = 2;
+    revised.scope = "Read the fixture only.";
+    ResearchProposal proposal;
+    proposal.revision = 1;
+    proposal.base_charter_revision = 1;
+    proposal.summary = "Narrow the scope";
+    proposal.charter = revised;
+    ASSERT_TRUE(service.propose("res-cache-prefill", proposal).ok());
+
+    const StoredResearch stored = service.load("res-cache-prefill");
+    ASSERT_TRUE(stored.session.has_value());
+    ASSERT_TRUE(service.status_text(*stored.session).find("proposal rev") != std::string::npos);
+
+    const fs::path dir = temp.root / "export-status";
+    fs::create_directories(dir);
+    std::ofstream existing(dir / "res-cache-prefill-status.txt");
+    existing << "existing";
+    existing.close();
+    ASSERT_TRUE(service.export_session("res-cache-prefill", dir).status == DomainStatus::Refused);
+
+    ASSERT_TRUE(service.start_execution("missing").status == DomainStatus::Invalid);
+    ASSERT_TRUE(service.pause("missing").status == DomainStatus::Invalid);
+    ASSERT_TRUE(service.resume("missing").status == DomainStatus::Invalid);
+    ASSERT_TRUE(service.cancel("missing", "x").status == DomainStatus::Invalid);
 }

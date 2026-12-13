@@ -140,3 +140,27 @@ TEST(research_plugin_drives_a_session_and_renders_it) {
     ASSERT_TRUE(plugin.panel_spec().lines(80).front().find("no research session yet") !=
                 std::string::npos);
 }
+
+TEST(research_plugin_renders_a_proposal_and_recreates_after_shutdown) {
+    TempRoot temp;
+    ResearchPlugin plugin(temp.root);
+    CommandSpec spec = plugin.command_spec();
+    ASSERT_TRUE(spec.handlers.at("start")(temp.write("charter.json", charter_document()).string())
+                    .find("awaiting approval") != std::string::npos);
+    ResearchService service(temp.root);
+    const std::string digest = service.load("res-cache-prefill").session->digest();
+    ASSERT_TRUE(spec.handlers.at("approve")("1 " + digest).find("approved") != std::string::npos);
+    ASSERT_TRUE(
+        spec.handlers.at("propose")(temp.write("proposal.json", proposal_document()).string())
+            .find("proposed") != std::string::npos);
+
+    const std::vector<std::string> lines = plugin.panel_spec().lines(80);
+    bool has_proposal = false;
+    for (const std::string& line : lines)
+        has_proposal = has_proposal || line.rfind("proposal rev", 0) == 0;
+    ASSERT_TRUE(has_proposal);
+    ASSERT_TRUE(plugin.status_text().find("res-cache-prefill") != std::string::npos);
+
+    plugin.shutdown();
+    ASSERT_TRUE(spec.handlers.at("status")("").rfind("error:", 0) == 0);
+}
