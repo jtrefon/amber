@@ -67,6 +67,10 @@ ResearchView build_view(const ResearchSession& session, const AttemptLedger& att
 ResearchView build_view(const ResearchSession& session, const AttemptLedger& attempts,
                         const EvidenceLedger& evidence, std::size_t finding_limit);
 
+// Stable display names for a host that prints them; no I/O, no allocation.
+const char* state_name(ResearchState state) noexcept;
+const char* leg_state_name(LegState state) noexcept;
+
 } // namespace agent::plugins::research
 
 #endif // AGENT_PLUGINS_RESEARCH_VIEW_H

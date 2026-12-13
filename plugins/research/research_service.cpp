@@ -8,16 +8,6 @@
 namespace agent::plugins::research {
 namespace {
 
-constexpr const char* kStateNames[] = {"draft",          "awaiting charter approval",
-                                       "active",         "awaiting decision",
-                                       "paused",         "interrupted",
-                                       "completed",      "failed",
-                                       "cancelled"};
-
-std::string state_name(ResearchState state) {
-    return kStateNames[static_cast<std::size_t>(state)];
-}
-
 } // namespace
 
 ResearchService::ResearchService(std::filesystem::path root)

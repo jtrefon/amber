@@ -1,0 +1,113 @@
+// R5 research commands: the text surface behind /research. Each test drives
+// the same handlers the plugin binds to its CommandSpec leaves; no runtime,
+// model or UI is involved.
+
+#include "plugins/research/research_commands.h"
+#include "test_util.h"
+
+#include <nlohmann/json.hpp>
+
+#include <filesystem>
+#include <fstream>
+
+using namespace agent::plugins::research;
+namespace fs = std::filesystem;
+
+namespace {
+
+class TempRoot {
+public:
+    TempRoot() : root(fs::temp_directory_path() / "amber-research-commands-test") {
+        fs::remove_all(root);
+        fs::create_directories(root);
+    }
+    ~TempRoot() { fs::remove_all(root); }
+
+    fs::path write(const std::string& name, const nlohmann::json& document) {
+        const fs::path path = root / name;
+        std::ofstream file(path);
+        file << document.dump(2);
+        return path;
+    }
+
+    fs::path root;
+};
+
+nlohmann::json charter_document() {
+    return {{"id", "res-cache-prefill"},
+            {"revision", 1},
+            {"question", "Does prefix caching reduce prefill cost?"},
+            {"objective", "Compare cached and uncached prefill."},
+            {"methodology", "Run a deterministic fake endpoint against both configurations."},
+            {"scope", "Read the fixture project. No shell."},
+            {"evidence_inclusion", "Measured token counters."},
+            {"evidence_exclusion", "Unobserved provider usage."},
+            {"stopping_criteria", "Stop after one matched comparison."},
+            {"evaluator", "fixture-evaluator"},
+            {"baseline", "fixture-baseline"},
+            {"deliverables", {"A comparison report."}}};
+}
+
+nlohmann::json plan_document() {
+    nlohmann::json legs = nlohmann::json::array();
+    legs.push_back({{"id", "leg-baseline"}, {"strategy", "fixture"}});
+    legs.push_back({{"id", "leg-candidate"}, {"strategy", "fixture"}, {"depends_on", {"leg-baseline"}}});
+    return {{"revision", 1}, {"base_charter_revision", 1}, {"legs", legs}};
+}
+
+} // namespace
+
+TEST(research_commands_start_reports_the_digest) {
+    TempRoot temp;
+    ResearchService service(temp.root);
+    ResearchCommands commands(service);
+    const std::string out = commands.start(temp.write("charter.json", charter_document()).string());
+    ASSERT_TRUE(out.find("awaiting approval") != std::string::npos);
+    ASSERT_TRUE(out.find("res-cache-prefill") != std::string::npos);
+    ASSERT_TRUE(service.load("res-cache-prefill").result.ok());
+}
+
+TEST(research_commands_reject_a_missing_or_malformed_charter) {
+    TempRoot temp;
+    ResearchService service(temp.root);
+    ResearchCommands commands(service);
+    ASSERT_TRUE(commands.start((temp.root / "missing.json").string()).rfind("error:", 0) == 0);
+    std::ofstream broken(temp.root / "broken.json");
+    broken << "{ not json";
+    broken.close();
+    ASSERT_TRUE(commands.start((temp.root / "broken.json").string()).rfind("error:", 0) == 0);
+}
+
+TEST(research_commands_approve_plan_run_and_control) {
+    TempRoot temp;
+    ResearchService service(temp.root);
+    ResearchCommands commands(service);
+    ASSERT_TRUE(commands.start(temp.write("charter.json", charter_document()).string())
+                    .find("awaiting approval") != std::string::npos);
+    const std::string digest = service.load("res-cache-prefill").session->digest();
+    ASSERT_TRUE(commands.approve("1 " + digest) == "approved charter revision 1");
+    ASSERT_TRUE(commands.plan(temp.write("plan.json", plan_document()).string()) ==
+                "adopted plan revision 1");
+    ASSERT_TRUE(commands.run("").find("is executing") != std::string::npos);
+    const std::string legs = commands.legs("");
+    ASSERT_TRUE(legs.find("leg leg-baseline") != std::string::npos);
+    ASSERT_TRUE(commands.status("").find("active") != std::string::npos);
+    ASSERT_TRUE(commands.pause("").find("is paused") != std::string::npos);
+    ASSERT_TRUE(commands.resume("").find("resumed") != std::string::npos);
+    ASSERT_TRUE(commands.cancel("stopped by the user").find("cancelled") != std::string::npos);
+}
+
+TEST(research_commands_inspect_and_export) {
+    TempRoot temp;
+    ResearchService service(temp.root);
+    ResearchCommands commands(service);
+    ASSERT_TRUE(commands.start(temp.write("charter.json", charter_document()).string())
+                    .find("awaiting approval") != std::string::npos);
+    const std::string inspect = commands.inspect("");
+    ASSERT_TRUE(inspect.find("question: Does prefix caching") != std::string::npos);
+    const fs::path dir = temp.root / "export";
+    fs::create_directories(dir);
+    ASSERT_TRUE(commands.export_session(dir.string()).find("exported") != std::string::npos);
+    ASSERT_TRUE(fs::exists(dir / "res-cache-prefill-status.txt"));
+    ASSERT_TRUE(commands.export_session(dir.string()).rfind("error:", 0) == 0);
+}

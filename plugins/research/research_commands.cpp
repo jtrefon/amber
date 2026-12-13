@@ -1,0 +1,269 @@
+#include "plugins/research/research_commands.h"
+
+#include <nlohmann/json.hpp>
+
+#include <fstream>
+#include <optional>
+#include <sstream>
+#include <vector>
+
+namespace agent::plugins::research {
+namespace {
+
+std::vector<std::string> split(const std::string& text) {
+    std::vector<std::string> parts;
+    std::istringstream stream(text);
+    std::string part;
+    while (stream >> part)
+        parts.push_back(part);
+    return parts;
+}
+
+std::optional<std::string> read_bounded(const std::string& path, std::size_t cap) {
+    std::ifstream file(path, std::ios::binary);
+    if (!file)
+        return std::nullopt;
+    std::string bytes((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+    if (bytes.size() > cap)
+        return std::nullopt;
+    return bytes;
+}
+
+DomainResult parse_charter(const std::string& bytes, ResearchCharter& charter) {
+    try {
+        const nlohmann::json document = nlohmann::json::parse(bytes);
+        charter.id = document.value("id", std::string());
+        charter.revision = document.value("revision", 1u);
+        charter.question = document.value("question", std::string());
+        charter.objective = document.value("objective", std::string());
+        charter.methodology = document.value("methodology", std::string());
+        charter.scope = document.value("scope", std::string());
+        charter.evidence_inclusion = document.value("evidence_inclusion", std::string());
+        charter.evidence_exclusion = document.value("evidence_exclusion", std::string());
+        charter.stopping_criteria = document.value("stopping_criteria", std::string());
+        charter.evaluator = document.value("evaluator", std::string());
+        charter.baseline = document.value("baseline", std::string());
+        charter.deliverables = document.value("deliverables", std::vector<std::string>());
+        if (document.contains("limits")) {
+            const nlohmann::json& limits = document.at("limits");
+            charter.limits.max_legs = limits.value("max_legs", 16u);
+            charter.limits.max_concurrent_legs = limits.value("max_concurrent_legs", 1u);
+            charter.limits.wall_seconds = limits.value("wall_seconds", std::uint64_t{3600});
+            charter.limits.token_budget = limits.value("token_budget", std::uint64_t{100000});
+            charter.limits.storage_bytes = limits.value("storage_bytes", std::uint64_t{64} * 1024 * 1024);
+        }
+    } catch (const std::exception&) {
+        return DomainResult::invalid("the charter document is not valid JSON");
+    }
+    return validate_charter(charter);
+}
+
+DomainResult parse_plan(const std::string& bytes, ResearchPlan& plan) {
+    try {
+        const nlohmann::json document = nlohmann::json::parse(bytes);
+        plan.revision = document.value("revision", 1u);
+        plan.base_charter_revision = document.value("base_charter_revision", 1u);
+        plan.legs.clear();
+        if (document.contains("legs") && document.at("legs").is_array()) {
+            for (const nlohmann::json& item : document.at("legs")) {
+                ResearchLeg leg;
+                leg.id = item.value("id", std::string());
+                leg.depends_on = item.value("depends_on", std::vector<std::string>());
+                leg.strategy = item.value("strategy", std::string());
+                plan.legs.push_back(std::move(leg));
+            }
+        }
+    } catch (const std::exception&) {
+        return DomainResult::invalid("the plan document is not valid JSON");
+    }
+    return DomainResult::accepted();
+}
+
+} // namespace
+
+ResearchCommands::ResearchCommands(ResearchService& service) : service_(service) {}
+
+std::string ResearchCommands::resolve_id(const std::string& arg) const {
+    return arg.empty() ? current_ : arg;
+}
+
+DomainResult ResearchCommands::remember(const std::string& id) {
+    current_ = id;
+    return DomainResult::accepted();
+}
+
+std::string ResearchCommands::status(const std::string& arg) {
+    const std::string id = resolve_id(arg);
+    if (id.empty())
+        return "error: no research session; pass an id";
+    StoredResearch stored = service_.load(id);
+    if (!stored.result.ok())
+        return "error: " + stored.result.reason;
+    remember(id);
+    return service_.status_text(*stored.session);
+}
+
+std::string ResearchCommands::legs(const std::string& arg) {
+    const std::string id = resolve_id(arg);
+    if (id.empty())
+        return "error: no research session; pass an id";
+    StoredResearch stored = service_.load(id);
+    if (!stored.result.ok())
+        return "error: " + stored.result.reason;
+    remember(id);
+    const ResearchView view = service_.view(*stored.session);
+    std::string out;
+    for (const LegView& leg : view.legs) {
+        out += "leg " + leg.id + ": " + leg_state_name(leg.state) + ", attempts " +
+               std::to_string(leg.attempts);
+        if (!leg.open_attempt_id.empty())
+            out += ", open " + leg.open_attempt_id;
+        out += "\n";
+    }
+    if (view.legs.empty())
+        out = "no plan adopted\n";
+    return out;
+}
+
+std::string ResearchCommands::inspect(const std::string& arg) {
+    const std::string id = resolve_id(arg);
+    if (id.empty())
+        return "error: no research session; pass an id";
+    StoredResearch stored = service_.load(id);
+    if (!stored.result.ok())
+        return "error: " + stored.result.reason;
+    remember(id);
+    const ResearchSession& session = *stored.session;
+    std::string out = "question: " + session.charter().question + "\n";
+    out += "objective: " + session.charter().objective + "\n";
+    out += "scope: " + session.charter().scope + "\n";
+    out += "stopping: " + session.charter().stopping_criteria + "\n";
+    out += "decisions: " + std::to_string(session.decisions().size()) + "\n";
+    if (session.proposal().has_value())
+        out += "proposal rev " + std::to_string(session.proposal()->revision) + ": " +
+               session.proposal()->summary + "\n";
+    return out;
+}
+
+std::string ResearchCommands::start(const std::string& arg) {
+    const std::vector<std::string> tokens = split(arg);
+    if (tokens.size() != 1)
+        return "error: usage: /research start <charter.json>";
+    const std::optional<std::string> bytes = read_bounded(tokens[0], kMaxCharterBytes);
+    if (!bytes.has_value())
+        return "error: the charter file is missing or too large";
+    ResearchCharter charter;
+    DomainResult parsed = parse_charter(*bytes, charter);
+    if (!parsed.ok())
+        return "error: " + parsed.reason;
+    DomainResult started = service_.start(charter);
+    if (!started.ok())
+        return "error: " + started.reason;
+    remember(charter.id);
+    StoredResearch stored = service_.load(charter.id);
+    if (!stored.result.ok())
+        return "error: " + stored.result.reason;
+    return "research " + charter.id + ": awaiting approval, digest " + stored.session->digest();
+}
+
+std::string ResearchCommands::approve(const std::string& arg) {
+    const std::vector<std::string> tokens = split(arg);
+    if (tokens.size() != 2 || current_.empty())
+        return "error: usage: /research approve <revision> <digest>";
+    std::uint32_t revision = 0;
+    try {
+        revision = static_cast<std::uint32_t>(std::stoul(tokens[0]));
+    } catch (const std::exception&) {
+        return "error: the revision is not a number";
+    }
+    DomainResult approved = service_.approve(current_, {revision, tokens[1]});
+    if (!approved.ok())
+        return "error: " + approved.reason;
+    return "approved charter revision " + std::to_string(revision);
+}
+
+std::string ResearchCommands::plan(const std::string& arg) {
+    const std::vector<std::string> tokens = split(arg);
+    if (tokens.size() != 1 || current_.empty())
+        return "error: usage: /research plan <plan.json>";
+    const std::optional<std::string> bytes = read_bounded(tokens[0], kMaxCharterBytes);
+    if (!bytes.has_value())
+        return "error: the plan file is missing or too large";
+    ResearchPlan adopted;
+    DomainResult parsed = parse_plan(*bytes, adopted);
+    if (!parsed.ok())
+        return "error: " + parsed.reason;
+    StoredResearch stored = service_.load(current_);
+    if (!stored.result.ok())
+        return "error: " + stored.result.reason;
+    const std::uint32_t expected = stored.session->plan().has_value()
+                                       ? stored.session->plan()->revision
+                                       : 0;
+    DomainResult applied = service_.adopt_plan(current_, adopted, expected);
+    if (!applied.ok())
+        return "error: " + applied.reason;
+    return "adopted plan revision " + std::to_string(adopted.revision);
+}
+
+std::string ResearchCommands::run(const std::string& arg) {
+    const std::string id = resolve_id(arg);
+    if (id.empty())
+        return "error: no research session; pass an id";
+    DomainResult started = service_.start_execution(id);
+    if (!started.ok())
+        return "error: " + started.reason;
+    remember(id);
+    return "research " + id + " is executing";
+}
+
+std::string ResearchCommands::pause(const std::string& arg) {
+    const std::string id = resolve_id(arg);
+    if (id.empty())
+        return "error: no research session; pass an id";
+    DomainResult paused = service_.pause(id);
+    if (!paused.ok())
+        return "error: " + paused.reason;
+    remember(id);
+    return "research " + id + " is paused";
+}
+
+std::string ResearchCommands::resume(const std::string& arg) {
+    const std::string id = resolve_id(arg);
+    if (id.empty())
+        return "error: no research session; pass an id";
+    DomainResult resumed = service_.resume(id);
+    if (!resumed.ok())
+        return "error: " + resumed.reason;
+    remember(id);
+    return "research " + id + " resumed";
+}
+
+std::string ResearchCommands::cancel(const std::string& arg) {
+    if (current_.empty())
+        return "error: no research session; pass an id";
+    DomainResult cancelled = service_.cancel(current_, arg);
+    if (!cancelled.ok())
+        return "error: " + cancelled.reason;
+    return "research " + current_ + " cancelled";
+}
+
+std::string ResearchCommands::export_session(const std::string& arg) {
+    const std::vector<std::string> tokens = split(arg);
+    if (tokens.size() != 1 || current_.empty())
+        return "error: usage: /research export <dir>";
+    DomainResult exported = service_.export_session(current_, tokens[0]);
+    if (!exported.ok())
+        return "error: " + exported.reason;
+    return "exported " + current_ + " to " + tokens[0];
+}
+
+ResearchView ResearchCommands::current_view(std::size_t finding_limit) const {
+    if (current_.empty())
+        return ResearchView{};
+    StoredResearch stored = service_.load(current_);
+    if (!stored.result.ok())
+        return ResearchView{};
+    return service_.view(*stored.session, finding_limit);
+}
+
+} // namespace agent::plugins::research

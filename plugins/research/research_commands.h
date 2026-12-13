@@ -1,0 +1,46 @@
+#ifndef AGENT_PLUGINS_RESEARCH_COMMANDS_H
+#define AGENT_PLUGINS_RESEARCH_COMMANDS_H
+
+// The text surface behind /research. Each handler is one command leaf: it
+// parses its own argument, performs exactly one service operation and returns
+// the text the host prints. No UI, no model, no clock. The plugin binds these
+// to CommandSpec handlers; tests call them directly.
+
+#include "plugins/research/research_service.h"
+
+#include <string>
+
+namespace agent::plugins::research {
+
+class ResearchCommands {
+public:
+    explicit ResearchCommands(ResearchService& service);
+
+    std::string status(const std::string& arg);
+    std::string legs(const std::string& arg);
+    std::string inspect(const std::string& arg);
+    std::string start(const std::string& arg);
+    std::string approve(const std::string& arg);
+    std::string plan(const std::string& arg);
+    std::string run(const std::string& arg);
+    std::string pause(const std::string& arg);
+    std::string resume(const std::string& arg);
+    std::string cancel(const std::string& arg);
+    std::string export_session(const std::string& arg);
+
+    // The session the panel and status segment describe: the one the last
+    // command opened, or the id persisted as current.
+    const std::string& current_id() const noexcept { return current_; }
+    ResearchView current_view(std::size_t finding_limit = kDefaultFindingLimit) const;
+
+private:
+    std::string resolve_id(const std::string& arg) const;
+    DomainResult remember(const std::string& id);
+
+    ResearchService& service_;
+    std::string current_;
+};
+
+} // namespace agent::plugins::research
+
+#endif // AGENT_PLUGINS_RESEARCH_COMMANDS_H

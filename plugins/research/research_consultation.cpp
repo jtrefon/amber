@@ -22,22 +22,6 @@ std::string clipped(std::string text, std::size_t max_bytes) {
     return text;
 }
 
-const char* state_name(ResearchState state) {
-    static constexpr const char* kNames[] = {"draft",     "awaiting charter approval",
-                                             "active",    "awaiting decision",
-                                             "paused",    "interrupted",
-                                             "completed", "failed",
-                                             "cancelled"};
-    return kNames[static_cast<std::size_t>(state)];
-}
-
-const char* leg_state_name(LegState state) {
-    static constexpr const char* kNames[] = {
-        "pending", "ready", "running", "succeeded", "failed", "blocked",
-    };
-    return kNames[static_cast<std::size_t>(state)];
-}
-
 void append_charter(std::ostringstream& out, const ResearchCharter& charter) {
     out << "Question: " << charter.question << "\n";
     out << "Objective: " << charter.objective << "\n";
