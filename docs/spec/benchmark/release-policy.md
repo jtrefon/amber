@@ -37,9 +37,10 @@ and it cannot later qualify a release as evidence of non-regression. The
 release workflow invokes the gate without that flag; recording a first baseline
 is a deliberate maintainer action, never a workflow default.
 
-## Known limit
+## Recording a first baseline
 
-The release workflow (`release.yml`) currently exposes only the standard gate
-path, so a first baseline is recorded outside it and the release record must
-name that action. Closing this gap — an explicit, approved first-baseline
-workflow input — remains open under #774.
+A first baseline is recorded only by an explicit action: a `workflow_dispatch`
+of the release workflow with `initial_baseline` selected, or
+`make bench-release-check BENCH_INITIAL_BASELINE=1`. A tag push never selects
+it. The maintainer records the approval with the run, and the gate labels the
+result *non-regression not proven*.
