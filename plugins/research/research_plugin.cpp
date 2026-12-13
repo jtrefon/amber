@@ -85,6 +85,8 @@ nlohmann::json research_subtree() {
         "start": {"help": "Create a session from a charter file", "man": "Usage: /research start <charter.json>"},
         "approve": {"help": "Approve the charter at a revision", "man": "Usage: /research approve <revision> <digest>"},
         "plan": {"help": "Adopt a plan file", "man": "Usage: /research plan <plan.json>"},
+        "propose": {"help": "Submit a revisioned proposal", "man": "Usage: /research propose <proposal.json>"},
+        "decide": {"help": "Accept or reject the pending proposal", "man": "Usage: /research decide <revision> accept|reject <reason>"},
         "run": {"help": "Start execution of the adopted plan", "man": "Usage: /research run [id]"},
         "pause": {"help": "Pause at the next safe point", "man": "Usage: /research pause [id]"},
         "resume": {"help": "Resume a paused session", "man": "Usage: /research resume [id]"},
@@ -116,6 +118,8 @@ CommandSpec ResearchPlugin::command_spec() {
     spec.handlers["start"] = bind(&research::ResearchCommands::start);
     spec.handlers["approve"] = bind(&research::ResearchCommands::approve);
     spec.handlers["plan"] = bind(&research::ResearchCommands::plan);
+    spec.handlers["propose"] = bind(&research::ResearchCommands::propose);
+    spec.handlers["decide"] = bind(&research::ResearchCommands::decide);
     spec.handlers["run"] = bind(&research::ResearchCommands::run);
     spec.handlers["pause"] = bind(&research::ResearchCommands::pause);
     spec.handlers["resume"] = bind(&research::ResearchCommands::resume);

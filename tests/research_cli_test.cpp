@@ -68,6 +68,19 @@ int run(const std::vector<std::string>& args, const fs::path& root, std::string&
     return rc;
 }
 
+nlohmann::json proposal_document() {
+    nlohmann::json charter = charter_document();
+    charter["revision"] = 2;
+    charter["scope"] = "Read the fixture only.";
+    return {{"revision", 1},
+            {"base_charter_revision", 1},
+            {"summary", "Narrow the scope"},
+            {"charter", charter},
+            {"impact", "Fewer runs to compare."},
+            {"alternatives", {"Keep the current scope"}},
+            {"objections", {"None observed"}}};
+}
+
 std::string digest_of(const fs::path& root, const std::string& id) {
     ResearchService service(root);
     return service.load(id).session->digest();
@@ -149,4 +162,34 @@ TEST(research_cli_export_and_input_errors) {
         3);
     ASSERT_EQ(run({"start", "--charter", (temp.root / "missing.json").string()}, temp.root, out),
               2);
+}
+
+TEST(research_cli_propose_and_decide) {
+    TempRoot temp;
+    std::string out;
+    const std::string charter = temp.write("charter.json", charter_document()).string();
+    ASSERT_EQ(run({"start", "--charter", charter}, temp.root, out), 0);
+    const std::string digest = digest_of(temp.root, "res-cache-prefill");
+    ASSERT_EQ(run({"approve", "--research-id", "res-cache-prefill", "--revision", "1", "--digest",
+                   digest},
+                  temp.root, out),
+              0);
+    nlohmann::json stale = proposal_document();
+    stale["base_charter_revision"] = 0;
+    const std::string stale_file = temp.write("stale.json", stale).string();
+    ASSERT_EQ(run({"propose", "--research-id", "res-cache-prefill", "--proposal", stale_file},
+                  temp.root, out),
+              4);
+    const std::string proposal = temp.write("proposal.json", proposal_document()).string();
+    ASSERT_EQ(run({"propose", "--research-id", "res-cache-prefill", "--proposal", proposal},
+                  temp.root, out),
+              0);
+    ASSERT_EQ(run({"decide", "--research-id", "res-cache-prefill", "--revision", "1", "--accept",
+                   "--reason", "narrowed"},
+                  temp.root, out),
+              0);
+    ASSERT_EQ(run({"decide", "--research-id", "res-cache-prefill", "--revision", "1", "--reject",
+                   "--reason", "not now"},
+                  temp.root, out),
+              3);
 }

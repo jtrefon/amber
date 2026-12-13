@@ -19,6 +19,7 @@ namespace agent::plugins::research {
 // used, and neither invents a value the file did not carry.
 DomainResult parse_charter_json(std::string_view bytes, ResearchCharter& charter);
 DomainResult parse_plan_json(std::string_view bytes, ResearchPlan& plan);
+DomainResult parse_proposal_json(std::string_view bytes, ResearchProposal& proposal);
 std::optional<std::string> read_bounded_file(const std::string& path, std::size_t cap);
 
 class ResearchCommands {
@@ -31,6 +32,8 @@ public:
     std::string start(const std::string& arg);
     std::string approve(const std::string& arg);
     std::string plan(const std::string& arg);
+    std::string propose(const std::string& arg);
+    std::string decide(const std::string& arg);
     std::string run(const std::string& arg);
     std::string pause(const std::string& arg);
     std::string resume(const std::string& arg);

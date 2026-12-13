@@ -31,12 +31,15 @@ struct Options {
     std::string id;
     std::string charter;
     std::string plan;
+    std::string proposal;
     std::string digest;
     std::string reason;
     std::string to;
     std::string json_out;
     std::uint32_t revision = 0;
     bool have_revision = false;
+    bool accept = false;
+    bool reject = false;
 };
 
 int exit_code(const DomainResult& result) {
@@ -71,6 +74,8 @@ void apply_text_option(Options& options, const std::string& flag, const std::str
         options.charter = value;
     else if (flag == "--plan")
         options.plan = value;
+    else if (flag == "--proposal")
+        options.proposal = value;
     else if (flag == "--digest")
         options.digest = value;
     else if (flag == "--reason")
@@ -83,7 +88,8 @@ void apply_text_option(Options& options, const std::string& flag, const std::str
 
 bool is_text_option(const std::string& flag) {
     return flag == "--research-id" || flag == "--charter" || flag == "--plan" ||
-           flag == "--digest" || flag == "--reason" || flag == "--to" || flag == "--json-out";
+           flag == "--proposal" || flag == "--digest" || flag == "--reason" || flag == "--to" ||
+           flag == "--json-out";
 }
 
 bool apply_revision(Options& options, const std::string& value, std::ostream& err) {
@@ -106,6 +112,14 @@ std::optional<Options> parse_options(const std::vector<std::string>& args, std::
     options.verb = args[0];
     for (std::size_t i = 1; i < args.size(); ++i) {
         const std::string& flag = args[i];
+        if (flag == "--accept") {
+            options.accept = true;
+            continue;
+        }
+        if (flag == "--reject") {
+            options.reject = true;
+            continue;
+        }
         const std::optional<std::string> value = take_value(args, i, err);
         if (!value.has_value())
             return std::nullopt;
@@ -310,6 +324,52 @@ int adopt_plan(ResearchService& service, const Options& options, std::ostream& o
     return kOk;
 }
 
+int propose(ResearchService& service, const Options& options, std::ostream& out,
+            std::ostream& err) {
+    if (!require_id(options, err))
+        return kInvalid;
+    if (options.proposal.empty()) {
+        err << "error: --proposal is required\n";
+        return kInvalid;
+    }
+    const std::optional<std::string> bytes = read_bounded_file(options.proposal, kMaxCharterBytes);
+    if (!bytes.has_value()) {
+        err << "error: the proposal file is missing or too large\n";
+        return kInvalid;
+    }
+    ResearchProposal proposal;
+    const DomainResult parsed = parse_proposal_json(*bytes, proposal);
+    if (!parsed.ok()) {
+        err << "error: " << parsed.reason << "\n";
+        return exit_code(parsed);
+    }
+    const DomainResult submitted = service.propose(options.id, proposal);
+    if (!submitted.ok()) {
+        err << "error: " << submitted.reason << "\n";
+        return exit_code(submitted);
+    }
+    out << "proposed revision " << proposal.revision << "\n";
+    return kOk;
+}
+
+int decide(ResearchService& service, const Options& options, std::ostream& out, std::ostream& err) {
+    if (!require_id(options, err))
+        return kInvalid;
+    if (!options.have_revision || options.accept == options.reject || options.reason.empty()) {
+        err << "error: --revision, --reason and exactly one of --accept/--reject are required\n";
+        return kInvalid;
+    }
+    const DomainResult recorded =
+        service.decide(options.id, {options.revision, options.accept, options.reason});
+    if (!recorded.ok()) {
+        err << "error: " << recorded.reason << "\n";
+        return exit_code(recorded);
+    }
+    out << "decision recorded: " << (options.accept ? "accepted" : "rejected") << " revision "
+        << options.revision << "\n";
+    return kOk;
+}
+
 int export_session(ResearchService& service, const Options& options, std::ostream& out,
                    std::ostream& err) {
     if (!require_id(options, err))
@@ -348,19 +408,8 @@ int control(ResearchService& service, const Options& options, std::ostream& out,
     return kOk;
 }
 
-} // namespace
-
-int run_research_cli(const std::vector<std::string>& args, std::ostream& out, std::ostream& err,
-                     std::string root) {
-    const std::optional<Options> parsed = parse_options(args, err);
-    if (!parsed.has_value())
-        return kInvalid;
-    const Options& options = *parsed;
-    const std::filesystem::path research_root = resolve_root(root);
-    std::error_code ignored;
-    std::filesystem::create_directories(research_root, ignored);
-    ResearchService service(research_root);
-
+int dispatch(ResearchService& service, const Options& options, std::ostream& out,
+             std::ostream& err) {
     if (options.verb == "status" || options.verb == "legs")
         return status_or_legs(service, options, options.verb == "legs", out, err);
     if (options.verb == "inspect")
@@ -371,6 +420,10 @@ int run_research_cli(const std::vector<std::string>& args, std::ostream& out, st
         return approve(service, options, out, err);
     if (options.verb == "plan")
         return adopt_plan(service, options, out, err);
+    if (options.verb == "propose")
+        return propose(service, options, out, err);
+    if (options.verb == "decide")
+        return decide(service, options, out, err);
     if (options.verb == "export")
         return export_session(service, options, out, err);
     if (options.verb == "run" || options.verb == "pause" || options.verb == "resume" ||
@@ -378,6 +431,20 @@ int run_research_cli(const std::vector<std::string>& args, std::ostream& out, st
         return control(service, options, out, err);
     err << "error: unknown research verb: " << options.verb << "\n";
     return kInvalid;
+}
+
+} // namespace
+
+int run_research_cli(const std::vector<std::string>& args, std::ostream& out, std::ostream& err,
+                     std::string root) {
+    const std::optional<Options> parsed = parse_options(args, err);
+    if (!parsed.has_value())
+        return kInvalid;
+    const std::filesystem::path research_root = resolve_root(root);
+    std::error_code ignored;
+    std::filesystem::create_directories(research_root, ignored);
+    ResearchService service(research_root);
+    return dispatch(service, *parsed, out, err);
 }
 
 } // namespace agent

@@ -31,30 +31,37 @@ std::optional<std::string> read_bounded_file(const std::string& path, std::size_
     return bytes;
 }
 
+namespace {
+
+void fill_charter(const nlohmann::json& document, ResearchCharter& charter) {
+    charter.id = document.value("id", std::string());
+    charter.revision = document.value("revision", 1u);
+    charter.question = document.value("question", std::string());
+    charter.objective = document.value("objective", std::string());
+    charter.methodology = document.value("methodology", std::string());
+    charter.scope = document.value("scope", std::string());
+    charter.evidence_inclusion = document.value("evidence_inclusion", std::string());
+    charter.evidence_exclusion = document.value("evidence_exclusion", std::string());
+    charter.stopping_criteria = document.value("stopping_criteria", std::string());
+    charter.evaluator = document.value("evaluator", std::string());
+    charter.baseline = document.value("baseline", std::string());
+    charter.deliverables = document.value("deliverables", std::vector<std::string>());
+    if (document.contains("limits")) {
+        const nlohmann::json& limits = document.at("limits");
+        charter.limits.max_legs = limits.value("max_legs", 16u);
+        charter.limits.max_concurrent_legs = limits.value("max_concurrent_legs", 1u);
+        charter.limits.wall_seconds = limits.value("wall_seconds", std::uint64_t{3600});
+        charter.limits.token_budget = limits.value("token_budget", std::uint64_t{100000});
+        charter.limits.storage_bytes =
+            limits.value("storage_bytes", std::uint64_t{64} * 1024 * 1024);
+    }
+}
+
+} // namespace
+
 DomainResult parse_charter_json(std::string_view bytes, ResearchCharter& charter) {
     try {
-        const nlohmann::json document = nlohmann::json::parse(bytes);
-        charter.id = document.value("id", std::string());
-        charter.revision = document.value("revision", 1u);
-        charter.question = document.value("question", std::string());
-        charter.objective = document.value("objective", std::string());
-        charter.methodology = document.value("methodology", std::string());
-        charter.scope = document.value("scope", std::string());
-        charter.evidence_inclusion = document.value("evidence_inclusion", std::string());
-        charter.evidence_exclusion = document.value("evidence_exclusion", std::string());
-        charter.stopping_criteria = document.value("stopping_criteria", std::string());
-        charter.evaluator = document.value("evaluator", std::string());
-        charter.baseline = document.value("baseline", std::string());
-        charter.deliverables = document.value("deliverables", std::vector<std::string>());
-        if (document.contains("limits")) {
-            const nlohmann::json& limits = document.at("limits");
-            charter.limits.max_legs = limits.value("max_legs", 16u);
-            charter.limits.max_concurrent_legs = limits.value("max_concurrent_legs", 1u);
-            charter.limits.wall_seconds = limits.value("wall_seconds", std::uint64_t{3600});
-            charter.limits.token_budget = limits.value("token_budget", std::uint64_t{100000});
-            charter.limits.storage_bytes =
-                limits.value("storage_bytes", std::uint64_t{64} * 1024 * 1024);
-        }
+        fill_charter(nlohmann::json::parse(bytes), charter);
     } catch (const std::exception&) {
         return DomainResult::invalid("the charter document is not valid JSON");
     }
@@ -80,6 +87,24 @@ DomainResult parse_plan_json(std::string_view bytes, ResearchPlan& plan) {
         return DomainResult::invalid("the plan document is not valid JSON");
     }
     return DomainResult::accepted();
+}
+
+DomainResult parse_proposal_json(std::string_view bytes, ResearchProposal& proposal) {
+    try {
+        const nlohmann::json document = nlohmann::json::parse(bytes);
+        proposal.revision = document.value("revision", 0u);
+        proposal.base_charter_revision = document.value("base_charter_revision", 0u);
+        proposal.summary = document.value("summary", std::string());
+        if (!document.contains("charter"))
+            return DomainResult::invalid("a proposal needs a charter");
+        fill_charter(document.at("charter"), proposal.charter);
+        proposal.impact = document.value("impact", std::string());
+        proposal.alternatives = document.value("alternatives", std::vector<std::string>());
+        proposal.objections = document.value("objections", std::vector<std::string>());
+    } catch (const std::exception&) {
+        return DomainResult::invalid("the proposal document is not valid JSON");
+    }
+    return validate_charter(proposal.charter);
 }
 
 ResearchCommands::ResearchCommands(ResearchService& service) : service_(service) {}
@@ -203,6 +228,53 @@ std::string ResearchCommands::plan(const std::string& arg) {
     if (!applied.ok())
         return "error: " + applied.reason;
     return "adopted plan revision " + std::to_string(adopted.revision);
+}
+
+std::string ResearchCommands::propose(const std::string& arg) {
+    const std::vector<std::string> tokens = split(arg);
+    if (tokens.size() != 1 || current_.empty())
+        return "error: usage: /research propose <proposal.json>";
+    const std::optional<std::string> bytes = read_bounded_file(tokens[0], kMaxCharterBytes);
+    if (!bytes.has_value())
+        return "error: the proposal file is missing or too large";
+    ResearchProposal proposal;
+    DomainResult parsed = parse_proposal_json(*bytes, proposal);
+    if (!parsed.ok())
+        return "error: " + parsed.reason;
+    DomainResult submitted = service_.propose(current_, proposal);
+    if (!submitted.ok())
+        return "error: " + submitted.reason;
+    return "proposed revision " + std::to_string(proposal.revision);
+}
+
+std::string ResearchCommands::decide(const std::string& arg) {
+    const std::vector<std::string> tokens = split(arg);
+    if (tokens.size() < 3 || current_.empty())
+        return "error: usage: /research decide <revision> accept|reject <reason>";
+    std::uint32_t revision = 0;
+    try {
+        revision = static_cast<std::uint32_t>(std::stoul(tokens[0]));
+    } catch (const std::exception&) {
+        return "error: the revision is not a number";
+    }
+    bool accepted = false;
+    if (tokens[1] == "reject")
+        accepted = false;
+    else if (tokens[1] == "accept")
+        accepted = true;
+    else
+        return "error: the decision must be accept or reject";
+    std::string rationale;
+    for (std::size_t i = 2; i < tokens.size(); ++i) {
+        if (!rationale.empty())
+            rationale += " ";
+        rationale += tokens[i];
+    }
+    DomainResult recorded = service_.decide(current_, {revision, accepted, rationale});
+    if (!recorded.ok())
+        return "error: " + recorded.reason;
+    return std::string("decision recorded: ") + (accepted ? "accepted" : "rejected") +
+           " revision " + std::to_string(revision);
 }
 
 std::string ResearchCommands::run(const std::string& arg) {

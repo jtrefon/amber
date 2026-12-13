@@ -56,6 +56,19 @@ nlohmann::json plan_document() {
     return {{"revision", 1}, {"base_charter_revision", 1}, {"legs", legs}};
 }
 
+nlohmann::json proposal_document() {
+    nlohmann::json charter = charter_document();
+    charter["revision"] = 2;
+    charter["scope"] = "Read the fixture only.";
+    return {{"revision", 1},
+            {"base_charter_revision", 1},
+            {"summary", "Narrow the scope"},
+            {"charter", charter},
+            {"impact", "Fewer runs to compare."},
+            {"alternatives", {"Keep the current scope"}},
+            {"objections", {"None observed"}}};
+}
+
 } // namespace
 
 TEST(research_commands_start_reports_the_digest) {
@@ -111,4 +124,20 @@ TEST(research_commands_inspect_and_export) {
     ASSERT_TRUE(commands.export_session(dir.string()).find("exported") != std::string::npos);
     ASSERT_TRUE(fs::exists(dir / "res-cache-prefill-status.txt"));
     ASSERT_TRUE(commands.export_session(dir.string()).rfind("error:", 0) == 0);
+}
+
+TEST(research_commands_propose_and_decide) {
+    TempRoot temp;
+    ResearchService service(temp.root);
+    ResearchCommands commands(service);
+    ASSERT_TRUE(commands.start(temp.write("charter.json", charter_document()).string())
+                    .find("awaiting approval") != std::string::npos);
+    const std::string digest = service.load("res-cache-prefill").session->digest();
+    ASSERT_TRUE(commands.approve("1 " + digest) == "approved charter revision 1");
+    ASSERT_TRUE(commands.propose(temp.write("proposal.json", proposal_document()).string()) ==
+                "proposed revision 1");
+    ASSERT_TRUE(service.load("res-cache-prefill").session->state() ==
+                ResearchState::AwaitingDecision);
+    ASSERT_TRUE(commands.decide("1 accept narrowed").find("accepted") != std::string::npos);
+    ASSERT_EQ(service.load("res-cache-prefill").session->charter().revision, 2u);
 }
