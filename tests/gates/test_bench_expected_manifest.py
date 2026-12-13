@@ -113,5 +113,90 @@ class ExpectedManifestTest(unittest.TestCase):
         self.assertEqual(manifest["expected_revision"], "abc123")
 
 
+gate_check = load("bench_release_check")
+
+
+def gate_artifact(manifest, engine="0.9.0"):
+    """A gate-shaped artifact whose corpus is the generated manifest's."""
+    from test_bench_release_check import artifact
+
+    corpus = {
+        key: manifest[key]
+        for key in (
+            "manifest_version",
+            "kind",
+            "engine_version",
+            "binary_sha256",
+            "corpus_sha256",
+            "entries",
+            "selection",
+        )
+    }
+    build = {
+        "engine_version": engine,
+        "binary_sha256": manifest["binary_sha256"],
+        "source_revision": manifest["expected_revision"],
+        "source_dirty": False,
+        "source_observed": True,
+        "attestation": "binary-digest",
+    }
+    return artifact(engine=engine, scenarios=1, manifest=corpus, build=build)
+
+
+class GeneratedManifestEndToEndTest(unittest.TestCase):
+    """The generator's manifest is the gate's oracle: hermetic, no inference."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = Path(self.tmp.name)
+        self.binary = fake_binary(self.dir)
+        self.profiles = self.dir / "profiles.json"
+        self.profiles.write_text(
+            json.dumps({"release": {"model": "m", "temperature": 0.2}}),
+            encoding="utf-8",
+        )
+        self.manifest = gate.generate(self.binary, "0.9.0", "release", self.profiles)
+        self.results = self.dir / "results"
+        self.results.mkdir()
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def check(self, data):
+        (self.results / "run.json").write_text(json.dumps(data), encoding="utf-8")
+        return gate_check.check(
+            self.results,
+            "0.9.0",
+            min_scenarios=1,
+            comparable_floor=0,
+            initial_baseline=True,
+            expected_manifest=self.manifest,
+        )
+
+    def test_generated_manifest_passes_the_gate(self):
+        report = self.check(gate_artifact(self.manifest))
+        self.assertEqual(report.code, 0, "\n".join(report.lines))
+
+    def test_mutated_corpus_digest_fails(self):
+        data = gate_artifact(self.manifest)
+        data["corpus"]["corpus_sha256"] = "f" * 64
+        self.assertEqual(self.check(data).code, 1)
+
+    def test_mutated_row_identity_fails(self):
+        data = gate_artifact(self.manifest)
+        data["scenarios"][0]["id"] = "tools/other"
+        self.assertEqual(self.check(data).code, 1)
+
+    def test_mutated_binary_digest_fails(self):
+        data = gate_artifact(self.manifest)
+        data["build"]["binary_sha256"] = "9" * 64
+        self.assertEqual(self.check(data).code, 1)
+
+    def test_mutated_engine_version_fails(self):
+        data = gate_artifact(self.manifest)
+        data["engine_version"] = "0.9.1"
+        self.assertEqual(self.check(data).code, 1)
+
+
 if __name__ == "__main__":
     unittest.main()
