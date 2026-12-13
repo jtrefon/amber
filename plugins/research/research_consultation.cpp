@@ -60,13 +60,14 @@ void append_view(std::ostringstream& out, const ResearchView& view) {
         << " tokens reserved; storage " << view.budget.storage_budget << " bytes\n";
     out << "Decisions: " << view.status.decision_count << "\n";
     for (const LegView& leg : view.legs) {
-        out << "Leg " << leg.id << ": " << leg_state_name(leg.state) << ", attempts "
-            << leg.attempts;
+        std::string line = "Leg " + leg.id + ": " + leg_state_name(leg.state) + ", attempts " +
+                           std::to_string(leg.attempts);
         if (!leg.open_attempt_id.empty())
-            out << ", open " << leg.open_attempt_id;
+            line += ", open " + leg.open_attempt_id;
         for (const std::string& dependency : leg.depends_on)
-            out << ", needs " << dependency;
-        out << "\n";
+            line += ", needs " + dependency;
+        line += "\n";
+        out.write(line.data(), static_cast<std::streamsize>(line.size()));
     }
 }
 
