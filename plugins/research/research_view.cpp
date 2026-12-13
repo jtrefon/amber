@@ -151,20 +151,14 @@ ResearchView build_view(const ResearchSession& session, const AttemptLedger& att
 }
 
 const char* state_name(ResearchState state) noexcept {
-    static constexpr const char* kNames[] = {"draft",
-                                             "awaiting approval",
-                                             "active",
-                                             "awaiting decision",
-                                             "paused",
-                                             "interrupted",
-                                             "completed",
-                                             "failed",
-                                             "cancelled"};
+    static constexpr const char* kNames[] = {
+        "draft",       "awaiting approval", "active", "awaiting decision", "paused",
+        "interrupted", "completed",         "failed", "cancelled"};
     return kNames[static_cast<std::size_t>(state)];
 }
 
 const char* leg_state_name(LegState state) noexcept {
-    static constexpr const char* kNames[] = {"pending", "ready", "running",
+    static constexpr const char* kNames[] = {"pending",   "ready",  "running",
                                              "succeeded", "failed", "blocked"};
     return kNames[static_cast<std::size_t>(state)];
 }

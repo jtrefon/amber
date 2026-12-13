@@ -55,7 +55,8 @@ nlohmann::json charter_document() {
 nlohmann::json plan_document() {
     nlohmann::json legs = nlohmann::json::array();
     legs.push_back({{"id", "leg-baseline"}, {"strategy", "fixture"}});
-    legs.push_back({{"id", "leg-candidate"}, {"strategy", "fixture"}, {"depends_on", {"leg-baseline"}}});
+    legs.push_back(
+        {{"id", "leg-candidate"}, {"strategy", "fixture"}, {"depends_on", {"leg-baseline"}}});
     return {{"revision", 1}, {"base_charter_revision", 1}, {"legs", legs}};
 }
 
@@ -82,8 +83,9 @@ TEST(research_cli_start_status_and_json_envelope) {
     ASSERT_TRUE(out.find("awaiting approval") != std::string::npos);
     ASSERT_EQ(run({"status", "--research-id", "res-cache-prefill"}, temp.root, out), 0);
     ASSERT_TRUE(out.find("awaiting approval") != std::string::npos);
-    ASSERT_EQ(run({"status", "--research-id", "res-cache-prefill", "--json-out", "-"}, temp.root, out),
-              0);
+    ASSERT_EQ(
+        run({"status", "--research-id", "res-cache-prefill", "--json-out", "-"}, temp.root, out),
+        0);
     const nlohmann::json view = nlohmann::json::parse(out);
     ASSERT_TRUE(view.at("state") == "awaiting approval");
     ASSERT_EQ(view.at("charter_revision").get<std::uint32_t>(), 1u);
@@ -119,13 +121,14 @@ TEST(research_cli_plan_run_pause_resume_cancel) {
                   temp.root, out),
               0);
     const std::string plan = temp.write("plan.json", plan_document()).string();
-    ASSERT_EQ(run({"plan", "--research-id", "res-cache-prefill", "--plan", plan}, temp.root, out), 0);
+    ASSERT_EQ(run({"plan", "--research-id", "res-cache-prefill", "--plan", plan}, temp.root, out),
+              0);
     ASSERT_EQ(run({"run", "--research-id", "res-cache-prefill"}, temp.root, out), 0);
     ASSERT_EQ(run({"pause", "--research-id", "res-cache-prefill"}, temp.root, out), 0);
     ASSERT_EQ(run({"resume", "--research-id", "res-cache-prefill"}, temp.root, out), 0);
-    ASSERT_EQ(run({"cancel", "--research-id", "res-cache-prefill", "--reason", "stop"}, temp.root,
-                  out),
-              0);
+    ASSERT_EQ(
+        run({"cancel", "--research-id", "res-cache-prefill", "--reason", "stop"}, temp.root, out),
+        0);
     ASSERT_EQ(run({"legs", "--research-id", "res-cache-prefill"}, temp.root, out), 0);
     ASSERT_TRUE(out.find("leg leg-baseline") != std::string::npos);
 }
@@ -137,12 +140,13 @@ TEST(research_cli_export_and_input_errors) {
     ASSERT_EQ(run({"start", "--charter", charter}, temp.root, out), 0);
     const fs::path dir = temp.root / "export";
     fs::create_directories(dir);
-    ASSERT_EQ(run({"export", "--research-id", "res-cache-prefill", "--to", dir.string()}, temp.root,
-                  out),
-              0);
+    ASSERT_EQ(
+        run({"export", "--research-id", "res-cache-prefill", "--to", dir.string()}, temp.root, out),
+        0);
     ASSERT_TRUE(fs::exists(dir / "res-cache-prefill-status.txt"));
-    ASSERT_EQ(run({"export", "--research-id", "res-cache-prefill", "--to", dir.string()}, temp.root,
-                  out),
-              3);
-    ASSERT_EQ(run({"start", "--charter", (temp.root / "missing.json").string()}, temp.root, out), 2);
+    ASSERT_EQ(
+        run({"export", "--research-id", "res-cache-prefill", "--to", dir.string()}, temp.root, out),
+        3);
+    ASSERT_EQ(run({"start", "--charter", (temp.root / "missing.json").string()}, temp.root, out),
+              2);
 }

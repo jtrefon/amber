@@ -31,7 +31,8 @@ public:
     DomainResult approve(std::string_view id, CharterApproval approval);
     DomainResult propose(std::string_view id, ResearchProposal proposal);
     DomainResult decide(std::string_view id, ResearchDecision decision);
-    DomainResult adopt_plan(std::string_view id, ResearchPlan plan, std::uint32_t expected_revision);
+    DomainResult adopt_plan(std::string_view id, ResearchPlan plan,
+                            std::uint32_t expected_revision);
     DomainResult start_execution(std::string_view id);
     DomainResult pause(std::string_view id);
     DomainResult resume(std::string_view id);
@@ -47,7 +48,8 @@ public:
     DomainResult export_session(std::string_view id, const std::filesystem::path& dir) const;
 
 private:
-    DomainResult mutate(std::string_view id, const std::function<DomainResult(ResearchSession&)>& op);
+    DomainResult mutate(std::string_view id,
+                        const std::function<DomainResult(ResearchSession&)>& op);
 
     std::filesystem::path root_;
     ResearchStore store_;

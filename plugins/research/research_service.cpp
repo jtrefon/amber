@@ -6,9 +6,7 @@
 #include <utility>
 
 namespace agent::plugins::research {
-namespace {
-
-} // namespace
+namespace {} // namespace
 
 ResearchService::ResearchService(std::filesystem::path root)
     : root_(std::move(root)), store_(root_) {}
@@ -72,9 +70,12 @@ DomainResult ResearchService::cancel(std::string_view id, std::string reason) {
     return mutate(id, [reason](ResearchSession& session) { return session.cancel(reason); });
 }
 
-StoredResearch ResearchService::load(std::string_view id) const { return store_.load(id); }
+StoredResearch ResearchService::load(std::string_view id) const {
+    return store_.load(id);
+}
 
-ResearchView ResearchService::view(const ResearchSession& session, std::size_t finding_limit) const {
+ResearchView ResearchService::view(const ResearchSession& session,
+                                   std::size_t finding_limit) const {
     return build_view(session, AttemptLedger(root_), EvidenceLedger(root_), finding_limit);
 }
 

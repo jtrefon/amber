@@ -51,7 +51,8 @@ nlohmann::json charter_document() {
 nlohmann::json plan_document() {
     nlohmann::json legs = nlohmann::json::array();
     legs.push_back({{"id", "leg-baseline"}, {"strategy", "fixture"}});
-    legs.push_back({{"id", "leg-candidate"}, {"strategy", "fixture"}, {"depends_on", {"leg-baseline"}}});
+    legs.push_back(
+        {{"id", "leg-candidate"}, {"strategy", "fixture"}, {"depends_on", {"leg-baseline"}}});
     return {{"revision", 1}, {"base_charter_revision", 1}, {"legs", legs}};
 }
 
