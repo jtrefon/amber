@@ -14,9 +14,16 @@
 namespace agent {
 
 namespace {
-// Tolerant numeric parsing: one bad value skips that key (default kept) and
-// is reported in Config::warnings — it must never abort startup or discard
-// the whole config file.
+
+const char* mode_name(AgentMode mode) noexcept {
+    static constexpr const char* kNames[] = {
+        "read",
+        "write",
+        "yolo",
+    };
+    return kNames[static_cast<std::size_t>(mode)];
+}
+
 bool parse_num(const std::string& key, const std::string& val, std::vector<std::string>& warnings,
                long& out) {
     try {
@@ -185,8 +192,39 @@ void apply_sampling_keys(Config& c, const std::string& key, const std::string& v
     }
 }
 
+void apply_mode_key(Config& c, const std::string& val, std::vector<std::string>& warnings) {
+    if (val == "read") {
+        c.mode = AgentMode::Read;
+        return;
+    }
+    if (val == "write") {
+        c.mode = AgentMode::Write;
+        return;
+    }
+    if (val == "yolo") {
+        c.mode = AgentMode::Yolo;
+        return;
+    }
+    warnings.push_back("mode: expected read|write|yolo, got '" + val + "'");
+}
+
+bool apply_policy_keys(Config& c, const std::string& key, const std::string& val,
+                       std::vector<std::string>& warnings) {
+    if (key == "policy_approval") {
+        c.policy_approval = parse_bool(val);
+        return true;
+    }
+    if (key == "mode") {
+        apply_mode_key(c, val, warnings);
+        return true;
+    }
+    return false;
+}
+
 void apply_agent_keys(Config& c, const std::string& key, const std::string& val,
                       std::vector<std::string>& warnings) {
+    if (apply_policy_keys(c, key, val, warnings))
+        return;
     if (key == "max_tool_iterations")
         parse_int(key, val, warnings, c.max_tool_iterations);
     else if (key == "subagent_parallel")
@@ -210,8 +248,7 @@ void apply_agent_keys(Config& c, const std::string& key, const std::string& val,
         // server auto-detect and user-override can still win.
         if (!val.empty())
             parse_int(key, val, warnings, c.default_context_size);
-    } else if (key == "policy_approval")
-        c.policy_approval = parse_bool(val);
+    }
 }
 
 void apply_detection_keys(Config& c, const std::string& key, const std::string& val) {
@@ -560,6 +597,9 @@ bool Config::save_settings(const std::string& path) const {
     f << "debug_log=" << debug_log << "\n";
     f << "debug=" << (debug ? 1 : 0) << "\n";
     f << "policy_approval=" << (policy_approval ? 1 : 0) << "\n";
+    // The mode is a project setting: a restart must not silently widen or
+    // narrow the approval gate the user last chose.
+    f << "mode=" << mode_name(mode) << "\n";
     f << "detection_loop=" << (detection_loop ? 1 : 0) << "\n";
     f << "detection_duplicate=" << (detection_duplicate ? 1 : 0) << "\n";
     f << "skills_interop=" << (skills_interop ? 1 : 0) << "\n";
@@ -620,6 +660,10 @@ void Config::apply_environment() {
     env_string("AMBER_SYSTEM_PROMPT", system_prompt_path);
     env_string("AMBER_TOOLS_PROMPT", tools_prompt_path);
     env_string("AMBER_THINKING", thinking);
+    if (const char* env_mode = std::getenv("AMBER_MODE"); env_mode && *env_mode) {
+        std::vector<std::string> ignored;
+        apply_mode_key(*this, env_mode, ignored);
+    }
     env_string("AMBER_LOG", log_path);
     env_string("AMBER_DEBUG", debug_log);
     debug = env_flag("AMBER_DEBUG_ON", debug);

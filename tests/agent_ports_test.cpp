@@ -9,6 +9,7 @@ namespace {
 
 agent::Config port_cfg() {
     agent::Config cfg;
+    cfg.mode = agent::AgentMode::Write;
     cfg.stream = false;
     cfg.max_tool_iterations = 8;
     cfg.system_prompt_path = "prompts/system.md";

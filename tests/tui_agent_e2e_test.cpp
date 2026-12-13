@@ -379,8 +379,11 @@ private:
         // The versioned dialects (Anthropic, Gemini) add their own /v1./v1beta
         // segment, so their api_base is the bare root.
         const std::string base = root_api_base ? endpoint->root_url() : endpoint->base_url();
+        // The journeys exercise approval dialogs and the write-mode readout, so
+        // the fixture states the mode it tests. The product default is yolo;
+        // `extra_settings` can override this line.
         const std::string settings =
-            "api_base=" + base + "\nmodel=journey-test\nstream=0\n" + extra_settings;
+            "api_base=" + base + "\nmodel=journey-test\nstream=0\nmode=write\n" + extra_settings;
         if (!agent::test::pty::write_file(agent::Workspace::settings_path(), settings))
             return false;
         tui.name = name;
@@ -730,7 +733,8 @@ void journey_restart_resumes_session(const std::string& binary) {
         return;
     if (!require_setup(agent::test::pty::write_file(agent::Workspace::settings_path(),
                                                     "api_base=" + endpoint.base_url() +
-                                                        "\nmodel=journey-test\nstream=0\n"),
+                                                        "\nmodel=journey-test\nstream=0\n"
+                                                        "mode=write\n"),
                        "the settings were not written"))
         return;
     agent::test::pty::write_file(root + "/a.txt", "hello\n");
@@ -2921,6 +2925,9 @@ void report_process_failures() {
 } // namespace
 
 int main(int argc, char** argv) {
+    // The journeys exercise approval dialogs and the write-mode readout; the
+    // product default is yolo, so the harness states the mode it tests.
+    setenv("AMBER_MODE", "write", 1);
     std::string binary_arg = "./amber";
     std::string self_arg = argc > 0 ? argv[0] : "tui_agent_e2e_test";
     int repeat = 1;

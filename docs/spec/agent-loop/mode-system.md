@@ -6,7 +6,7 @@ Control tool availability and approval policy through three runtime modes
 LLM understands its constraints, and enforced in the dispatch layer.
 
 ### Ownership
-- **Source files**: `include/agent/config.h` (`AgentMode` enum), `lib/agent.cpp` (`ensure_system_prompt()`), `lib/dispatch.cpp` (mode-aware approval gate), `lib/policy.cpp` (`PolicyStore`), `tui/tui_input.cpp` (`/set policy`), `src/main.cpp` (CLI defaults)
+- **Source files**: `include/agent/config.h` (`AgentMode` enum, default `Yolo`), `lib/config.cpp` (`mode=` in the project settings), `lib/agent.cpp` (`ensure_system_prompt()`), `lib/dispatch.cpp` (mode-aware approval gate), `lib/policy.cpp` (`PolicyStore`), `tui/tui_input.cpp` (`/set policy`, persisted on every change), `src/main.cpp` (CLI defaults)
 - **Test files**: `tests/run_tests.cpp` — `dispatch_auto_approves_in_write_mode`
 
 ---
@@ -15,7 +15,7 @@ LLM understands its constraints, and enforced in the dispatch layer.
 
 | Dimension | Detail |
 |-----------|--------|
-| **Input** | `AgentMode` set at construction or changed at runtime via `/set policy mode` |
+| **Input** | `AgentMode` set at construction, restored from the project settings (`mode=`), or changed at runtime via `/set policy mode` or the cycle shortcut |
 | **Output** | System prompt suffix; dispatch enforces tool availability + PolicyStore approval |
 | **Error states** | None |
 | **Thread safety** | Mode is a `Config` field read by dispatch; set from TUI main thread. PolicyStore is Agent-scoped. |
@@ -152,3 +152,10 @@ Users manage rules via:
 1. ~~Approval gate is dead code~~ — Reinstated with PolicyStore consultation in Write mode. Read-only tools don't reach it (their `requires_approval()` returns false). Yolo bypasses it.
 2. ~~Read mode blocks bash even for benign commands~~ — Read mode correctly blocks non-read-only tools at Gate 1. Users switch to Write mode for shell access.
 3. ~~AlwaysAllow/AlwaysDeny persisted but never consulted~~ — The decision engine now reads stored rules by scope and skips the dialog for allow/deny (MD-03/MD-04); benign commands no longer prompt (MD-06).
+
+8. The mode is a project setting: every change through `apply_policy_mode`
+   writes `mode=read|write|yolo` to the project settings file, and startup
+   restores it before the first window's agent is built. A restart must never
+   silently reset the approval gate; the only reset is an explicit CLI flag or
+   `/set policy mode`.
+9. The default for a project with no `mode=` is `yolo`.

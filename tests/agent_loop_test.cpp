@@ -58,6 +58,7 @@ agent::ModelCapabilities caps(int context = 0) {
 
 agent::Config loop_cfg() {
     agent::Config cfg;
+    cfg.mode = agent::AgentMode::Write;
     cfg.stream = false;
     cfg.max_tool_iterations = 100;
     cfg.system_prompt_path = "prompts/system.md";

@@ -166,7 +166,9 @@ struct Config {
     //   read  — only observation tools (search, grep, read); writes disallowed
     //   write — all tools available, all auto-approved within the workspace
     //   yolo  — all tools, auto-approve, full system access
-    AgentMode mode = AgentMode::Write;
+    // The default is yolo. The mode is persisted in the project settings file
+    // and restored on restart, so a deliberate change survives a process.
+    AgentMode mode = AgentMode::Yolo;
 
     // Thinking / reasoning control for Qwen-style models served with a native
     // jinja chat template (llama.cpp --jinja). The template exposes an

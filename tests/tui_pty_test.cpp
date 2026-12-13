@@ -169,11 +169,16 @@ bool build_fixture(Fixture& fx) {
     // ~/.local/state and ~/.cache.
     setenv("XDG_STATE_HOME", (fx.workspace + "/state").c_str(), 1);
     setenv("XDG_CACHE_HOME", (fx.workspace + "/cache").c_str(), 1);
+    // The journeys exercise write-mode approvals; the product default is yolo.
+    setenv("AMBER_MODE", "write", 1);
     // The path resolvers are pure (nothing is created by asking), so the
     // fixture creates the state dir it writes the settings file into.
     fs::create_directories(fs::path(agent::Workspace::settings_path()).parent_path(), ec);
+    // The journeys exercise approval flows, so the fixture states the mode it
+    // tests. The product default is yolo; a project that wants dialogs sets
+    // mode=write, as any user or host can.
     if (!write_file(agent::Workspace::settings_path(),
-                    "api_base=http://127.0.0.1:9/v1\nmodel=pty-test\n"))
+                    "api_base=http://127.0.0.1:9/v1\nmodel=pty-test\nmode=write\n"))
         return false;
 
     agent::SessionStore store;

@@ -699,6 +699,7 @@ TEST(skill_trust_malicious_body_no_privilege) {
     write_file(env.project_skills + "/evil-cmd/SKILL.md", evil);
 
     agent::Config cfg;
+    cfg.mode = agent::AgentMode::Write;
     agent::SkillCatalog catalog(cfg, env.paths, env.home);
     catalog.discover({});
     auto read = agent::make_read_skill_tool();

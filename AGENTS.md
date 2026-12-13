@@ -1092,6 +1092,31 @@ A commit is still a snapshot of one completed step, and its subject is the index
 you scan later: `<area>: <imperative summary>`, one area per commit. The
 `git-timeline` skill carries the depth; the rule belongs in the history.
 
+### Pre-push gate checklist (run before every push)
+
+A green local build is not a green pipeline. For any change under `lib/`,
+`tools/`, `plugins/`, `tui/` or `include/`, run these and put the results in the
+PR body:
+
+1. `make WERROR=1` — the compiler matrix builds with `-Werror`; a warning here
+   is a red CI job there.
+2. `make test` — the unit suite.
+3. `make lint-changed BASE=origin/main` for the fast loop (CI runs full-tree
+   clang-tidy 18). A newer local clang-tidy can report findings on lines CI
+   does not; the CI job's list is authoritative for new findings.
+4. `BRANCH_RATCHET_ENFORCE=true make coverage BASE=origin/main` when the change
+   adds a decision branch (`if`, `for`, `while`, `&&`, `||`, `?:`) under
+   `lib/`, `tools/` or `plugins/`. `make coverage` alone does not enforce the
+   ratchet, and a new file starts at floor zero. An unreachable branch is a
+   design finding — remove it or restructure it, do not raise the baseline.
+   The local count moves with the compiler; read the patch section locally and
+   let CI decide the per-file ratchet (`docs/ci-local.md` §2).
+5. `make complexity` and `make class-size` — cheap, and both have blocked a PR.
+6. `make format-check` — clang-format 18 is a CI job.
+
+`make preflight` is the heavy mirror (both compilers, agent and TUI e2e) for a
+release-facing merge.
+
 ### Feature, task, commit, PR
 
 | Unit | What it is | Where it lives |
@@ -1532,7 +1557,7 @@ claim 0-debt conformance. Line counts below are enforced by
 | `tests/run_tests.cpp` | - | Test file; exempt from class-size rule but a candidate for per-area headers. |
 | `lib/session.cpp` | 329 | Resolved, `list()` now uses `std::filesystem::directory_iterator`. |
 | `tui/tui_render.cpp` | 127 | Method implementations (not a class); exempt from class-size rule; real rendering now in `render_engine.cpp` (FIX-026). |
-| `tui/tui_input.cpp` | 4956 | Method implementations (not a class); exempt from class-size rule. |
+| `tui/tui_input.cpp` | 4961 | Method implementations (not a class); exempt from class-size rule. |
 
 ### Resolved
 - `lib/llm.cpp` (511 → 84): split into `stream_decoder` (formerly `sse_parser`),

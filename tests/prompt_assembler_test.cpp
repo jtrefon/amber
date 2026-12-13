@@ -437,6 +437,7 @@ TEST(prompt_assembler_skips_blank_sections) {
     }
 
     Config cfg;
+    cfg.mode = AgentMode::Write;
     cfg.system_prompt_path = (dir / "system.md").string();
     cfg.tools_prompt_path = (dir / "tools.md").string();
     ToolRegistry registry;
