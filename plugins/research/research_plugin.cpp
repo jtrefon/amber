@@ -11,13 +11,14 @@
 
 namespace agent::plugins {
 
-ResearchPlugin::ResearchPlugin() = default;
+ResearchPlugin::ResearchPlugin(std::filesystem::path root) : root_(std::move(root)) {}
 ResearchPlugin::~ResearchPlugin() = default;
 
 research::ResearchCommands* ResearchPlugin::commands() {
     if (!commands_) {
-        const std::filesystem::path root =
-            std::filesystem::path(Workspace::state_dir()) / research::kServiceRootName;
+        std::filesystem::path root = root_;
+        if (root.empty())
+            root = std::filesystem::path(Workspace::state_dir()) / research::kServiceRootName;
         std::error_code ignored;
         std::filesystem::create_directories(root, ignored);
         service_ = std::make_unique<research::ResearchService>(root);

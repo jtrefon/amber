@@ -141,3 +141,61 @@ TEST(research_commands_propose_and_decide) {
     ASSERT_TRUE(commands.decide("1 accept narrowed").find("accepted") != std::string::npos);
     ASSERT_EQ(service.load("res-cache-prefill").session->charter().revision, 2u);
 }
+
+TEST(research_commands_reject_bad_arguments_and_files) {
+    TempRoot temp;
+    ResearchService service(temp.root);
+    ResearchCommands commands(service);
+
+    ASSERT_TRUE(commands.status("").rfind("error:", 0) == 0);
+    ASSERT_TRUE(commands.legs("").rfind("error:", 0) == 0);
+    ASSERT_TRUE(commands.inspect("").rfind("error:", 0) == 0);
+    ASSERT_TRUE(commands.run("").rfind("error:", 0) == 0);
+    ASSERT_TRUE(commands.pause("").rfind("error:", 0) == 0);
+    ASSERT_TRUE(commands.resume("").rfind("error:", 0) == 0);
+    ASSERT_TRUE(commands.cancel("stop").rfind("error:", 0) == 0);
+
+    ASSERT_TRUE(commands.start("").rfind("error:", 0) == 0);
+    ASSERT_TRUE(commands.start("one two").rfind("error:", 0) == 0);
+    ASSERT_TRUE(commands.start((temp.root / "missing.json").string()).rfind("error:", 0) == 0);
+    std::ofstream broken(temp.root / "broken.json");
+    broken << "{ not json";
+    broken.close();
+    ASSERT_TRUE(commands.start((temp.root / "broken.json").string()).rfind("error:", 0) == 0);
+
+    ASSERT_TRUE(commands.start(temp.write("charter.json", charter_document()).string())
+                    .find("awaiting approval") != std::string::npos);
+
+    ASSERT_TRUE(commands.approve("").rfind("error:", 0) == 0);
+    ASSERT_TRUE(commands.approve("x digest").rfind("error:", 0) == 0);
+    const std::string digest = service.load("res-cache-prefill").session->digest();
+    ASSERT_TRUE(commands.approve("1 stale").rfind("error:", 0) == 0);
+    ASSERT_TRUE(commands.approve("1 " + digest).find("approved") != std::string::npos);
+
+    ASSERT_TRUE(commands.plan("").rfind("error:", 0) == 0);
+    ASSERT_TRUE(commands.plan((temp.root / "missing-plan.json").string()).rfind("error:", 0) == 0);
+    std::ofstream bad_plan(temp.root / "bad-plan.json");
+    bad_plan << "{";
+    bad_plan.close();
+    ASSERT_TRUE(commands.plan((temp.root / "bad-plan.json").string()).rfind("error:", 0) == 0);
+    ASSERT_TRUE(commands.plan(temp.write("plan.json", plan_document()).string()).find("adopted") !=
+                std::string::npos);
+
+    ASSERT_TRUE(commands.propose("").rfind("error:", 0) == 0);
+    ASSERT_TRUE(
+        commands.propose((temp.root / "missing-proposal.json").string()).rfind("error:", 0) == 0);
+    std::ofstream bad_proposal(temp.root / "bad-proposal.json");
+    bad_proposal << "{";
+    bad_proposal.close();
+    ASSERT_TRUE(commands.propose((temp.root / "bad-proposal.json").string()).rfind("error:", 0) ==
+                0);
+    const std::string proposal = temp.write("proposal.json", proposal_document()).string();
+    ASSERT_TRUE(commands.propose(proposal).find("proposed") != std::string::npos);
+    ASSERT_TRUE(commands.decide("2 accept x").rfind("error:", 0) == 0);
+    ASSERT_TRUE(commands.decide("1 open x").rfind("error:", 0) == 0);
+    ASSERT_TRUE(commands.decide("1 accept narrowed").find("accepted") != std::string::npos);
+
+    ASSERT_TRUE(commands.export_session("").rfind("error:", 0) == 0);
+    ASSERT_TRUE(commands.export_session((temp.root / "missing-dir").string()).rfind("error:", 0) ==
+                0);
+}

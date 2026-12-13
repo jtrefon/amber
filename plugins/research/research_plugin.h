@@ -11,6 +11,7 @@
 #include "plugins/research/research_commands.h"
 #include "plugins/research/research_service.h"
 
+#include <filesystem>
 #include <memory>
 #include <string>
 #include <vector>
@@ -19,7 +20,9 @@ namespace agent::plugins {
 
 class ResearchPlugin : public IPlugin {
 public:
-    ResearchPlugin();
+    // The root is injectable for tests; an empty root means
+    // <state_dir>/research, resolved on the first command.
+    explicit ResearchPlugin(std::filesystem::path root = {});
     ~ResearchPlugin() override;
 
     std::string id() const override { return "research"; }
@@ -32,17 +35,21 @@ public:
     void tick() override;
     std::vector<std::unique_ptr<Capability>> capabilities() override;
 
-private:
+    // Pure builders and the current status text, public so the capability and
+    // the view can be exercised without a host.
     CommandSpec command_spec();
     PanelSpec panel_spec();
+    std::string status_text() const;
+
+private:
     research::ResearchCommands* commands();
     void refresh();
     std::vector<std::string> panel_lines() const;
-    std::string status_text() const;
 
     std::unique_ptr<research::ResearchService> service_;
     std::unique_ptr<research::ResearchCommands> commands_;
     research::ResearchView view_;
+    std::filesystem::path root_;
 };
 
 } // namespace agent::plugins
