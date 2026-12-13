@@ -44,3 +44,14 @@ of the release workflow with `initial_baseline` selected, or
 `make bench-release-check BENCH_INITIAL_BASELINE=1`. A tag push never selects
 it. The maintainer records the approval with the run, and the gate labels the
 result *non-regression not proven*.
+
+## Generating the expected corpus manifest
+
+The expected manifest is generated from the trusted candidate, never from the
+release artifact: `make bench-expected-manifest BENCH_PROFILE=<profile>` runs
+the candidate's `manifest` command and binds the release version, the binary
+digest, the trusted source revision and the effective nonsecret profile
+configuration (provider/model/profile/parameters). The endpoint is never
+recorded; a profile or CLI endpoint that carries userinfo, a query or a
+fragment is refused. The result is committed as `corpus_manifest.json` beside
+the artifact, and the gate fails closed when it is absent or does not match.
