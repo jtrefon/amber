@@ -67,7 +67,7 @@ std::optional<std::string> take_value(const std::vector<std::string>& args, std:
     return args[++i];
 }
 
-void apply_text_option(Options& options, const std::string& flag, const std::string& value) {
+bool apply_text_option(Options& options, const std::string& flag, const std::string& value) {
     if (flag == "--research-id")
         options.id = value;
     else if (flag == "--charter")
@@ -82,14 +82,11 @@ void apply_text_option(Options& options, const std::string& flag, const std::str
         options.reason = value;
     else if (flag == "--to")
         options.to = value;
-    else
+    else if (flag == "--json-out")
         options.json_out = value;
-}
-
-bool is_text_option(const std::string& flag) {
-    return flag == "--research-id" || flag == "--charter" || flag == "--plan" ||
-           flag == "--proposal" || flag == "--digest" || flag == "--reason" || flag == "--to" ||
-           flag == "--json-out";
+    else
+        return false;
+    return true;
 }
 
 bool apply_revision(Options& options, const std::string& value, std::ostream& err) {
@@ -128,11 +125,10 @@ std::optional<Options> parse_options(const std::vector<std::string>& args, std::
                 return std::nullopt;
             continue;
         }
-        if (!is_text_option(flag)) {
+        if (!apply_text_option(options, flag, *value)) {
             err << "error: unknown option " << flag << "\n";
             return std::nullopt;
         }
-        apply_text_option(options, flag, *value);
     }
     return options;
 }

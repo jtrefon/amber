@@ -50,8 +50,8 @@ DomainResult ResearchService::start_execution(std::string_view id) {
     return mutate(id, [](ResearchSession& session) { return session.start_execution(); });
 }
 
-DomainResult ResearchService::propose(std::string_view id, ResearchProposal proposal) {
-    return mutate(id, [proposal](ResearchSession& session) { return session.propose(proposal); });
+DomainResult ResearchService::propose(std::string_view id, const ResearchProposal& proposal) {
+    return mutate(id, [&proposal](ResearchSession& session) { return session.propose(proposal); });
 }
 
 DomainResult ResearchService::decide(std::string_view id, ResearchDecision decision) {
