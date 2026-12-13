@@ -27,7 +27,8 @@ research::ResearchCommands* ResearchPlugin::commands() {
 }
 
 bool ResearchPlugin::initialize(const PluginContext&) {
-    commands();
+    // The state root is created on the first command, not at startup: a run
+    // that never touches research must leave the workspace state untouched.
     return true;
 }
 
