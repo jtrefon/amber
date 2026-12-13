@@ -1597,12 +1597,17 @@ VERSION ?= $(shell cat $(SRC_DIR)/version.txt)
 BENCH_RESULTS_DIR ?=
 BENCH_PREVIOUS_DIR ?=
 CHANGED_PATHS ?=
+# A first qualified baseline has no comparator and is a deliberate,
+# maintainer-approved action, never a default: only an explicit value here
+# reaches --initial-baseline, and the result is labelled a non-claim.
+BENCH_INITIAL_BASELINE ?=
 bench-release-check:
 	@python3 $(SRC_DIR)/tools/bench_release_check.py --root "$(SRC_DIR)" \
 		--version "$(VERSION)" \
 		$(if $(BENCH_RESULTS_DIR),--results-dir "$(BENCH_RESULTS_DIR)") \
 		$(if $(BENCH_PREVIOUS_DIR),--previous-dir "$(BENCH_PREVIOUS_DIR)") \
-		$(if $(CHANGED_PATHS),--changed-paths-file "$(CHANGED_PATHS)")
+		$(if $(CHANGED_PATHS),--changed-paths-file "$(CHANGED_PATHS)") \
+		$(if $(BENCH_INITIAL_BASELINE),--initial-baseline)
 
 # Render the committed hermetic report for the website. Run after the version
 # stamp and before the release commit, so the page reads the same data the
