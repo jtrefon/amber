@@ -263,7 +263,7 @@ TOOLS_OBJS = $(BUILD_DIR)/tools/read_tool.o \
              $(BUILD_DIR)/tools/search/semantic_index.o
 
 
-CLI_OBJ   = $(BUILD_DIR)/src/main.o $(BUILD_DIR)/src/update.o
+CLI_OBJ   = $(BUILD_DIR)/src/main.o $(BUILD_DIR)/src/update.o $(BUILD_DIR)/src/research_cli.o
 BENCH_OBJS = $(BUILD_DIR)/bench/scenario.o \
              $(BUILD_DIR)/bench/oracle.o \
              $(BUILD_DIR)/bench/recorder.o \
@@ -362,6 +362,7 @@ TUI_OBJS  = $(BUILD_DIR)/tui/tui_ui_services.o \
             $(BUILD_DIR)/third_party/md4c/md4c.o
 TEST_OBJ  = $(BUILD_DIR)/src/smoketest.o
 UNITTEST_OBJ = $(BUILD_DIR)/tests/run_tests.o \
+               $(BUILD_DIR)/src/research_cli.o \
                $(BUILD_DIR)/tests/anthropic_cache_test.o \
                $(BUILD_DIR)/tests/mock_anthropic.o \
                $(BUILD_DIR)/tests/worktree_test.o \
@@ -442,7 +443,8 @@ $(BUILD_DIR)/tests/research_coordinator_test.o \
 $(BUILD_DIR)/tests/research_view_test.o \
 $(BUILD_DIR)/tests/research_consultation_test.o \
 $(BUILD_DIR)/tests/research_service_test.o \
-$(BUILD_DIR)/tests/research_commands_test.o
+$(BUILD_DIR)/tests/research_commands_test.o \
+$(BUILD_DIR)/tests/research_cli_test.o
 TUI_TEST_OBJ = $(BUILD_DIR)/tests/tui_tests.o
 CL_TEST_OBJ  = $(BUILD_DIR)/tests/command_line_test.o
 SB_TEST_OBJ  = $(BUILD_DIR)/tests/session_browser_test.o
