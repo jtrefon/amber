@@ -171,9 +171,10 @@ std::string ResearchCommands::inspect(const std::string& arg) {
     out += "scope: " + session.charter().scope + "\n";
     out += "stopping: " + session.charter().stopping_criteria + "\n";
     out += "decisions: " + std::to_string(session.decisions().size()) + "\n";
-    if (session.proposal().has_value())
-        out += "proposal rev " + std::to_string(session.proposal()->revision) + ": " +
-               session.proposal()->summary + "\n";
+    const std::optional<ResearchProposal>& proposal = session.proposal();
+    if (proposal.has_value())
+        out += "proposal rev " + std::to_string(proposal->revision) + ": " + proposal->summary +
+               "\n";
     return out;
 }
 
@@ -232,8 +233,8 @@ std::string ResearchCommands::plan(const std::string& arg) {
         return "error: " + stored.result.reason;
     if (!stored.session)
         return "error: the session snapshot is missing";
-    const std::uint32_t expected =
-        stored.session->plan().has_value() ? stored.session->plan()->revision : 0;
+    const std::optional<ResearchPlan>& plan = stored.session->plan();
+    const std::uint32_t expected = plan.has_value() ? plan->revision : 0;
     DomainResult applied = service_.adopt_plan(current_, adopted, expected);
     if (!applied.ok())
         return "error: " + applied.reason;
