@@ -6689,17 +6689,18 @@ TEST(manifest_command_records_effective_config) {
     agent::test::XdgGuard xdg("bench_manifest_effective");
     const std::string dir = tmp_dir("manifest_effective");
     const std::string out = dir + "/manifest.json";
-    const char* old_join = std::getenv("AMBER_BENCH_JOIN_MS");
-    const std::string saved_join = old_join ? old_join : "";
+    const std::string gcov_dir = dir + "/gcov";
+    fs::create_directories(gcov_dir);
+    ScopedEnvironment environment({"AMBER_BENCH_JOIN_MS", "GCOV_PREFIX"});
+    // The child links the same coverage-instrumented objects as this test
+    // binary. Give its gcov runtime a private prefix so it cannot rewrite the
+    // .gcda files this process writes at exit (GCC gcov bug 68080).
     setenv("AMBER_BENCH_JOIN_MS", "4321", 1);
+    setenv("GCOV_PREFIX", gcov_dir.c_str(), 1);
     const std::string cmd = "\"" + binary.string() +
                             "\" manifest --live --cat model --profile qwen38-27b-mtp > \"" + out +
                             "\"";
     const int rc = std::system(cmd.c_str());
-    if (old_join)
-        setenv("AMBER_BENCH_JOIN_MS", saved_join.c_str(), 1);
-    else
-        unsetenv("AMBER_BENCH_JOIN_MS");
     ASSERT_EQ(rc, 0);
     agent::json j = agent::json::parse(read_file_text(out), nullptr, false);
     ASSERT(!j.is_discarded());
