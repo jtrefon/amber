@@ -758,7 +758,7 @@ library entries apply — read from the project's private state once per session
 with the provenance line reporting a source that has moved; its tools
 (`index_init`, `index_add`, `index_update`, `index_remove`, `index_show`) and its
 `/plugin project_index show|refresh` commands arrive and leave with it),
-`plugins/clock/` (the bar's right-edge readout),
+`plugins/research/` (the bounded research session: a durable charter, plan and decision snapshot under the project state, the `/research status|legs|inspect|start|approve|plan|run|pause|resume|cancel|export` commands, a read-only panel and a status segment; it holds no agent and performs no model call), `plugins/clock/` (the bar's right-edge readout),
 `plugins/cache/` (category `observability`: the recent prompt-cache reuse
 gauge — a rolling window of the last calls inside the provider cache TTL, a
 bottom-bar segment, a `/plugin cache` readout and `metric`/`samples` settings;
@@ -773,7 +773,7 @@ surface. Its spec is `watch-observer.md`),
 rendered from the same table `/get config paths` prints) and
 `plugins/git_timeline/` (the `git-timeline` plugin: the snapshot/history
 playbook as a skill, so its depth is activation-tier rather than resident
-prose). That is 34 bundled plugins in total.
+prose). That is 35 bundled plugins in total.
 
 Steps:
 

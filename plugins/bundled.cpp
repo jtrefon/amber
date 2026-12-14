@@ -6,6 +6,7 @@
 #include "plugins/git_timeline/git_timeline_plugin.h"
 #include "plugins/project_instructions/project_instructions_plugin.h"
 #include "plugins/project_index/project_index_plugin.h"
+#include "plugins/research/research_plugin.h"
 #include "plugins/coding/coding_plugin.h"
 #include "plugins/anthropic/anthropic_plugin.h"
 #include "plugins/cache/cache_plugin.h"
@@ -56,6 +57,9 @@ std::vector<std::shared_ptr<IPlugin>> make_bundled_plugins() {
     // where its parts and artefacts live, which library entries apply. Written
     // by the index tools and confirmed by the user, never derived silently.
     plugins.push_back(std::make_shared<plugins::ProjectIndexPlugin>());
+    // Research: a bounded, evidence-led session with its own durable state,
+    // commands and panel. It holds no agent and performs no model call.
+    plugins.push_back(std::make_shared<plugins::ResearchPlugin>());
     // Domains: an activity's own prose, switchable, so the harness stays
     // generic. Coding ships enabled; the other domains are named in the
     // developer guide and arrive the same way when they are built.

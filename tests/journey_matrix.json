@@ -1611,6 +1611,26 @@
         ]
       },
       "notes": ""
+    },
+    {
+      "id": "research.session",
+      "sources": [
+        "capability:research:command:research",
+        "capability:research:panel:research",
+        "capability:research:segment:research"
+      ],
+      "journeys": {
+        "cli": [
+          "deferred: #768 the /research verbs are unit-tested; the CLI journey lands with the host port"
+        ],
+        "tui": [
+          "deferred: #768 the panel is registered; the PTY journey lands with the discuss and decision flow"
+        ],
+        "bench": [
+          "na: the hermetic scenarios assert a task outcome, not this contract"
+        ]
+      },
+      "notes": "The command handlers are covered by tests/research_commands_test.cpp (start/approve/plan/run/pause/resume/cancel/export). The CLI and PTY journeys land with the R5 host port and the panel flow."
     }
   ]
 }
