@@ -953,8 +953,8 @@ TEST(shell_menu_navigates_runs_an_action_and_releases_the_prompt) {
     tui.send_arrow('B'); // Toggle mouse
     tui.send("\r");
     // The default is off, so this first toggle enables reporting.
-    if (!require(wait_since(tui, mark, "mouse: on", 5000),
-                 "the View menu did not toggle the mouse", tui))
+    if (!require(wait_since(tui, mark, "mouse: on", 5000), "the View menu did not toggle the mouse",
+                 tui))
         return;
 
     mark = tui.raw.size();
