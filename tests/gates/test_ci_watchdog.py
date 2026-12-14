@@ -515,6 +515,29 @@ class Watchdog(Silent):
         self.assertEqual(wd.run_watchdog(args, client, NOW, lambda _: None), 0)
         self.assertFalse(any(call[0].startswith("rerun") for call in client.calls))
 
+    def test_a_superseded_failed_run_is_not_recovered(self):
+        old = make_run(
+            status="completed",
+            conclusion="failure",
+            prs=(7,),
+            run_id=1,
+            created_min=30,
+            updated_min=15,
+        )
+        new = make_run(
+            status="completed",
+            conclusion="success",
+            prs=(7,),
+            run_id=2,
+            created_min=10,
+            updated_min=5,
+        )
+        jobs = [success_job("changes", 1), cancelled_macos(), failed_gate()]
+        client = FakeClient([new, old], {1: jobs, 2: [success_job("changes", 1)]})
+        args = wd.parse_args(["--repo", "o/r"])
+        self.assertEqual(wd.run_watchdog(args, client, NOW, lambda _: None), 0)
+        self.assertFalse(any(call[0].startswith("rerun") for call in client.calls))
+
     def test_completed_cancelled_main_run_is_recovered_and_tracked_red(self):
         run = make_run(
             status="completed",
@@ -562,7 +585,6 @@ class WorkflowTriggers(unittest.TestCase):
         watchdog = self.on_block(self.read(WORKFLOW))
         ci = self.on_block(self.read(CI_WORKFLOW))
         self.assertIn("workflow_run:", watchdog)
-        self.assertNotIn("workflow_run:", ci)
         self.assertNotIn("workflow_run:", ci)
         self.assertNotIn("CI watchdog", watchdog)
         # The watchdog only replays the existing CI run via the API; it must not

@@ -392,14 +392,20 @@ driven by an OpenAI-compatible LLM API.
   that treated an unknown event as "not applicable" would let a merge-group run
   skip every gate and still pass, which is why the event is listed explicitly.
 - **CI liveness watchdog.** `.github/workflows/ci-watchdog.yml` runs
-  `tools/ci_watchdog.py` every 15 minutes: a run queued for more than 20
+  `tools/ci_watchdog.py` on every completed `CI` run (`workflow_run`, the prompt
+  trigger) and every 15 minutes as a backstop: a run queued for more than 20
   minutes, or without progress for 90, is cancelled and re-run once; a second
-  failure opens one `ci-stuck` issue and comments on the PR. The latest
-  completed `CI` run on `main` keeps exactly one `ci-red` issue open while red
-  and closes it when green. A queued job has no `timeout-minutes` (it starts
-  counting only when a runner picks the job up) and still holds the concurrency
-  slot, which is the failure this covers. Dry run:
-  `gh workflow run ci-watchdog.yml -f dry_run=true`.
+  failure opens one `ci-stuck` issue and comments on the PR. A completed failed
+  `CI` run blocked only by cancelled/abandoned jobs (not a test failure) is
+  re-run on the same SHA, bounded by `--max-attempts`; a single cancelled gating
+  job with a failed `ci-gate` uses the job re-run endpoint so `ci-gate` (its
+  dependent) re-runs too. The latest completed `CI` run on `main` keeps exactly
+  one `ci-red` issue open while red (including an overall `cancelled` run),
+  updates title/body/comment on a new red SHA and closes it when green. A queued
+  job has no `timeout-minutes` (it starts counting only when a runner picks the
+  job up) and still holds the concurrency slot, which is the failure this
+  covers. Dry run: `gh workflow run ci-watchdog.yml -f dry_run=true` (the
+  `workflow_run` path always runs for real; `dry_run` only applies to dispatch).
 - `make clean` removes in-tree `.o`/`.d`/binaries; `make distclean` also drops
   the generated `Makefile`.
 

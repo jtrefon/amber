@@ -3,8 +3,16 @@ name: CI watchdog
 # A queued job has no timeout: `timeout-minutes` starts only when a runner
 # picks it up. A zombie job also holds the workflow's concurrency slot, so a
 # re-run queues behind it forever. This is the alarm and the recovery path for
-# that state, and for a red `main` (one tracked issue, closed on green).
+# that state, for a cancelled gating job on a completed run, and for a red
+# `main` (one tracked issue, closed on green).
 on:
+  # Prompt path: a completed CI run wakes the watchdog immediately. GitHub's
+  # schedule throttling delayed the cron backstop by hours, which is how a
+  # cancelled gating job left the red-main issue stale. Watching only CI means
+  # this workflow's own completion cannot trigger itself.
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
   schedule:
     - cron: '*/15 * * * *'
   workflow_dispatch:
@@ -30,8 +38,8 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      - name: Recover stuck runs and sync the red-main issue
+      - name: Recover stuck or cancelled runs and sync the red-main issue
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          python3 tools/ci_watchdog.py ${{ inputs.dry_run && '--dry-run' || '' }}
+          python3 tools/ci_watchdog.py ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run && '--dry-run' || '' }}
