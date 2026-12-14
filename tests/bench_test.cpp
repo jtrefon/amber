@@ -6602,6 +6602,123 @@ TEST(bench_report_omits_an_endpoint_that_carries_a_secret) {
     ASSERT(json.find("token=secret") == std::string::npos);
 }
 
+TEST(report_effective_config_records_observed_nonsecret_parameters) {
+    agent::Config cfg;
+    cfg.provider_name = "local-gateway";
+    cfg.model = "qwen-test";
+    cfg.temperature = 0.35;
+    cfg.thinking = "on";
+    cfg.thinking_budget = 4096;
+    cfg.reasoning_effort = "high";
+    cfg.api_base = "https://user:secret@gateway.invalid/v1?token=leak#frag";
+    cfg.api_key = "sk-secret";
+    bench::RunMeta meta;
+    meta.mode = "live";
+    meta.profile = "release-prof";
+    meta.task_policy = "join 30000ms";
+    bench::record_effective_config(meta, cfg);
+    const std::string json = bench::render_json({}, meta);
+    ASSERT(json.find("sk-secret") == std::string::npos);
+    ASSERT(json.find("user:secret") == std::string::npos);
+    ASSERT(json.find("token=leak") == std::string::npos);
+    ASSERT(json.find("api_key") == std::string::npos);
+    agent::json j = agent::json::parse(json, nullptr, false);
+    ASSERT(!j.is_discarded());
+    ASSERT(j.contains("effective_config"));
+    const agent::json& ec = j["effective_config"];
+    ASSERT_EQ(ec.value("provider", ""), std::string("local-gateway"));
+    ASSERT_EQ(ec.value("model", ""), std::string("qwen-test"));
+    ASSERT_EQ(ec.value("profile", ""), std::string("release-prof"));
+    const agent::json& p = ec["parameters"];
+    ASSERT_NEAR(p.value("temperature", 0.0), 0.35, 0.0001);
+    ASSERT_EQ(p.value("thinking", ""), std::string("on"));
+    ASSERT_EQ(p.value("thinking_budget", -1), 4096);
+    ASSERT_EQ(p.value("reasoning_effort", ""), std::string("high"));
+    ASSERT_EQ(p.value("task_policy", ""), std::string("join 30000ms"));
+    ASSERT_EQ(j.value("provider", ""), std::string("local-gateway"));
+    ASSERT_EQ(j.value("model", ""), std::string("qwen-test"));
+    ASSERT_EQ(j.value("reasoning", ""), std::string("on"));
+    ASSERT_EQ(j.value("api_base", "missing"), std::string(""));
+    ASSERT(!j["effective_config"].contains("api_base"));
+    ASSERT(!j["effective_config"].contains("api_key"));
+}
+
+TEST(report_effective_config_serializes_unset_budget_as_null) {
+    agent::Config cfg;
+    cfg.model = "m";
+    cfg.thinking_budget = -1;
+    bench::RunMeta meta;
+    meta.mode = "live";
+    bench::record_effective_config(meta, cfg);
+    const agent::json j =
+        agent::json::parse(bench::render_json({}, meta), nullptr, false);
+    ASSERT(!j.is_discarded());
+    ASSERT(j["effective_config"]["parameters"]["thinking_budget"].is_null());
+}
+
+TEST(report_effective_config_roundtrip_preserves_values) {
+    agent::Config cfg;
+    cfg.provider_name = "local-gateway";
+    cfg.model = "qwen-test";
+    cfg.temperature = 0.25;
+    cfg.thinking = "off";
+    cfg.thinking_budget = 2048;
+    cfg.reasoning_effort = "medium";
+    bench::RunMeta meta;
+    meta.mode = "live";
+    meta.profile = "release-prof";
+    meta.task_policy = "join 100ms";
+    bench::record_effective_config(meta, cfg);
+    const agent::json first =
+        agent::json::parse(bench::render_json({}, meta), nullptr, false);
+    bench::RunMeta back;
+    std::vector<bench::ScenarioReport> reports;
+    ASSERT(bench::parse_report_json(first, back, reports));
+    ASSERT_EQ(back.provider, std::string("local-gateway"));
+    ASSERT_EQ(back.model, std::string("qwen-test"));
+    ASSERT_EQ(back.reasoning, std::string("off"));
+    ASSERT_EQ(back.thinking_budget, 2048);
+    ASSERT_EQ(back.reasoning_effort, std::string("medium"));
+    const agent::json second =
+        agent::json::parse(bench::render_json(reports, back), nullptr, false);
+    ASSERT_EQ(second["effective_config"].dump(), first["effective_config"].dump());
+}
+
+TEST(manifest_command_records_effective_config) {
+    const fs::path binary = fs::path(agent::exe_path()).parent_path() / "amber-bench";
+    ASSERT(fs::exists(binary));
+    XdgGuard xdg("bench_manifest_effective");
+    const std::string dir = tmp_dir("manifest_effective");
+    const std::string out = dir + "/manifest.json";
+    const char* old_join = std::getenv("AMBER_BENCH_JOIN_MS");
+    const std::string saved_join = old_join ? old_join : "";
+    setenv("AMBER_BENCH_JOIN_MS", "4321", 1);
+    const std::string cmd = "\"" + binary.string() +
+                            "\" manifest --live --cat model --profile qwen38-27b-mtp > \"" +
+                            out + "\"";
+    const int rc = std::system(cmd.c_str());
+    if (old_join)
+        setenv("AMBER_BENCH_JOIN_MS", saved_join.c_str(), 1);
+    else
+        unsetenv("AMBER_BENCH_JOIN_MS");
+    ASSERT_EQ(rc, 0);
+    agent::json j = agent::json::parse(read_file_text(out), nullptr, false);
+    ASSERT(!j.is_discarded());
+    ASSERT(j.contains("effective_config"));
+    const agent::json& ec = j["effective_config"];
+    ASSERT(!ec.value("provider", "").empty());
+    ASSERT_EQ(ec.value("model", ""), std::string("qwen38-27b-mtp"));
+    ASSERT_EQ(ec.value("profile", ""), std::string("qwen38-27b-mtp"));
+    const agent::json& p = ec["parameters"];
+    ASSERT_NEAR(p.value("temperature", 0.0), 0.2, 0.0001);
+    ASSERT_EQ(p.value("thinking", ""), std::string("on"));
+    ASSERT_EQ(p.value("thinking_budget", -1), 16384);
+    ASSERT(!p.value("reasoning_effort", "").empty());
+    ASSERT_EQ(p.value("task_policy", ""), std::string("join 4321ms"));
+    ASSERT(!ec.contains("api_base"));
+    ASSERT(!ec.contains("api_key"));
+}
+
 TEST(scenario_loader_rejects_an_invalid_policy) {
     const std::string dir = tmp_dir("invalid_policy");
     write_file(dir + "/s.json", R"({
