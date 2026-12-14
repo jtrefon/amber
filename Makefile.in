@@ -414,6 +414,7 @@ UNITTEST_OBJ = $(BUILD_DIR)/tests/run_tests.o \
                $(BUILD_DIR)/tests/task_store_test.o \
                $(BUILD_DIR)/tests/tasks_tool_test.o \
                $(BUILD_DIR)/tests/task_inbox_test.o \
+               $(BUILD_DIR)/tests/support_bundle_test.o \
                $(BUILD_DIR)/tests/web_test.o \
                $(BUILD_DIR)/tests/status_segments_test.o \
                $(BUILD_DIR)/tests/metrics_plugin_test.o \
