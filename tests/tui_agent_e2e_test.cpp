@@ -205,7 +205,12 @@ bool mouse_sgr(const Tui& tui) {
 }
 
 bool mouse_enabled(const Tui& tui) {
-    return tui.raw.find("\x1b[?100") != std::string::npos;
+    // xterm enables SGR and normal tracking in one combined sequence
+    // ("\x1b[?1006;1000h"); the teardown disable ends in `l`.
+    return tui.raw.find("\x1b[?1006;") != std::string::npos ||
+           tui.raw.find("\x1b[?1000h") != std::string::npos ||
+           tui.raw.find("\x1b[?1002h") != std::string::npos ||
+           tui.raw.find("\x1b[?1003h") != std::string::npos;
 }
 
 // A real click is press + release: ncurses only arms the next press after the
@@ -676,9 +681,12 @@ void journey_tab_switch_stays_live(const std::string& binary) {
         return;
 
     // The endpoint is still sleeping: switch away by clicking the first tab,
-    // exactly the path in the report. xterm's SGR mouse mode is enabled by the
-    // app; a press and a release are both required.
-    if (!require(journey.tui.raw.find("\x1b[?1006") != std::string::npos,
+    // exactly the path in the report. Mouse reporting is off by default (the
+    // terminal's own selection needs it off); Alt+M turns it on, then a press
+    // and a release are both required.
+    journey.tui.send("\x1bm");
+    journey.tui.pump(250);
+    if (!require(journey.tui.raw.find("\x1b[?1006;") != std::string::npos,
                  "the app never enabled SGR mouse reporting", journey.tui))
         return;
     journey.tui.send("\x1b[<0;5;1M"); // SGR columns are 1-based: x=4
