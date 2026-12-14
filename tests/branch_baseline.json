@@ -126,7 +126,7 @@
     "plugins/project_index/index_tools.cpp": 68,
     "plugins/project_index/project_index_plugin.cpp": 23,
     "plugins/project_instructions/project_instructions_plugin.cpp": 51,
-    "plugins/research/research_commands.cpp": 18,
+    "plugins/research/research_commands.cpp": 24,
     "plugins/research/research_plugin.cpp": 34,
     "plugins/tool_bash/tool_bash_plugin.cpp": 3,
     "plugins/tool_context/tool_context_plugin.cpp": 2,
@@ -172,6 +172,7 @@
     "tools/skill_tools.cpp": 31,
     "tools/tasks_tool.cpp": 47,
     "tools/todowrite_tool.cpp": 14,
-    "tools/write_tool.cpp": 15
+    "tools/write_tool.cpp": 15,
+    "plugins/research/research_service.cpp": 5
   }
 }
