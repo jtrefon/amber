@@ -143,6 +143,7 @@ Users manage rules via:
 
 ### Cross-references
 
+- **Threat model**: [security/threat-model.md](../security/threat-model.md) — approval inheritance, default-Yolo and policy-vs-sandbox boundaries.
 - **Depends on**: `agent-loop/tool-dispatch.md` (PolicyStore gate), `lib/policy.cpp`, `lib/shell_classify.cpp`, `lib/policy_engine.cpp`
 - **Depended on by**: `workspace/security-model.md`
 - **Test coverage**: `policy_engine_modes`, `policy_always_allow_suppresses_dialog`, `policy_always_deny_blocks_silently`, `policy_session_grant_per_scope`, `policy_benign_write_free_in_write_mode`, `policy_outside_scope_prompts_and_grants`, `dispatch_auto_approves_in_write_mode`, `shell_classify_*`

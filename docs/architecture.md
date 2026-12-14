@@ -115,7 +115,8 @@ independent of the planned domain/workflow selection. Switchable at runtime via 
   without prompting; other gated calls consult scoped rules and session grants
   before prompting. Disabling policy approval bypasses that gate.
 - These are application controls, not an OS sandbox. See the
-  [mode contract](spec/agent-loop/mode-system.md).
+  [mode contract](spec/agent-loop/mode-system.md) and the
+  [threat model](spec/security/threat-model.md).
 - No automatic self-review is performed (evaluator-optimizer loop; see
   "Evaluator-Optimizer (self-review) — not implemented" below).
 
