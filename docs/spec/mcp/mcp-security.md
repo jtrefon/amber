@@ -175,6 +175,7 @@ MCP annotations cannot prove it.
 
 ### Cross-references
 
+- **Threat model**: [security/threat-model.md](../security/threat-model.md) — end-to-end trust boundaries, assets, test matrix and residual risks (including project-scoped MCP config authority and `read_resource` in Read mode).
 - **Depends on**: `mcp/mcp-client.md`, `mcp/mcp-architecture.md`, `docs/spec/workspace/security-model.md`, `docs/spec/skills/agent-skills.md` (AS-11 posture), `docs/spec/agent-loop/mode-system.md`
 - **Depended on by**: `docs/mcp-tracker.md`
 - **Test coverage**: `tests/mcp_tools_test.cpp`, `tests/mcp_client_test.cpp`

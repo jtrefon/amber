@@ -188,6 +188,8 @@ Security model:
     you would not run yourself.
   - Report a suspected vulnerability privately via SECURITY.md, not a public
     issue.
+  - Full trust boundaries, assets, severity criteria and the prioritized test
+    matrix: docs/spec/security/threat-model.md.
 
 License:
   Apache License 2.0. See LICENSE and NOTICE. Bundled third-party

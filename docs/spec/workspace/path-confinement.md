@@ -3,11 +3,14 @@
 ### Purpose
 Ensure all file operations (read, write, edit) stay within the workspace root
 directory. Uses lexical path normalisation with slash-terminated prefix
-matching to prevent `../` traversal and sibling-directory prefix collisions.
+matching to prevent `../` traversal and sibling-directory prefix collisions;
+for existing paths and existing ancestors it also canonicalizes the real path
+and refuses symlink components resolving outside the root (and dangling
+symlink leaves on writes).
 
 ### Ownership
-- **Source files**: `lib/workspace.cpp` (90 lines), `include/agent/workspace.h` (50 lines)
-- **Test files**: `tests/run_tests.cpp` — `workspace_confines_relative_and_rejects_escape` (544), `read_write_tools_reject_paths_outside_workspace` (564)
+- **Source files**: `lib/workspace.cpp`, `include/agent/workspace.h`
+- **Test files**: `tests/run_tests.cpp` — `workspace_confines_relative_and_rejects_escape`, `read_write_tools_reject_paths_outside_workspace`, `workspace_rejects_symlink_escape`
 
 ---
 
@@ -23,9 +26,12 @@ matching to prevent `../` traversal and sibling-directory prefix collisions.
 
 ### Invariants
 
-1. Root resolution order: cached > `$AMBER_WORKSPACE` > `cwd`.
+1. Root resolution order: run-scoped workspace root > cached/`$AMBER_WORKSPACE`/`cwd` process root.
 2. Root is always absolute and normalised.
-3. Confinement is purely lexical — no filesystem access during path resolution.
+3. Lexical normalisation runs first; existing paths canonicalize and reject a
+   real target outside the root, non-existent paths check the deepest existing
+   ancestor, and dangling symlink leaves are refused. Symlink checks are
+   check-time, not open-time (see Known gaps).
 4. Trailing `/` on root prevents `"/tmp/amber_ws2"` being considered inside `"/tmp/amber_ws"`.
 5. `confine()` is called BEFORE any file I/O — no file is opened before the confinement check.
 6. Empty paths are always rejected.
@@ -81,6 +87,13 @@ matching to prevent `../` traversal and sibling-directory prefix collisions.
 - **Input**: `confine("/project", resolved, err)`
 - **Expected**: `ok=true`. `resolved = "/project"` (exact match, not prefix).
 
+#### [PC-08] Symlink escape rejected
+
+- **Given**: Workspace root = `/tmp/amber_ws_symlink`; `escape -> /tmp/amber_outside_symlink`
+- **Input**: `confine("escape/secret.txt", resolved, err)`
+- **Expected**: `ok=false`; read/write tools refuse to read or create through the link.
+- **Regression guard**: `workspace_rejects_symlink_escape` (a symlink resolving inside the root remains usable).
+
 ---
 
 ### API: Workspace::relative()
@@ -101,10 +114,11 @@ output summaries rather than full absolute paths.
 
 - **Depends on**: `workspace/security-model.md`
 - **Depended on by**: `tools/read-tool.md`, `tools/write-tool.md`, `tools/search-tool.md`
-- **Test coverage**: `tests/run_tests.cpp`: `workspace_confines_relative_and_rejects_escape` (544), `read_write_tools_reject_paths_outside_workspace` (564)
+- **Threat model**: [security/threat-model.md](../security/threat-model.md) — TB-9 covers path boundaries, races and non-isolation.
+- **Test coverage**: `tests/run_tests.cpp`: `workspace_confines_relative_and_rejects_escape`, `read_write_tools_reject_paths_outside_workspace`, `workspace_rejects_symlink_escape`
 
 ### Known gaps
 
-1. **No symlink resolution** — Confinement is purely lexical. A symlink inside the workspace pointing outside is NOT detected.
-2. **Function-local static root is not thread-safe** — `set_root()` cannot be called concurrently with `confine()`.
-3. **`AMBER_WORKSPACE` is read once** — Changing the env var after first `confine()` call has no effect (cached).
+1. **Check-then-open TOCTOU** — Symlinks are resolved at `confine()` time; a symlink swapped before the tool opens the path is a residual race (read/write use standard streams, not openat/O_NOFOLLOW; write is not atomic). Tracked in [threat-model.md](../security/threat-model.md) G4.
+2. **Not every reader is confined** — Project skill scans, project instructions, plugins and subprocesses use ordinary file I/O or OS rights; confinement applies to supported file tools and a few callers (TUI file commands, MCP `cwd`, job `cwd`).
+3. **`AMBER_WORKSPACE` is read once** — Changing the env var after first root resolution has no effect (cached per process; run-scoped roots override it).
