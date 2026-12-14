@@ -114,6 +114,9 @@ def generate(binary, version, profile, profiles_path=None, provider=None, api_ba
     binary = Path(binary)
     if not binary.is_file():
         raise GenerationError(f"candidate binary not found: {binary}")
+    # Resolve before spawning: a relative "./amber-bench" would otherwise be
+    # looked up through PATH instead of the file the digest was read from.
+    binary = binary.resolve()
     if profiles_path is None:
         profiles_path = Path(__file__).resolve().parent.parent / "bench" / "profiles.json"
     profile_data = load_profile(profiles_path, profile)
