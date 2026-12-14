@@ -360,9 +360,13 @@ TEST(support_bundle_refuses_credential_shaped_fields_and_never_emits_secrets) {
 TEST(support_bundle_accepts_safe_identity_tokens_and_refuses_ambiguous_ones) {
     SupportFixture f("tokens");
     const std::vector<std::pair<std::string, bool>> cases = {
-        {"Model.v1_a:b/c+d-e", false}, {std::string(200, 'a'), true},
-        {"model with space", true},    {"/absolute/model", true},
-        {"org..model", true},          {"sk-test-SENTINEL_CREDENTIAL_MODEL_123456", true},
+        {"Model.v1_a:b/c+d-e", false},
+        {std::string(200, 'a'), true},
+        {"model with space", true},
+        {"/absolute/model", true},
+        {"org..model", true},
+        {"sk-test-SENTINEL_CREDENTIAL_MODEL_123456", true},
+        {"AbCdEf0123456789AbCdEf0123456789AbCdEf0123", true},
     };
     int index = 0;
     for (const auto& entry : cases) {

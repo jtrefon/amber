@@ -70,6 +70,7 @@ const SecretMatcherList& secret_rules() {
             {"private-key", R"(-----BEGIN [A-Z ]*PRIVATE KEY-----)"},
             {"jwt", R"(eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)"},
             {"url-userinfo", R"([A-Za-z][A-Za-z0-9+.-]*://[^/@\s]+@)"},
+            {"opaque-token", R"([A-Za-z0-9_-]{40,})"},
         };
         SecretMatcherList out;
         for (const SecretRule& rule : table)
@@ -615,19 +616,6 @@ int check_target(const std::string& target, std::string& error) {
     return kOk;
 }
 
-bool write_bundle_files(const std::string& target, const BuiltBundle& bundle) {
-    const std::string json_path = target + "/support.json";
-    if (!write_private_file(json_path, bundle.json))
-        return false;
-    const std::string summary_path = target + "/SUMMARY.md";
-    if (!write_private_file(summary_path, bundle.summary)) {
-        std::error_code ignored;
-        std::filesystem::remove(json_path, ignored);
-        return false;
-    }
-    return true;
-}
-
 } // namespace
 
 int run_support_bundle_cli(const std::vector<std::string>& args, std::ostream& out,
@@ -652,7 +640,15 @@ int run_support_bundle_cli(const std::vector<std::string>& args, std::ostream& o
         err << "error: cannot create private bundle directory " << target << "\n";
         return kIoError;
     }
-    if (!write_bundle_files(target, bundle)) {
+    const std::string json_path = target + "/support.json";
+    if (!write_private_file(json_path, bundle.json)) {
+        err << "error: cannot write support bundle in " << target << "\n";
+        return kIoError;
+    }
+    const std::string summary_path = target + "/SUMMARY.md";
+    if (!write_private_file(summary_path, bundle.summary)) {
+        std::error_code ignored;
+        std::filesystem::remove(json_path, ignored);
         err << "error: cannot write support bundle in " << target << "\n";
         return kIoError;
     }
