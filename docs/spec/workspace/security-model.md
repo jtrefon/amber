@@ -99,12 +99,12 @@ confinement, and approval gating for side-effect operations.
 - **Expected**: `classify_shell("ls -la")` → ReadOnly. `requires_approval` returns false.
 - **On failure**: Approval dialog for `ls`.
 
-#### [SM-08] Search tool bypasses confinement
+#### [SM-08] Search tool rejects out-of-workspace path
 
 - **Given**: Path outside workspace
 - **Input**: `search({"pattern": "x", "path": "/etc"})`
-- **Expected**: `confine()` fails → falls back to raw `/etc`. Search proceeds. **Known policy gap** — search deliberately escapes.
-- **On failure**: Search confined to workspace (inconsistent with design).
+- **Expected**: `confine()` fails → `ToolResult` error naming the workspace root; no search runs on the unconfined path.
+- **On failure**: Search escapes workspace. Regression guard: `search_tool_rejects_out_of_workspace_path`.
 
 ---
 
@@ -156,13 +156,15 @@ reads. No skill text can raise privilege or escape the tool-gating model; see
 
 ### Cross-references
 
+- **Threat model**: [security/threat-model.md](../security/threat-model.md) — end-to-end trust boundaries, assets, test matrix and residual risks; it is the authority where this model's older prose drifts from code.
 - **Depends on**: `agent-loop/mode-system.md`, `workspace/path-confinement.md`, `agent-loop/tool-dispatch.md`, `skills/agent-skills.md` (trust posture), `skills/skill-files.md` (interop gate, `allowed-tools`), `skills/skill-catalog.md` (overrides, `block` state)
 - **Depended on by**: `docs/spec/INDEX.md`
-- **Test coverage**: `tests/run_tests.cpp`: approval tests (1183–1208), confinement tests (544–578). Skills trust: `tests/skill_catalog_test.cpp` (see `docs/skills-tracker.md`)
+- **Test coverage**: `tests/run_tests.cpp` (policy, shell-classification, dispatch and confinement tests; see the prioritized test matrix in `security/threat-model.md`); skills trust: `tests/skill_catalog_test.cpp`
 
 ### Known gaps
 
-1. **Approval gate (Gate 3) is dead code** — Conditioned on `mode == Read`, but Read mode blocks non-read-only tools at Gate 1. The `on_approval` hook is never reached through dispatch.
-2. **Search tool bypasses confinement** — When `confine()` rejects a path, search silently uses the unconfined path (documented as intentional for read-only operations).
-3. **Bash tool has no confinement** — Only the working directory is set to workspace root. The command can access any absolute path (by design — builds need system access).
-4. **Signal handler not async-signal-safe** — `save_workspace_now()` does file I/O and string allocation. Could deadlock on signal delivery during malloc/write.
+1. **Approval gate scope** — Gate 3 is live in Write mode through the PolicyStore (and bypassed in Yolo / when `policy_approval` is off); Read mode denies non-read-only tools at Gate 1 before the gate is reached. See [mode-system.md](../agent-loop/mode-system.md) and [threat-model.md](../security/threat-model.md).
+2. **Search confinement** — Resolved: `search` rejects out-of-workspace paths like `read`/`write` (`search_tool_rejects_out_of_workspace_path`).
+3. **Bash tool has no confinement** — Only the working directory is set to workspace root. The command can access any absolute path (by design — builds need system access), and shell classification only routes approval; it is not an OS sandbox.
+4. **Path checks are not race-free** — `Workspace::confine` runs before I/O; a symlink swap between check and open is a residual risk tracked in [threat-model.md](../security/threat-model.md) G4.
+5. **Signal handler not async-signal-safe** — `save_workspace_now()` does file I/O and string allocation. Could deadlock on signal delivery during malloc/write.
