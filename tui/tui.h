@@ -193,9 +193,10 @@ private:
     std::shared_ptr<detail::UiPostQueue> ui_posts_ = std::make_shared<detail::UiPostQueue>();
     // The port itself, handed to the runtime so plugins can ask the user.
     std::unique_ptr<TuiUiServices> ui_services_;
-    // Mouse reporting is on by default (wheel scrolls the chat log). Off lets
-    // the terminal select and copy with a plain drag.
-    bool mouse_on_ = true, quit_ = false;
+    // Mouse reporting is off by default: the terminal's own drag-select (and
+    // the macOS Read Aloud service on it) works out of the box. Alt+M turns
+    // reporting on for the wheel and tab clicks.
+    bool mouse_on_ = false, quit_ = false;
     // Per-window run slots: each window's agent has its own worker thread,
     // busy/cancel flags, and pending-prompt queue (see run_registry.h).
     RunRegistry runs_;

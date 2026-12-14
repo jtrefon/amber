@@ -223,6 +223,7 @@ void Tui::init_terminal() {
     std::setlocale(LC_ALL, "");
     g_terminal_guard.capture();
     terminal_.start();
+    terminal_.set_mouse(mouse_on_);
     // From here the terminal has modes that outlive the process: anything that
     // exits without endwin() must undo them itself.
     g_terminal_guard.arm();
