@@ -155,8 +155,8 @@ std::string inspect_text(const ResearchSession& session) {
     out += "decisions: " + std::to_string(session.decisions().size()) + "\n";
     const std::optional<ResearchProposal>& proposal = session.proposal();
     if (proposal.has_value())
-        out += "proposal rev " + std::to_string(proposal->revision) + ": " + proposal->summary +
-               "\n";
+        out +=
+            "proposal rev " + std::to_string(proposal->revision) + ": " + proposal->summary + "\n";
     return out;
 }
 
