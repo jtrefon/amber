@@ -202,6 +202,7 @@ all layers (spec, implementation, strategy), prioritised by phase.
 |------|--------|
 | `workspace/path-confinement.md` | Confine algorithm, `../` prevention, symlink handling, root resolution |
 | `workspace/security-model.md` | Mode gating, tool-level restrictions, approval flow |
+| `security/threat-model.md` | Threat model and trust boundaries: user/project/content authority, approval and delegation, MCP/plugins/providers/subprocesses, state/logs/artifacts, worktrees/symlinks, severity criteria, prioritized test matrix, residual risks and disclosure path |
 
 ## Domains
 

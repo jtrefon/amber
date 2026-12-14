@@ -160,9 +160,13 @@ timeout (partial output lost, plugins must emit one line per request).
 
 - Plugin code is **untrusted** but runs with the user's privileges, like the
   harness itself. Operators install only plugins they trust; `/get plugin info
-  <id>` shows author/url/license before enabling.
-- All path arguments are passed through `Workspace::confine` before the plugin
-  sees them; the plugin cannot escape the workspace through amber.
+  <id>` shows author/url/license before enabling. See the
+  [threat model](../security/threat-model.md) for the current boundary and
+  residual risks; the external subprocess is not OS-sandboxed.
+- External plugin subprocesses run with the user's privileges and the harness
+  does not sandbox them or confine their path arguments; only the built-in file
+  tools apply `Workspace::confine`. Treat the plugin executable as trusted code
+  chosen by the operator.
 - Output is capped (64 KiB) per response line; a plugin that exceeds it or
   emits no newline fails the call. Framing and reply decoding are pure
   functions in `include/agent/plugin_protocol.h` (no file descriptors), so the
