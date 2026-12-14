@@ -169,7 +169,6 @@ void Terminal::start() {
     }
     use_legacy_coding(1);
     impl_->register_pairs();
-    set_mouse(true);
     mouseinterval(0);
 }
 
