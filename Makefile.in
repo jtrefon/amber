@@ -170,6 +170,7 @@ CORE_OBJS = $(BUILD_DIR)/lib/config.o \
             $(BUILD_DIR)/lib/skill_install.o \
             $(BUILD_DIR)/lib/skill_cli.o \
             $(BUILD_DIR)/lib/skill_ledger.o \
+            $(BUILD_DIR)/lib/support_bundle.o \
             $(BUILD_DIR)/lib/tool_call_parser.o \
             $(BUILD_DIR)/lib/session_brief.o
 

@@ -29,7 +29,7 @@ namespace fs = std::filesystem;
 namespace {
 
 mode_t mode_of(const std::string& path) {
-    struct stat st {};
+    struct stat st{};
     if (::stat(path.c_str(), &st) != 0)
         return 0;
     return st.st_mode & 0777;
@@ -58,12 +58,12 @@ struct ScopedEnv {
 void write_text(const fs::path& path, const std::string& text) {
     std::error_code ignored;
     fs::create_directories(path.parent_path(), ignored);
-    std::ofstream file(path, std::ios::binary);
+    std::ofstream file(path.string(), std::ios::binary);
     file << text;
 }
 
 std::string read_text(const fs::path& path) {
-    std::ifstream file(path, std::ios::binary);
+    std::ifstream file(path.string(), std::ios::binary);
     std::ostringstream out;
     out << file.rdbuf();
     return out.str();
@@ -96,7 +96,7 @@ struct SupportFixture {
     }
     ~SupportFixture() {
         std::error_code ignored;
-        fs::current_path(saved_cwd, ignored);
+        fs::current_path(fs::path(saved_cwd), ignored);
         agent::Workspace::set_root(saved_root);
         fs::remove_all(root, ignored);
     }
@@ -173,14 +173,27 @@ nlohmann::json read_bundle_json(const fs::path& target) {
 }
 
 std::vector<std::string> sentinel_values() {
-    return {"SENTINEL_ENDPOINT_PASSWORD", "SENTINEL_PROFILE_KEY",
-            "SENTINEL_TRANSCRIPT_PROMPT", "SENTINEL_TRANSCRIPT_REPLY",
-            "SENTINEL_LOG_LINE", "SENTINEL_ERROR_LOG", "SENTINEL_ARTIFACT",
-            "SENTINEL_PLUGIN_COMMENT", "SENTINEL_PLUGIN_SETTING",
-            "SENTINEL_API_KEY_ENV", "SENTINEL_LABEL_", "SENTINEL_COMMAND",
-            "SENTINEL_GOAL", "SENTINEL_PROGRESS", "SENTINEL_SUMMARY",
-            "SENTINEL_OUTPUT_TAIL", "SENTINEL_ERROR", "SENTINEL_CANCEL_REASON",
-            "SENTINEL_CWD", "SENTINEL_PROJECT_ROOT", "SENTINEL_WORKTREE",
+    return {"SENTINEL_ENDPOINT_PASSWORD",
+            "SENTINEL_PROFILE_KEY",
+            "SENTINEL_TRANSCRIPT_PROMPT",
+            "SENTINEL_TRANSCRIPT_REPLY",
+            "SENTINEL_LOG_LINE",
+            "SENTINEL_ERROR_LOG",
+            "SENTINEL_ARTIFACT",
+            "SENTINEL_PLUGIN_COMMENT",
+            "SENTINEL_PLUGIN_SETTING",
+            "SENTINEL_API_KEY_ENV",
+            "SENTINEL_LABEL_",
+            "SENTINEL_COMMAND",
+            "SENTINEL_GOAL",
+            "SENTINEL_PROGRESS",
+            "SENTINEL_SUMMARY",
+            "SENTINEL_OUTPUT_TAIL",
+            "SENTINEL_ERROR",
+            "SENTINEL_CANCEL_REASON",
+            "SENTINEL_CWD",
+            "SENTINEL_PROJECT_ROOT",
+            "SENTINEL_WORKTREE",
             "SENTINEL_ARTIFACT"};
 }
 
@@ -200,8 +213,9 @@ TEST(support_bundle_contains_identity_counters_and_guidance) {
 
     const std::string state = agent::Workspace::state_dir();
     const fs::path sessions = fs::path(state) / "sessions";
-    write_text(sessions / "sess-one.json",
-               R"({"id":"sess-one","title":"SENTINEL_TRANSCRIPT_PROMPT","messages":[{"role":"user","content":"SENTINEL_TRANSCRIPT_PROMPT"},{"role":"assistant","content":"SENTINEL_TRANSCRIPT_REPLY"}]})");
+    write_text(
+        sessions / "sess-one.json",
+        R"({"id":"sess-one","title":"SENTINEL_TRANSCRIPT_PROMPT","messages":[{"role":"user","content":"SENTINEL_TRANSCRIPT_PROMPT"},{"role":"assistant","content":"SENTINEL_TRANSCRIPT_REPLY"}]})");
     write_text(sessions / "index.json", "{}");
     write_text(sessions / "workspace.json", "{}");
     write_text(sessions / "notes.txt", "SENTINEL_LOG_LINE");
@@ -237,8 +251,9 @@ TEST(support_bundle_contains_identity_counters_and_guidance) {
     const fs::path plugins = fs::path(agent::global_config_dir()) / "plugins";
     write_text(plugins / "alpha" / "plugin.conf", "# SENTINEL_PLUGIN_COMMENT\nenabled=1\n");
     write_text(plugins / "beta" / "plugin.conf", "enabled=off\n");
-    write_text(plugins / "state.json",
-               R"({"alpha":{"enabled":true,"settings":{"token":"SENTINEL_PLUGIN_SETTING"}},"beta":{"enabled":false}})");
+    write_text(
+        plugins / "state.json",
+        R"({"alpha":{"enabled":true,"settings":{"token":"SENTINEL_PLUGIN_SETTING"}},"beta":{"enabled":false}})");
     fs::create_directories(plugins / "gamma");
     write_text(plugins / "stray", "not a plugin dir");
 
@@ -311,7 +326,7 @@ TEST(support_bundle_contains_identity_counters_and_guidance) {
     ASSERT_EQ(run_cli({second.string()}).code, 0);
     ASSERT_EQ(read_text(target / "support.json"), read_text(second / "support.json"));
     ASSERT_EQ(read_text(target / "SUMMARY.md"), read_text(second / "SUMMARY.md"));
-    ASSERT_FALSE(fs::exists(sessions / "index.json"));
+    ASSERT_EQ(read_text(sessions / "index.json"), "{}");
 }
 
 TEST(support_bundle_refuses_credential_shaped_fields_and_never_emits_secrets) {
@@ -345,12 +360,9 @@ TEST(support_bundle_refuses_credential_shaped_fields_and_never_emits_secrets) {
 TEST(support_bundle_accepts_safe_identity_tokens_and_refuses_ambiguous_ones) {
     SupportFixture f("tokens");
     const std::vector<std::pair<std::string, bool>> cases = {
-        {"Model.v1_a:b/c+d-e", false},
-        {std::string(200, 'a'), true},
-        {"model with space", true},
-        {"/absolute/model", true},
-        {"org..model", true},
-        {"sk-test-SENTINEL_CREDENTIAL_MODEL_123456", true},
+        {"Model.v1_a:b/c+d-e", false}, {std::string(200, 'a'), true},
+        {"model with space", true},    {"/absolute/model", true},
+        {"org..model", true},          {"sk-test-SENTINEL_CREDENTIAL_MODEL_123456", true},
     };
     int index = 0;
     for (const auto& entry : cases) {
@@ -362,8 +374,7 @@ TEST(support_bundle_accepts_safe_identity_tokens_and_refuses_ambiguous_ones) {
         const nlohmann::json doc = nlohmann::json::parse(json_text);
         const auto refused =
             doc.at("redaction").at("refused_fields").get<std::vector<std::string>>();
-        const bool refused_model = has_text(read_text(target / "support.json"),
-                                            "provider.model");
+        const bool refused_model = has_text(read_text(target / "support.json"), "provider.model");
         if (entry.second) {
             ASSERT_EQ(doc.at("provider").at("model").get<std::string>(), "<refused>");
             ASSERT_EQ(refused.size(), static_cast<std::size_t>(1));
@@ -428,14 +439,10 @@ TEST(support_bundle_plugin_state_parses_enabled_values_and_skips_bad_entries) {
     SupportFixture f("plugins");
     const fs::path plugins = fs::path(agent::global_config_dir()) / "plugins";
     const std::vector<std::pair<std::string, std::string>> configs = {
-        {"enabled_1", "enabled=1\n"},
-        {"enabled_true", "# comment\nenabled=true\n"},
-        {"enabled_on", "enabled=on\n"},
-        {"disabled_0", "enabled=0\n"},
-        {"disabled_false", "enabled=false\n"},
-        {"disabled_off", "enabled=off\n"},
-        {"invalid", "enabled=maybe\n"},
-        {"empty", ""},
+        {"enabled_1", "enabled=1\n"},           {"enabled_true", "# comment\nenabled=true\n"},
+        {"enabled_on", "enabled=on\n"},         {"disabled_0", "enabled=0\n"},
+        {"disabled_false", "enabled=false\n"},  {"disabled_off", "enabled=off\n"},
+        {"invalid", "enabled=maybe\n"},         {"empty", ""},
         {"comment_only", "# only a comment\n"},
     };
     for (const auto& [id, body] : configs)
@@ -449,8 +456,9 @@ TEST(support_bundle_plugin_state_parses_enabled_values_and_skips_bad_entries) {
     write_text(plugins / "stray", "not a directory");
     fs::create_symlink(plugins / "enabled_1", plugins / "link_dir", ec);
     ASSERT_FALSE(ec);
-    write_text(plugins / "state.json",
-               R"({"one":{"enabled":true,"settings":{"token":"SENTINEL_PLUGIN_SETTING"}},"two":{"enabled":false}})");
+    write_text(
+        plugins / "state.json",
+        R"({"one":{"enabled":true,"settings":{"token":"SENTINEL_PLUGIN_SETTING"}},"two":{"enabled":false}})");
 
     const fs::path target = f.root / "bundle";
     ASSERT_EQ(run_cli({target.string()}).code, 0);
@@ -479,8 +487,9 @@ TEST(support_bundle_plugin_state_enforces_file_caps_and_parse_failures) {
     const nlohmann::json capped_doc = read_bundle_json(capped_target);
     ASSERT_EQ(capped_doc.at("counters").at("plugins").at("skipped").get<std::size_t>(), 2u);
     ASSERT_EQ(capped_doc.at("counters").at("plugins").at("configured").get<std::size_t>(), 0u);
-    ASSERT_EQ(capped_doc.at("counters").at("plugins").at("external_state_entries").get<std::size_t>(),
-              0u);
+    ASSERT_EQ(
+        capped_doc.at("counters").at("plugins").at("external_state_entries").get<std::size_t>(),
+        0u);
 
     write_text(plugins / "state.json", "{bad json");
     const fs::path bad_target = f.root / "bad";
@@ -494,8 +503,8 @@ TEST(support_bundle_plugin_state_enforces_file_caps_and_parse_failures) {
     ASSERT_EQ(run_cli({array_target.string()}).code, 0);
     const nlohmann::json array_doc = read_bundle_json(array_target);
     ASSERT_EQ(array_doc.at("counters").at("plugins").at("skipped").get<std::size_t>(), 1u);
-    ASSERT_EQ(array_doc.at("counters").at("plugins").at("external_state_entries").get<std::size_t>(),
-              0u);
+    ASSERT_EQ(
+        array_doc.at("counters").at("plugins").at("external_state_entries").get<std::size_t>(), 0u);
 }
 
 TEST(support_bundle_empty_state_is_zeroed) {
