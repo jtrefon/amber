@@ -79,7 +79,7 @@ accessibility. Those are the manual cells.
    - resize the window or pane; the layout stays usable;
    - paste a multi-line block; the composer keeps it (or flattens it per
      `/set input multiline`);
-   - the mouse wheel scrolls the transcript; a click selects a tab;
+   - Alt+M enables mouse reporting: the wheel scrolls the transcript and a click selects a tab (off by default so the terminal's drag-select works);
    - approve and deny a bash command; the dialog keys work;
    - `/quit` exits through the normal path, without a kill.
 5. Record pass/fail with a screenshot or transcript in #698. A failure is a bug:
