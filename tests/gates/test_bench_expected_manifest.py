@@ -1,6 +1,7 @@
 """The expected-manifest generator binds the trusted candidate, not the artifact."""
 
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -205,6 +206,16 @@ class ExpectedManifestTest(unittest.TestCase):
                 binary = fake_binary(self.dir, **case)
                 with self.assertRaises(gate.GenerationError):
                     gate.generate(binary, "0.9.0", "release", self.profiles)
+
+    def test_relative_binary_path_is_resolved_before_spawning(self):
+        binary = fake_binary(self.dir)
+        old_cwd = os.getcwd()
+        try:
+            os.chdir(self.dir)
+            manifest = gate.generate(binary.name, "0.9.0", "release", self.profiles)
+        finally:
+            os.chdir(old_cwd)
+        self.assertEqual(manifest["expected_revision"], "a" * 40)
 
     def test_missing_live_selection_flag_is_rejected_by_the_candidate(self):
         binary = fake_binary(self.dir)
