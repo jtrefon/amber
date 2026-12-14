@@ -2,17 +2,18 @@
 """Generate the expected corpus manifest for a bench release qualification.
 
 The manifest comes from the trusted exact candidate binary, never from the
-release artifact: the binary's ``manifest`` command emits the selection, the
-per-scenario identity and input digests, and the build provenance; this tool
-binds them to the release version, the binary digest, the trusted source
-revision and the effective nonsecret profile configuration. The endpoint is
-never recorded, and an endpoint that carries userinfo, a query or a fragment is
-refused.
+release artifact: the binary's ``manifest --live`` command emits the selection,
+the per-scenario identity and input digests, the build provenance and the
+candidate-observed effective nonsecret configuration; this tool validates that
+configuration against the trusted ``bench/profiles.json`` profile and binds the
+release version, the binary digest and the trusted source revision. The
+endpoint is never recorded, and an endpoint that carries userinfo, a query or a
+fragment is refused.
 
 Usage::
 
-    python3 tools/bench_expected_manifest.py --binary build/amber-bench \\
-        --version 0.9.0 --profile qwopus-27b \\
+    python3 tools/bench_expected_manifest.py --binary ./amber-bench \\
+        --version 0.9.0 --profile qwen38-27b-mtp \\
         --out bench/results/releases/0.9.0/corpus_manifest.json
 """
 
