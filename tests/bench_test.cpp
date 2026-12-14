@@ -1,5 +1,6 @@
 
 #include "agent.h"
+#include "agent/data_path.h"
 #include "agent/dialect_anthropic.h"
 #include "agent/dialect_openai.h"
 #include "agent/llm.h"
@@ -6650,8 +6651,7 @@ TEST(report_effective_config_serializes_unset_budget_as_null) {
     bench::RunMeta meta;
     meta.mode = "live";
     bench::record_effective_config(meta, cfg);
-    const agent::json j =
-        agent::json::parse(bench::render_json({}, meta), nullptr, false);
+    const agent::json j = agent::json::parse(bench::render_json({}, meta), nullptr, false);
     ASSERT(!j.is_discarded());
     ASSERT(j["effective_config"]["parameters"]["thinking_budget"].is_null());
 }
@@ -6669,8 +6669,7 @@ TEST(report_effective_config_roundtrip_preserves_values) {
     meta.profile = "release-prof";
     meta.task_policy = "join 100ms";
     bench::record_effective_config(meta, cfg);
-    const agent::json first =
-        agent::json::parse(bench::render_json({}, meta), nullptr, false);
+    const agent::json first = agent::json::parse(bench::render_json({}, meta), nullptr, false);
     bench::RunMeta back;
     std::vector<bench::ScenarioReport> reports;
     ASSERT(bench::parse_report_json(first, back, reports));
@@ -6687,15 +6686,15 @@ TEST(report_effective_config_roundtrip_preserves_values) {
 TEST(manifest_command_records_effective_config) {
     const fs::path binary = fs::path(agent::exe_path()).parent_path() / "amber-bench";
     ASSERT(fs::exists(binary));
-    XdgGuard xdg("bench_manifest_effective");
+    agent::test::XdgGuard xdg("bench_manifest_effective");
     const std::string dir = tmp_dir("manifest_effective");
     const std::string out = dir + "/manifest.json";
     const char* old_join = std::getenv("AMBER_BENCH_JOIN_MS");
     const std::string saved_join = old_join ? old_join : "";
     setenv("AMBER_BENCH_JOIN_MS", "4321", 1);
     const std::string cmd = "\"" + binary.string() +
-                            "\" manifest --live --cat model --profile qwen38-27b-mtp > \"" +
-                            out + "\"";
+                            "\" manifest --live --cat model --profile qwen38-27b-mtp > \"" + out +
+                            "\"";
     const int rc = std::system(cmd.c_str());
     if (old_join)
         setenv("AMBER_BENCH_JOIN_MS", saved_join.c_str(), 1);
