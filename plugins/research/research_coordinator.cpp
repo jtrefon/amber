@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <fstream>
 #include <iterator>
+#include <limits>
 #include <optional>
 
 namespace agent::plugins::research {
@@ -74,6 +75,44 @@ bool inside_path(const std::filesystem::path& root, const std::filesystem::path&
 }
 
 } // namespace
+
+const char* attempt_outcome_name(AttemptOutcome outcome) noexcept {
+    switch (outcome) {
+    case AttemptOutcome::Succeeded:
+        return "succeeded";
+    case AttemptOutcome::Failed:
+        return "failed";
+    case AttemptOutcome::Cancelled:
+        return "cancelled";
+    case AttemptOutcome::TimedOut:
+        return "timed_out";
+    case AttemptOutcome::Interrupted:
+        return "interrupted";
+    case AttemptOutcome::Unknown:
+        return "unknown";
+    case AttemptOutcome::Refused:
+        return "refused";
+    }
+    return "unknown";
+}
+
+bool parse_attempt_outcome(std::string_view name, AttemptOutcome& out) noexcept {
+    if (name == "succeeded")
+        return out = AttemptOutcome::Succeeded, true;
+    if (name == "failed")
+        return out = AttemptOutcome::Failed, true;
+    if (name == "cancelled")
+        return out = AttemptOutcome::Cancelled, true;
+    if (name == "timed_out")
+        return out = AttemptOutcome::TimedOut, true;
+    if (name == "interrupted")
+        return out = AttemptOutcome::Interrupted, true;
+    if (name == "unknown")
+        return out = AttemptOutcome::Unknown, true;
+    if (name == "refused")
+        return out = AttemptOutcome::Refused, true;
+    return false;
+}
 
 MeasurementClass classify_measurement(double baseline, double candidate, double tolerance,
                                       bool higher_is_better) {
@@ -141,13 +180,15 @@ using json = nlohmann::json;
 
 constexpr int kSchema = 1;
 
-bool result_name(std::string_view name) {
-    constexpr std::string_view suffix = ".result.json";
+bool suffixed(std::string_view name, std::string_view suffix) {
     const bool long_enough = name.size() >= suffix.size();
     if (!long_enough)
         return false;
     return name.compare(name.size() - suffix.size(), suffix.size(), suffix) == 0;
 }
+
+bool result_name(std::string_view name) { return suffixed(name, ".result.json"); }
+bool binding_name(std::string_view name) { return suffixed(name, ".binding.json"); }
 
 bool json_name(std::string_view name) {
     constexpr std::string_view suffix = ".json";
@@ -163,6 +204,12 @@ fs::path attempt_file(const fs::path& root, std::string_view research_id,
     const char* suffix = result ? ".result.json" : ".json";
     name += suffix;
     return root / std::string(research_id) / "attempts" / name;
+}
+
+fs::path binding_file(const fs::path& root, std::string_view research_id,
+                      std::string_view attempt_id) {
+    return root / std::string(research_id) / "attempts" /
+           (std::string(attempt_id) + ".binding.json");
 }
 
 std::string envelope(json payload) {
@@ -242,9 +289,9 @@ std::vector<ReservationFile> reservations(const fs::path& dir) {
         ++index;
         const bool regular = entry.is_regular_file();
         const std::string name = entry.path().filename().string();
-        const bool result = result_name(name);
+        const bool auxiliary = result_name(name) || binding_name(name);
         const bool json_file = json_name(name);
-        const bool reservation = regular && !result && json_file;
+        const bool reservation = regular && !auxiliary && json_file;
         if (!reservation)
             continue;
         const std::optional<json> payload = payload_of(entry.path());
@@ -255,23 +302,70 @@ std::vector<ReservationFile> reservations(const fs::path& dir) {
     return found;
 }
 
+std::string attempt_id_of(const std::string& reservation_name) {
+    constexpr std::size_t kSuffix = 5; // ".json"
+    if (reservation_name.size() <= kSuffix)
+        return {};
+    return reservation_name.substr(0, reservation_name.size() - kSuffix);
+}
+
+std::optional<std::uint64_t> observed_charge(const json& result) {
+    const bool known = result.value("usage_known", false);
+    if (!known)
+        return std::nullopt;
+    const auto prompt = result.find("prompt_tokens");
+    const auto completion = result.find("completion_tokens");
+    if (prompt == result.end() || completion == result.end())
+        return std::nullopt;
+    if (!prompt->is_number_unsigned() || !completion->is_number_unsigned())
+        return std::nullopt;
+    const std::uint64_t first = prompt->get<std::uint64_t>();
+    const std::uint64_t second = completion->get<std::uint64_t>();
+    const std::uint64_t max = std::numeric_limits<std::uint64_t>::max();
+    return first > max - second ? max : first + second;
+}
+
+std::uint64_t reservation_charge(const fs::path& dir, const ReservationFile& file) {
+    const auto result = payload_of(dir / (attempt_id_of(file.name) + ".result.json"));
+    if (result) {
+        const std::optional<std::uint64_t> observed = observed_charge(*result);
+        if (observed.has_value())
+            return *observed;
+    }
+    const auto reserve = file.payload.find("token_reserve");
+    if (reserve == file.payload.end() || !reserve->is_number_unsigned())
+        return 0;
+    return reserve->get<std::uint64_t>();
+}
+
 std::uint64_t reserved_tokens(const fs::path& root, std::string_view research_id) {
+    const fs::path dir = root / std::string(research_id) / "attempts";
+    const std::vector<ReservationFile> files = reservations(dir);
     std::uint64_t spent = 0;
-    const std::vector<ReservationFile> files =
-        reservations(root / std::string(research_id) / "attempts");
+    const std::uint64_t max = std::numeric_limits<std::uint64_t>::max();
     std::size_t index = 0;
     while (index < files.size()) {
-        const json& payload = files[index].payload;
+        const std::uint64_t charge = reservation_charge(dir, files[index]);
         ++index;
-        const bool present = payload.contains("token_reserve");
-        if (!present)
-            continue;
-        const bool number = payload["token_reserve"].is_number_unsigned();
-        if (!number)
-            continue;
-        spent += payload["token_reserve"].get<std::uint64_t>();
+        spent = charge > max - spent ? max : spent + charge;
     }
     return spent;
+}
+
+bool leg_nonretryable(const fs::path& root, std::string_view research_id,
+                      std::string_view leg_id) {
+    const fs::path dir = root / std::string(research_id) / "attempts";
+    const std::vector<ReservationFile> files = reservations(dir);
+    return std::any_of(files.begin(), files.end(), [&](const ReservationFile& file) {
+        const bool same_leg = file.payload.value("leg_id", std::string()) == leg_id;
+        if (!same_leg)
+            return false;
+        const auto result = payload_of(dir / (attempt_id_of(file.name) + ".result.json"));
+        if (!result)
+            return false;
+        return result->value("succeeded", false) == false &&
+               result->value("retryable", true) == false;
+    });
 }
 
 std::uint32_t attempts_for_leg(const fs::path& root, std::string_view research_id,
@@ -294,8 +388,8 @@ bool leg_settled(const fs::path& root, std::string_view research_id, std::string
     const std::vector<ReservationFile> files = reservations(dir);
     return std::any_of(files.begin(), files.end(), [&](const ReservationFile& file) {
         const bool same_leg = file.payload.value("leg_id", std::string()) == leg_id;
-        const std::string result = file.name.substr(0, file.name.size() - 5) + ".result.json";
-        const bool settled = fs::is_regular_file(dir / result);
+        const bool settled =
+            fs::is_regular_file(dir / (attempt_id_of(file.name) + ".result.json"));
         return same_leg && settled;
     });
 }
@@ -326,6 +420,7 @@ DomainResult commit_reservation(const fs::path& root, const fs::path& path,
     json payload;
     payload["attempt_id"] = intent.attempt_id;
     payload["charter_revision"] = intent.charter_revision;
+    payload["owner_id"] = intent.owner_id;
     payload["token_reserve"] = intent.token_reserve;
     payload["leg_id"] = intent.leg_id;
     payload["research_id"] = intent.research_id;
@@ -345,17 +440,48 @@ bool within_budget(std::uint64_t spent, std::uint64_t reserve, std::uint64_t bud
 
 AttemptReservation reservation_of(const ReservationFile& file) {
     AttemptReservation row;
-    row.intent.research_id = file.payload.at("research_id").get<std::string>();
-    row.intent.leg_id = file.payload.at("leg_id").get<std::string>();
-    row.intent.attempt_id = file.payload.at("attempt_id").get<std::string>();
-    row.intent.charter_revision = file.payload.at("charter_revision").get<std::uint32_t>();
+    row.intent.research_id = file.payload.value("research_id", std::string());
+    row.intent.leg_id = file.payload.value("leg_id", std::string());
+    row.intent.attempt_id = file.payload.value("attempt_id", std::string());
+    row.intent.charter_revision = file.payload.value("charter_revision", std::uint32_t{0});
+    row.intent.token_reserve = file.payload.value("token_reserve", std::uint64_t{0});
+    row.intent.owner_id = file.payload.value("owner_id", std::string());
     return row;
 }
 
 bool still_open(const fs::path& dir, const ReservationFile& file) {
-    const std::string result = file.name.substr(0, file.name.size() - 5) + ".result.json";
-    const bool settled = fs::is_regular_file(dir / result);
+    const bool settled = fs::is_regular_file(dir / (attempt_id_of(file.name) + ".result.json"));
     return !settled;
+}
+
+json result_payload(std::string_view attempt_id, AttemptOutcome outcome,
+                    const AttemptAccounting& accounting) {
+    json payload;
+    payload["attempt_id"] = std::string(attempt_id);
+    payload["succeeded"] = outcome == AttemptOutcome::Succeeded;
+    payload["outcome"] = attempt_outcome_name(outcome);
+    payload["retryable"] = accounting.retryable;
+    payload["task_id"] = accounting.task_id;
+    payload["usage_known"] = accounting.usage_known;
+    payload["prompt_tokens"] = accounting.prompt_tokens;
+    payload["completion_tokens"] = accounting.completion_tokens;
+    payload["artifact_path"] = accounting.artifact_path;
+    payload["reason"] = accounting.reason;
+    payload["summary"] = accounting.summary;
+    return payload;
+}
+
+bool has_control_or_empty(std::string_view text, std::size_t cap) {
+    if (text.empty() || text.size() > cap)
+        return true;
+    return std::any_of(text.begin(), text.end(),
+                       [](unsigned char c) { return c < 0x20 || c == 0x7f; });
+}
+
+bool same_binding_payload(const json& payload, std::string_view task_id,
+                          std::string_view owner_id) {
+    return payload.value("task_id", std::string()) == task_id &&
+           payload.value("owner_id", std::string()) == owner_id;
 }
 
 } // namespace
@@ -389,6 +515,8 @@ DomainResult AttemptLedger::reserve(const ResearchSession& session, const Attemp
     const std::uint32_t used = attempts_for_leg(root_, intent.research_id, intent.leg_id);
     if (used >= kMaxAttemptsPerLeg)
         return DomainResult::refused("research leg retry limit is reached");
+    if (leg_nonretryable(root_, intent.research_id, intent.leg_id))
+        return DomainResult::refused("research leg has a nonretryable failure");
     const fs::path path = attempt_file(root_, intent.research_id, intent.attempt_id, false);
     return commit_reservation(root_, path, intent, session.charter().limits.storage_bytes);
 }
@@ -403,13 +531,131 @@ DomainResult AttemptLedger::settle(std::string_view research_id, std::string_vie
     if (!stored)
         return DomainResult::invalid("research attempt is missing");
     const fs::path result = attempt_file(root_, research_id, attempt_id, true);
-    json payload;
-    payload["attempt_id"] = std::string(attempt_id);
-    payload["succeeded"] = succeeded;
-    const bool written = commit_exclusive(result, envelope(std::move(payload)));
+    if (fs::is_regular_file(result))
+        return DomainResult::refused("research attempt result cannot be stored");
+    AttemptAccounting accounting;
+    accounting.reason = succeeded ? std::string() : std::string("research attempt failed");
+    const AttemptOutcome outcome = succeeded ? AttemptOutcome::Succeeded : AttemptOutcome::Failed;
+    const bool written =
+        commit_exclusive(result, envelope(result_payload(attempt_id, outcome, accounting)));
     if (!written)
         return DomainResult::refused("research attempt result cannot be stored");
     return DomainResult::accepted();
+}
+
+DomainResult AttemptLedger::settle_attempt(std::string_view research_id,
+                                           std::string_view attempt_id, AttemptOutcome outcome,
+                                           const AttemptAccounting& accounting) const {
+    const bool named = identified(research_id, attempt_id);
+    if (!named)
+        return DomainResult::invalid("research attempt id is invalid");
+    const fs::path reserved = attempt_file(root_, research_id, attempt_id, false);
+    if (!fs::is_regular_file(reserved))
+        return DomainResult::invalid("research attempt is missing");
+    const fs::path result = attempt_file(root_, research_id, attempt_id, true);
+    if (fs::is_regular_file(result)) {
+        const std::optional<json> existing = payload_of(result);
+        if (!existing)
+            return DomainResult::refused("research attempt result cannot be read");
+        const bool same = existing->value("outcome", std::string()) ==
+                              attempt_outcome_name(outcome) &&
+                          existing->value("task_id", std::string()) == accounting.task_id;
+        if (same)
+            return DomainResult::accepted();
+        return DomainResult::refused("research attempt result already exists");
+    }
+    const bool written =
+        commit_exclusive(result, envelope(result_payload(attempt_id, outcome, accounting)));
+    if (!written)
+        return DomainResult::refused("research attempt result cannot be stored");
+    return DomainResult::accepted();
+}
+
+DomainResult AttemptLedger::bind(std::string_view research_id, std::string_view attempt_id,
+                                 std::string_view task_id, std::string_view owner_id) const {
+    if (!identified(research_id, attempt_id))
+        return DomainResult::invalid("research attempt id is invalid");
+    if (has_control_or_empty(task_id, 256) || has_control_or_empty(owner_id, 256))
+        return DomainResult::invalid("research task binding id is invalid");
+    const std::optional<json> reservation =
+        payload_of(attempt_file(root_, research_id, attempt_id, false));
+    if (!reservation)
+        return DomainResult::invalid("research attempt is missing");
+    if (fs::is_regular_file(attempt_file(root_, research_id, attempt_id, true)))
+        return DomainResult::refused("research attempt is already settled");
+    const fs::path path = binding_file(root_, research_id, attempt_id);
+    if (fs::is_regular_file(path)) {
+        const std::optional<json> existing = payload_of(path);
+        if (!existing)
+            return DomainResult::refused("research task binding cannot be read");
+        if (same_binding_payload(*existing, task_id, owner_id))
+            return DomainResult::accepted();
+        return DomainResult::refused("research attempt already has a different task binding");
+    }
+    json payload;
+    payload["research_id"] = std::string(research_id);
+    payload["attempt_id"] = std::string(attempt_id);
+    payload["leg_id"] = reservation->value("leg_id", std::string());
+    payload["charter_revision"] = reservation->value("charter_revision", std::uint32_t{0});
+    payload["task_id"] = std::string(task_id);
+    payload["owner_id"] = std::string(owner_id);
+    if (!commit_exclusive(path, envelope(std::move(payload))))
+        return DomainResult::refused("research task binding cannot be stored");
+    return DomainResult::accepted();
+}
+
+std::optional<AttemptBinding> AttemptLedger::binding(std::string_view research_id,
+                                                     std::string_view attempt_id) const {
+    if (!identified(research_id, attempt_id))
+        return std::nullopt;
+    const std::optional<json> payload =
+        payload_of(binding_file(root_, research_id, attempt_id));
+    if (!payload)
+        return std::nullopt;
+    if (payload->value("research_id", std::string()) != research_id)
+        return std::nullopt;
+    if (payload->value("attempt_id", std::string()) != attempt_id)
+        return std::nullopt;
+    AttemptBinding out;
+    out.research_id = std::string(research_id);
+    out.attempt_id = std::string(attempt_id);
+    out.leg_id = payload->value("leg_id", std::string());
+    out.charter_revision = payload->value("charter_revision", std::uint32_t{0});
+    out.task_id = payload->value("task_id", std::string());
+    out.owner_id = payload->value("owner_id", std::string());
+    if (out.task_id.empty() || out.owner_id.empty() || out.leg_id.empty())
+        return std::nullopt;
+    return out;
+}
+
+std::optional<AttemptReservation> AttemptLedger::reservation(std::string_view research_id,
+                                                              std::string_view attempt_id) const {
+    if (!identified(research_id, attempt_id))
+        return std::nullopt;
+    const fs::path dir = root_ / std::string(research_id) / "attempts";
+    const std::optional<json> payload =
+        payload_of(attempt_file(root_, research_id, attempt_id, false));
+    if (!payload)
+        return std::nullopt;
+    if (payload->value("research_id", std::string()) != research_id)
+        return std::nullopt;
+    if (payload->value("attempt_id", std::string()) != attempt_id)
+        return std::nullopt;
+    AttemptReservation out;
+    out.intent.research_id = std::string(research_id);
+    out.intent.attempt_id = std::string(attempt_id);
+    out.intent.leg_id = payload->value("leg_id", std::string());
+    out.intent.charter_revision = payload->value("charter_revision", std::uint32_t{0});
+    out.intent.token_reserve = payload->value("token_reserve", std::uint64_t{0});
+    out.intent.owner_id = payload->value("owner_id", std::string());
+    if (out.intent.leg_id.empty())
+        return std::nullopt;
+    const std::optional<json> result = payload_of(dir / (std::string(attempt_id) + ".result.json"));
+    if (!result)
+        return out;
+    out.settled = true;
+    out.succeeded = result->value("succeeded", false);
+    return out;
 }
 
 DomainResult AttemptLedger::reconcile(std::string_view research_id,
@@ -460,7 +706,7 @@ AttemptRead read_attempt(const fs::path& dir, const fs::directory_entry& entry,
     const std::string name = entry.path().filename().string();
     if (!json_name(name))
         return AttemptRead::NotReservation;
-    if (result_name(name))
+    if (result_name(name) || binding_name(name))
         return AttemptRead::NotReservation;
     const std::optional<json> payload = payload_of(entry.path());
     if (!payload)
@@ -469,7 +715,7 @@ AttemptRead read_attempt(const fs::path& dir, const fs::directory_entry& entry,
         return AttemptRead::Unreadable;
     if (!(*payload)["leg_id"].is_string())
         return AttemptRead::Unreadable;
-    out.attempt_id = name.substr(0, name.size() - 5);
+    out.attempt_id = attempt_id_of(name);
     out.leg_id = (*payload)["leg_id"].get<std::string>();
     out.charter_revision = payload->value("charter_revision", 0u);
     out.token_reserve = payload->value("token_reserve", std::uint64_t{0});
@@ -481,6 +727,18 @@ AttemptRead read_attempt(const fs::path& dir, const fs::directory_entry& entry,
     if (!outcome)
         return AttemptRead::Unreadable;
     out.succeeded = outcome->value("succeeded", false);
+    out.outcome = out.succeeded ? AttemptOutcome::Succeeded : AttemptOutcome::Failed;
+    const std::string outcome_name = outcome->value("outcome", std::string());
+    if (!outcome_name.empty() && !parse_attempt_outcome(outcome_name, out.outcome))
+        return AttemptRead::Unreadable;
+    out.succeeded = out.outcome == AttemptOutcome::Succeeded;
+    out.retryable = outcome->value("retryable", true);
+    out.task_id = outcome->value("task_id", std::string());
+    out.usage_known = outcome->value("usage_known", false);
+    out.prompt_tokens = outcome->value("prompt_tokens", std::uint64_t{0});
+    out.completion_tokens = outcome->value("completion_tokens", std::uint64_t{0});
+    out.artifact_path = outcome->value("artifact_path", std::string());
+    out.reason = outcome->value("reason", std::string());
     return AttemptRead::Record;
 }
 

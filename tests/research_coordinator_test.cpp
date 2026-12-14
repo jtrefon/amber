@@ -702,9 +702,16 @@ namespace {
 using agent::plugins::research::AttemptAccounting;
 using agent::plugins::research::AttemptBinding;
 using agent::plugins::research::AttemptOutcome;
+using agent::plugins::research::AttemptRecord;
+using agent::plugins::research::AttemptScan;
 using agent::plugins::research::HostLaunchContext;
 using agent::plugins::research::HostLaunchReport;
 using agent::plugins::research::ResearchHostEngine;
+
+std::string read_text(const fs::path& path) {
+    std::ifstream in(path, std::ios::binary);
+    return {std::istreambuf_iterator<char>(in), {}};
+}
 
 class FakeHostPort : public agent::HostAdmissionPort {
 public:
@@ -713,7 +720,7 @@ public:
     std::map<std::string, agent::HostWorkSnapshot> snapshots;
     std::map<std::string, agent::HostCancelOutcome> cancel_results;
     std::function<void(const agent::HostWorkRequest&)> on_submit;
-    int snapshot_calls = 0;
+    mutable int snapshot_calls = 0;
     int cancel_calls = 0;
     std::vector<std::string> cancels;
 
@@ -881,19 +888,14 @@ TEST(research_host_reconcile_settles_once_and_accounts_budget) {
     ASSERT_EQ(record->prompt_tokens, 3u);
     ASSERT_EQ(record->completion_tokens, 2u);
     ASSERT_EQ(record->artifact_path, std::string("artifacts/report.txt"));
-    const std::string bytes =
-        read_bounded_file((root / "res-cache-prefill" / "attempts" / "attempt-1.result.json").string(),
-                          4096)
-            .value_or("");
+    const fs::path result_file = root / "res-cache-prefill" / "attempts" / "attempt-1.result.json";
+    const std::string bytes = read_text(result_file);
+    ASSERT_FALSE(bytes.empty());
     const int snapshots_before = port.snapshot_calls;
     ASSERT_TRUE(engine.reconcile_attempt(*session, "attempt-1", &port).ok());
     ASSERT_TRUE(engine.reconcile_all(&port).ok());
     ASSERT_EQ(port.snapshot_calls, snapshots_before);
-    ASSERT_EQ(read_bounded_file((root / "res-cache-prefill" / "attempts" / "attempt-1.result.json")
-                                    .string(),
-                                4096)
-                  .value_or(""),
-              bytes);
+    ASSERT_EQ(read_text(result_file), bytes);
     ASSERT_EQ(AttemptLedger(root).scan("res-cache-prefill").records.size(), 1u);
     // Measured usage released the unused reservation: 5 tokens fit, 6 do not.
     AttemptLedger ledger(root);
@@ -986,9 +988,7 @@ TEST(research_host_reconcile_rejects_owner_and_revision_mismatch) {
 
     const fs::path revision_root = host_root("revision-mismatch");
     AttemptLedger ledger(revision_root);
-    AttemptIntent stale = host_intent("leg-baseline", "attempt-2");
-    stale.charter_revision = 99;
-    ASSERT_TRUE(ledger.reserve(*session, stale, {}, 0).ok());
+    ASSERT_TRUE(ledger.reserve(*session, host_intent("leg-baseline", "attempt-2"), {}, 0).ok());
     ASSERT_TRUE(ledger.bind("res-cache-prefill", "attempt-2", "task_2", "window-1").ok());
     agent::HostWorkSnapshot task2;
     task2.found = true;
@@ -996,8 +996,18 @@ TEST(research_host_reconcile_rejects_owner_and_revision_mismatch) {
     task2.owner_id = "window-1";
     task2.state = agent::HostWorkState::Succeeded;
     port.snapshots["task_2"] = task2;
+    ResearchCharter revised_charter = coordinator_charter();
+    revised_charter.revision = 2;
+    std::optional<ResearchSession> revised = ResearchSession::create(revised_charter);
+    ASSERT_TRUE(revised.has_value());
+    ASSERT_TRUE(revised->submit_for_approval().ok());
+    ASSERT_TRUE(revised->approve({revised->charter().revision, revised->digest()}).ok());
+    ResearchPlan revised_plan = fixture_plan();
+    revised_plan.base_charter_revision = 2;
+    ASSERT_TRUE(revised->adopt_plan(revised_plan, 0).ok());
+    ASSERT_TRUE(revised->start_execution().ok());
     ResearchHostEngine revision_engine(revision_root);
-    ASSERT_TRUE(revision_engine.reconcile_attempt(*session, "attempt-2", &port).status ==
+    ASSERT_TRUE(revision_engine.reconcile_attempt(*revised, "attempt-2", &port).status ==
                 DomainStatus::Stale);
     const auto stale_record = record_of(revision_root, "attempt-2");
     ASSERT_TRUE(stale_record.has_value());
@@ -1031,14 +1041,15 @@ TEST(research_host_launch_refuses_caps_nonretryably_and_releases_confirmed_no_ef
     AttemptLedger ledger(root);
     ASSERT_TRUE(ledger.reserve(*session, host_intent("leg-candidate", "attempt-c", "window-1", 10),
                                {"leg-baseline"}, 0)
-                    .status == DomainStatus::Refused);
+                    .ok());
     // The refused leg cannot be retried, and no second submit is attempted.
     const HostLaunchReport again =
         engine.launch(*session, "leg-baseline", "attempt-2",
                       host_context("window-1", root.string(), 1), &port);
     ASSERT_TRUE(again.result.status == DomainStatus::Refused);
     ASSERT_EQ(port.requests.size(), 1u);
-    ASSERT_EQ(ledger.scan("res-cache-prefill").records.size(), 1u);
+    ASSERT_FALSE(record_of(root, "attempt-2").has_value());
+    ASSERT_EQ(ledger.scan("res-cache-prefill").records.size(), 2u);
     fs::remove_all(root);
 }
 
@@ -1089,18 +1100,27 @@ TEST(research_host_close_owner_and_shutdown_cancel_or_record_unknown) {
     const fs::path root = host_root("owner-close");
     ResearchCharter charter = coordinator_charter();
     charter.limits.max_concurrent_legs = 2;
-    const std::optional<ResearchSession> session = executing_fixture(charter);
+    std::optional<ResearchSession> session = ResearchSession::create(charter);
     ASSERT_TRUE(session.has_value());
+    ASSERT_TRUE(session->submit_for_approval().ok());
+    ASSERT_TRUE(session->approve({session->charter().revision, session->digest()}).ok());
+    ResearchPlan parallel;
+    parallel.revision = 1;
+    parallel.base_charter_revision = 1;
+    parallel.legs.push_back(ResearchLeg{"leg-a", {}, "fixture"});
+    parallel.legs.push_back(ResearchLeg{"leg-b", {}, "fixture"});
+    ASSERT_TRUE(session->adopt_plan(parallel, 0).ok());
+    ASSERT_TRUE(session->start_execution().ok());
     FakeHostPort port;
     ResearchHostEngine engine(root);
     port.next = agent::HostAdmissionResult::ok("task_1");
     ASSERT_TRUE(engine
-                    .launch(*session, "leg-baseline", "attempt-1",
+                    .launch(*session, "leg-a", "attempt-1",
                             host_context("window-1", root.string()), &port)
                     .result.ok());
     port.next = agent::HostAdmissionResult::ok("task_2");
     ASSERT_TRUE(engine
-                    .launch(*session, "leg-candidate", "attempt-2",
+                    .launch(*session, "leg-b", "attempt-2",
                             host_context("window-2", root.string()), &port)
                     .result.ok());
     ASSERT_TRUE(engine.close_owner("window-1", &port).ok());
