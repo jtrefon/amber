@@ -320,8 +320,15 @@ void scan_make_contract(Findings& f, const std::string& rel) {
         if (!label)
             continue;
         const std::string command = target == "all" ? std::string("make") : "make " + target;
-        f.contract.emplace_back(std::string(label) + ": " + command + " (" + rel + ":" +
-                                std::to_string(number) + ")");
+        std::string entry(label);
+        entry += ": ";
+        entry += command;
+        entry += " (";
+        entry += rel;
+        entry += ':';
+        entry += std::to_string(number);
+        entry += ')';
+        f.contract.emplace_back(entry);
     }
 }
 
