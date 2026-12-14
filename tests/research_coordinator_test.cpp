@@ -33,6 +33,7 @@ using agent::plugins::research::ResearchLeg;
 using agent::plugins::research::ResearchPhase;
 using agent::plugins::research::ResearchPlan;
 using agent::plugins::research::ResearchSession;
+namespace fs = std::filesystem;
 
 namespace {
 
@@ -513,8 +514,7 @@ public:
 
 class ProbeReadTool : public agent::Tool {
 public:
-    explicit ProbeReadTool(std::atomic<int>* ran, std::atomic<int>* approvals)
-        : ran_(ran), approvals_(approvals) {}
+    explicit ProbeReadTool(std::atomic<int>* ran) : ran_(ran) {}
     std::string name() const noexcept override { return "probe_read"; }
     std::string description() const noexcept override { return "read-only probe"; }
     agent::json parameters_schema() const override { return {{"type", "object"}}; }
@@ -523,14 +523,11 @@ public:
     std::string summarize(const agent::json&) const override { return "read the probe"; }
     agent::ToolResult execute(const agent::json&) const override {
         ran_->fetch_add(1);
-        if (approvals_)
-            approvals_->fetch_add(0);
         return agent::ToolResult{true, "probe ok", "", agent::json::object()};
     }
 
 private:
     std::atomic<int>* ran_;
-    std::atomic<int>* approvals_;
 };
 
 class ProbeWriteTool : public agent::Tool {
@@ -564,7 +561,7 @@ TEST(research_host_admission_clamps_yolo_and_restricts_tools) {
     agent::ToolRegistry host_tools;
     std::atomic<int> ran{0};
     std::atomic<int> approvals{0};
-    host_tools.register_tool(std::make_unique<ProbeReadTool>(&ran, &approvals), "host",
+    host_tools.register_tool(std::make_unique<ProbeReadTool>(&ran), "host",
                              agent::ToolMeta{"reading", agent::ToolRole::Read});
     host_tools.register_tool(std::make_unique<ProbeWriteTool>(), "host",
                              agent::ToolMeta{"writing", agent::ToolRole::Write});
@@ -575,6 +572,8 @@ TEST(research_host_admission_clamps_yolo_and_restricts_tools) {
     agent::Config cfg;
     cfg.mode = agent::AgentMode::Yolo;
     cfg.stream = false;
+    cfg.system_prompt_path = "prompts/system.md";
+    cfg.tools_prompt_path = "prompts/tools.md";
     cfg.log_path = (workspace.dir / "agent.log").string();
     executor.set_config(cfg);
     executor.set_max(1);
@@ -587,7 +586,7 @@ TEST(research_host_admission_clamps_yolo_and_restricts_tools) {
     };
     executor.set_hooks(hooks);
     std::atomic<int> seen_mode{-1};
-    executor.set_factory([&seen_mode, &ran](const agent::Config& child_cfg) {
+    executor.set_factory([&seen_mode](const agent::Config& child_cfg) {
         seen_mode.store(static_cast<int>(child_cfg.mode));
         auto fake = std::make_unique<agent_test::FakeLLMClient>();
         agent_test::FakeReply call;
@@ -625,9 +624,10 @@ TEST(research_host_admission_clamps_yolo_and_restricts_tools) {
     ASSERT_EQ(snapshot.prompt_tokens, 7L);
     ASSERT_EQ(snapshot.completion_tokens, 3L);
     ASSERT_TRUE(snapshot.summary.find("fixture report") != std::string::npos);
-    // The host is configured Yolo, but admission holds the child at Read and
-    // runs the inherited approval hook instead of auto-allowing the probe.
-    ASSERT_TRUE(seen_mode.load() == static_cast<int>(agent::AgentMode::Read));
+    // The host is configured Yolo, but admission clamps the child to Write and
+    // runs the inherited approval hook instead of auto-allowing the probe. The
+    // restricted registry carries only the read-only tool.
+    ASSERT_TRUE(seen_mode.load() == static_cast<int>(agent::AgentMode::Write));
     ASSERT_EQ(approvals.load(), 1);
     ASSERT_EQ(ran.load(), 0);
     const agent::TaskRecord record = *tasks.get(accepted.task_id);
@@ -643,7 +643,7 @@ TEST(research_host_admission_refuses_unsupported_scope_and_caps) {
     HostAdmissionWorkspace workspace;
     agent::ToolRegistry host_tools;
     std::atomic<int> ran{0};
-    host_tools.register_tool(std::make_unique<ProbeReadTool>(&ran, nullptr), "host",
+    host_tools.register_tool(std::make_unique<ProbeReadTool>(&ran), "host",
                              agent::ToolMeta{"reading", agent::ToolRole::Read});
     host_tools.register_tool(std::make_unique<ProbeWriteTool>(), "host",
                              agent::ToolMeta{"writing", agent::ToolRole::Write});
@@ -675,7 +675,7 @@ TEST(research_host_admission_refuses_unsupported_scope_and_caps) {
     ownerless.owner_id.clear();
     ASSERT_TRUE(admission.submit(ownerless).failure == agent::HostAdmissionFailure::Invalid);
 
-    agent::TaskService capped(bus, agent::TaskLimits{0, 0, 0, 0, 1, 0, 1, 0, 0});
+    agent::TaskService capped(bus, agent::TaskLimits{0, 0, 0, 0, 1, 0, 1, 0});
     agent::TaskRecord occupied;
     occupied.kind = agent::TaskKind::Worker;
     occupied.owner.owner_id = "window-1";
