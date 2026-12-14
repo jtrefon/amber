@@ -181,6 +181,8 @@ std::string section_title(const std::string& key) {
         return "Shape";
     if (key == "runs")
         return "How it runs";
+    if (key == "contract")
+        return "Contract";
     if (key == "where")
         return "Where things are";
     if (key == "selection")
