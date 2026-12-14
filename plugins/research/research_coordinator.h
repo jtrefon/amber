@@ -149,8 +149,7 @@ public:
     // Record a rich outcome (cancelled/unknown/interrupted/refused...), its
     // accounting and its artifact pointer. An identical repeat is idempotent.
     DomainResult settle_attempt(std::string_view research_id, std::string_view attempt_id,
-                                AttemptOutcome outcome,
-                                const AttemptAccounting& accounting) const;
+                                AttemptOutcome outcome, const AttemptAccounting& accounting) const;
     // An attempt with no result stays open. Reconcile reports that gap and
     // does not write a result or start another attempt.
     DomainResult reconcile(std::string_view research_id, std::string_view attempt_id) const;

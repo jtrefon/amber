@@ -187,8 +187,12 @@ bool suffixed(std::string_view name, std::string_view suffix) {
     return name.compare(name.size() - suffix.size(), suffix.size(), suffix) == 0;
 }
 
-bool result_name(std::string_view name) { return suffixed(name, ".result.json"); }
-bool binding_name(std::string_view name) { return suffixed(name, ".binding.json"); }
+bool result_name(std::string_view name) {
+    return suffixed(name, ".result.json");
+}
+bool binding_name(std::string_view name) {
+    return suffixed(name, ".binding.json");
+}
 
 bool json_name(std::string_view name) {
     constexpr std::string_view suffix = ".json";
@@ -352,8 +356,7 @@ std::uint64_t reserved_tokens(const fs::path& root, std::string_view research_id
     return spent;
 }
 
-bool leg_nonretryable(const fs::path& root, std::string_view research_id,
-                      std::string_view leg_id) {
+bool leg_nonretryable(const fs::path& root, std::string_view research_id, std::string_view leg_id) {
     const fs::path dir = root / std::string(research_id) / "attempts";
     const std::vector<ReservationFile> files = reservations(dir);
     return std::any_of(files.begin(), files.end(), [&](const ReservationFile& file) {
@@ -388,8 +391,7 @@ bool leg_settled(const fs::path& root, std::string_view research_id, std::string
     const std::vector<ReservationFile> files = reservations(dir);
     return std::any_of(files.begin(), files.end(), [&](const ReservationFile& file) {
         const bool same_leg = file.payload.value("leg_id", std::string()) == leg_id;
-        const bool settled =
-            fs::is_regular_file(dir / (attempt_id_of(file.name) + ".result.json"));
+        const bool settled = fs::is_regular_file(dir / (attempt_id_of(file.name) + ".result.json"));
         return same_leg && settled;
     });
 }
@@ -557,9 +559,9 @@ DomainResult AttemptLedger::settle_attempt(std::string_view research_id,
         const std::optional<json> existing = payload_of(result);
         if (!existing)
             return DomainResult::refused("research attempt result cannot be read");
-        const bool same = existing->value("outcome", std::string()) ==
-                              attempt_outcome_name(outcome) &&
-                          existing->value("task_id", std::string()) == accounting.task_id;
+        const bool same =
+            existing->value("outcome", std::string()) == attempt_outcome_name(outcome) &&
+            existing->value("task_id", std::string()) == accounting.task_id;
         if (same)
             return DomainResult::accepted();
         return DomainResult::refused("research attempt result already exists");
@@ -608,8 +610,7 @@ std::optional<AttemptBinding> AttemptLedger::binding(std::string_view research_i
                                                      std::string_view attempt_id) const {
     if (!identified(research_id, attempt_id))
         return std::nullopt;
-    const std::optional<json> payload =
-        payload_of(binding_file(root_, research_id, attempt_id));
+    const std::optional<json> payload = payload_of(binding_file(root_, research_id, attempt_id));
     if (!payload)
         return std::nullopt;
     if (payload->value("research_id", std::string()) != research_id)
@@ -629,7 +630,7 @@ std::optional<AttemptBinding> AttemptLedger::binding(std::string_view research_i
 }
 
 std::optional<AttemptReservation> AttemptLedger::reservation(std::string_view research_id,
-                                                              std::string_view attempt_id) const {
+                                                             std::string_view attempt_id) const {
     if (!identified(research_id, attempt_id))
         return std::nullopt;
     const fs::path dir = root_ / std::string(research_id) / "attempts";
@@ -699,30 +700,7 @@ namespace {
 
 enum class AttemptRead { NotReservation, Unreadable, Record };
 
-AttemptRead read_attempt(const fs::path& dir, const fs::directory_entry& entry,
-                         AttemptRecord& out) {
-    if (!entry.is_regular_file())
-        return AttemptRead::NotReservation;
-    const std::string name = entry.path().filename().string();
-    if (!json_name(name))
-        return AttemptRead::NotReservation;
-    if (result_name(name) || binding_name(name))
-        return AttemptRead::NotReservation;
-    const std::optional<json> payload = payload_of(entry.path());
-    if (!payload)
-        return AttemptRead::Unreadable;
-    if (!payload->contains("leg_id"))
-        return AttemptRead::Unreadable;
-    if (!(*payload)["leg_id"].is_string())
-        return AttemptRead::Unreadable;
-    out.attempt_id = attempt_id_of(name);
-    out.leg_id = (*payload)["leg_id"].get<std::string>();
-    out.charter_revision = payload->value("charter_revision", 0u);
-    out.token_reserve = payload->value("token_reserve", std::uint64_t{0});
-    const fs::path result = dir / (out.attempt_id + ".result.json");
-    out.settled = fs::is_regular_file(result);
-    if (!out.settled)
-        return AttemptRead::Record;
+AttemptRead read_attempt_outcome(const fs::path& result, AttemptRecord& out) {
     const std::optional<json> outcome = payload_of(result);
     if (!outcome)
         return AttemptRead::Unreadable;
@@ -740,6 +718,27 @@ AttemptRead read_attempt(const fs::path& dir, const fs::directory_entry& entry,
     out.artifact_path = outcome->value("artifact_path", std::string());
     out.reason = outcome->value("reason", std::string());
     return AttemptRead::Record;
+}
+
+AttemptRead read_attempt(const fs::path& dir, const fs::directory_entry& entry,
+                         AttemptRecord& out) {
+    if (!entry.is_regular_file())
+        return AttemptRead::NotReservation;
+    const std::string name = entry.path().filename().string();
+    if (!json_name(name))
+        return AttemptRead::NotReservation;
+    if (result_name(name) || binding_name(name))
+        return AttemptRead::NotReservation;
+    const std::optional<json> payload = payload_of(entry.path());
+    if (!payload || !payload->contains("leg_id") || !(*payload)["leg_id"].is_string())
+        return AttemptRead::Unreadable;
+    out.attempt_id = attempt_id_of(name);
+    out.leg_id = (*payload)["leg_id"].get<std::string>();
+    out.charter_revision = payload->value("charter_revision", 0u);
+    out.token_reserve = payload->value("token_reserve", std::uint64_t{0});
+    const fs::path result = dir / (out.attempt_id + ".result.json");
+    out.settled = fs::is_regular_file(result);
+    return out.settled ? read_attempt_outcome(result, out) : AttemptRead::Record;
 }
 
 } // namespace

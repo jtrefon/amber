@@ -25,6 +25,7 @@
 
 #include <agent.h>
 #include <agent/providers.h>
+#include <agent/run_scope.h>
 #include <agent/checkpoint_turn.h>
 #include <agent/compressor.h>
 #include <agent/experience.h>
@@ -1609,6 +1610,12 @@ const std::vector<tui::Command>& Tui::commands() {
 }
 bool Tui::handle_slash(const std::string& line) {
     agent::ScopedProjectRoot project_guard(win().project_root);
+    agent::RunScope scope;
+    scope.owner_id = &win().owner_id;
+    scope.project_root = &win().project_root;
+    scope.workspace_root = &win().root;
+    scope.cancel_token = &cfg_.cancel_token;
+    agent::ScopedRunScope run_guard(scope);
     return slash_dispatcher_->handle_slash(line);
 }
 void Tui::register_action(const std::string& action, std::function<void(const std::string&)> fn) {

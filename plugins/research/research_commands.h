@@ -6,6 +6,7 @@
 // the text the host prints. No UI, no model, no clock. The plugin binds these
 // to CommandSpec handlers; tests call them directly.
 
+#include "plugins/research/research_host.h"
 #include "plugins/research/research_service.h"
 
 #include <optional>
@@ -24,7 +25,7 @@ std::optional<std::string> read_bounded_file(const std::string& path, std::size_
 
 class ResearchCommands {
 public:
-    explicit ResearchCommands(ResearchService& service);
+    explicit ResearchCommands(ResearchService& service, ResearchHostEngine* host = nullptr);
 
     std::string status(const std::string& arg);
     std::string legs(const std::string& arg);
@@ -39,6 +40,9 @@ public:
     std::string resume(const std::string& arg);
     std::string cancel(const std::string& arg);
     std::string export_session(const std::string& arg);
+    std::string launch(const std::string& arg, agent::HostAdmissionPort* port,
+                       const HostLaunchContext& context);
+    std::string reconcile(const std::string& arg, agent::HostAdmissionPort* port);
 
     // The session the panel and status segment describe: the one the last
     // command opened, or the id persisted as current.
@@ -50,6 +54,7 @@ private:
     DomainResult remember(const std::string& id);
 
     ResearchService& service_;
+    ResearchHostEngine* host_ = nullptr;
     std::string current_;
 };
 

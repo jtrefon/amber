@@ -402,8 +402,7 @@ public:
     virtual HostWorkSnapshot snapshot(const std::string& task_id,
                                       const std::string& owner_id) const = 0;
     // Owner-checked cancel: confirmed stop, unknown outcome, or not found/owner.
-    virtual HostCancelOutcome cancel(const std::string& task_id,
-                                     const std::string& owner_id) = 0;
+    virtual HostCancelOutcome cancel(const std::string& task_id, const std::string& owner_id) = 0;
 };
 
 // ---------------------------------------------------------------------------

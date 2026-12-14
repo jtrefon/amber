@@ -79,7 +79,7 @@ bug.
 | External tool plugin (subprocess, JSON-RPC) | ✅ Available | `docs/spec/plugins/README.md`; tools only, process starts on the first call |
 | Tool contribution (incl. the core tool set) | ✅ Available | `ToolCapability` |
 | Tool source — a tool set discovered while the plugin is active | ✅ Available | `ToolSourceCapability`, owner-scoped `ToolPort`, §2; the `mcp` plugin is the worked example |
-| Harness services in capability factories (`HostServices`) | ✅ Available | jobs, todos, sub-agents, cancel token, shaping queue |
+| Harness services in capability factories (`HostServices`) | ✅ Available | jobs, todos, sub-agents, cancel token, shaping queue, task inventory, scoped host admission port (`HostAdmissionPort`: submit/snapshot/cancel over TaskService + SubAgentExecutor) |
 | Typed event subscription | ✅ Available | `Events`, §3; subscriptions are plugin-owned RAII |
 | Prompt block contribution | ✅ Available | `PromptBlockCapability` |
 | External plugins under the unified registry | ✅ Available | `ExternalPluginAdapter`, owner-scoped tools |
@@ -758,7 +758,7 @@ library entries apply — read from the project's private state once per session
 with the provenance line reporting a source that has moved; its tools
 (`index_init`, `index_add`, `index_update`, `index_remove`, `index_show`) and its
 `/plugin project_index show|refresh` commands arrive and leave with it),
-`plugins/research/` (the bounded research session: a durable charter, plan and decision snapshot under the project state, the `/research status|legs|inspect|start|approve|plan|run|pause|resume|cancel|export` commands, a read-only panel and a status segment; it holds no agent and performs no model call), `plugins/clock/` (the bar's right-edge readout),
+`plugins/research/` (the bounded research session: a durable charter, plan and decision snapshot under the project state, the `/research status|legs|inspect|start|approve|plan|run|pause|resume|cancel|export|launch|reconcile` commands, a read-only panel and a status segment; `launch` admits a controlled fixture leg through the host-owned `HostAdmissionPort` over TaskService/SubAgentExecutor with a durably reserved attempt, one-time task binding and idempotent snapshot reconciliation; the plugin holds no agent and performs no model call itself), `plugins/clock/` (the bar's right-edge readout),
 `plugins/cache/` (category `observability`: the recent prompt-cache reuse
 gauge — a rolling window of the last calls inside the provider cache TTL, a
 bottom-bar segment, a `/plugin cache` readout and `metric`/`samples` settings;

@@ -35,8 +35,8 @@ std::string prompt_context(const ResearchCharter& charter, const ResearchLeg& le
            "\nEvidence included: " + charter.evidence_inclusion +
            "\nEvidence excluded: " + charter.evidence_exclusion +
            "\nStopping criteria: " + charter.stopping_criteria +
-           "\nEvaluator: " + charter.evaluator + "\nBaseline: " + charter.baseline +
-           "\nLeg " + leg.id + " strategy: " + leg.strategy +
+           "\nEvaluator: " + charter.evaluator + "\nBaseline: " + charter.baseline + "\nLeg " +
+           leg.id + " strategy: " + leg.strategy +
            "\nThis is a controlled fixture leg. Use only the read-only tools provided; do not "
            "modify the evaluator or claim unobserved measurements.";
     return clip(std::move(out), kContextCap);
@@ -156,22 +156,23 @@ DomainResult reconcile_one(const fs::path& root, const std::string& research_id,
                            agent::HostAdmissionPort* port) {
     AttemptLedger ledger(root);
     const AttemptScan scan = ledger.scan(research_id);
-    const auto found = std::find_if(scan.records.begin(), scan.records.end(),
-                                    [&](const AttemptRecord& record) {
-                                        return record.attempt_id == attempt_id;
-                                    });
+    const auto found =
+        std::find_if(scan.records.begin(), scan.records.end(),
+                     [&](const AttemptRecord& record) { return record.attempt_id == attempt_id; });
     if (found == scan.records.end())
         return DomainResult::invalid("research attempt is missing");
     if (found->settled)
         return DomainResult::accepted();
-    const std::optional<AttemptReservation> reservation = ledger.reservation(research_id, attempt_id);
+    const std::optional<AttemptReservation> reservation =
+        ledger.reservation(research_id, attempt_id);
     if (!reservation)
         return DomainResult::invalid("research attempt reservation is missing");
     if (reservation->intent.charter_revision != charter_revision)
         return DomainResult::stale("research attempt revision does not match the session");
     const std::optional<AttemptBinding> binding = ledger.binding(research_id, attempt_id);
     if (!binding)
-        return settle_unknown(ledger, research_id, attempt_id, {}, "research task binding is missing");
+        return settle_unknown(ledger, research_id, attempt_id, {},
+                              "research task binding is missing");
     if (!binding_matches(*reservation, *binding))
         return settle_unknown(ledger, research_id, attempt_id, binding->task_id,
                               "research task binding does not match its reservation");
@@ -185,6 +186,25 @@ DomainResult reconcile_one(const fs::path& root, const std::string& research_id,
     if (!snapshot.terminal())
         return DomainResult::accepted();
     return settle_snapshot(ledger, research_id, *binding, snapshot);
+}
+
+AttemptAccounting cancelled_accounting(const AttemptBinding& binding,
+                                       const agent::HostWorkSnapshot& after,
+                                       const std::string& reason) {
+    AttemptAccounting accounting;
+    accounting.task_id = binding.task_id;
+    accounting.retryable = true;
+    accounting.reason = reason;
+    if (!after.found || after.owner_id != binding.owner_id)
+        return accounting;
+    accounting.usage_known = after.usage_measured;
+    if (after.usage_measured) {
+        accounting.prompt_tokens = static_cast<std::uint64_t>(std::max(0L, after.prompt_tokens));
+        accounting.completion_tokens =
+            static_cast<std::uint64_t>(std::max(0L, after.completion_tokens));
+    }
+    accounting.artifact_path = after.artifact_path;
+    return accounting;
 }
 
 DomainResult stop_one(const fs::path& root, const std::string& research_id,
@@ -212,21 +232,8 @@ DomainResult stop_one(const fs::path& root, const std::string& research_id,
         return settle_unknown(ledger, research_id, attempt_id, binding->task_id,
                               reason + ": cancel outcome is unknown");
     const agent::HostWorkSnapshot after = port->snapshot(binding->task_id, binding->owner_id);
-    AttemptAccounting accounting;
-    accounting.task_id = binding->task_id;
-    accounting.retryable = true;
-    accounting.reason = reason;
-    if (after.found && after.owner_id == binding->owner_id) {
-        accounting.usage_known = after.usage_measured;
-        accounting.prompt_tokens =
-            after.usage_measured ? static_cast<std::uint64_t>(std::max(0L, after.prompt_tokens))
-                                 : 0;
-        accounting.completion_tokens =
-            after.usage_measured ? static_cast<std::uint64_t>(std::max(0L, after.completion_tokens))
-                                 : 0;
-        accounting.artifact_path = after.artifact_path;
-    }
-    return ledger.settle_attempt(research_id, attempt_id, AttemptOutcome::Cancelled, accounting);
+    return ledger.settle_attempt(research_id, attempt_id, AttemptOutcome::Cancelled,
+                                 cancelled_accounting(*binding, after, reason));
 }
 
 DomainResult stop_owner_in(const fs::path& root, const std::string& research_id,
@@ -243,6 +250,83 @@ DomainResult stop_owner_in(const fs::path& root, const std::string& research_id,
     return DomainResult::accepted();
 }
 
+DomainResult validate_launch(const ResearchSession& session, const std::string& leg_id,
+                             const HostLaunchContext& context, const agent::HostAdmissionPort* port,
+                             const ResearchLeg*& leg) {
+    if (!port)
+        return DomainResult::unavailable("host admission is unavailable");
+    if (context.owner_closed)
+        return DomainResult::refused("research owner is closed");
+    if (context.owner_id.empty() || context.project_root.empty())
+        return DomainResult::invalid("research launch needs an owner and project root");
+    if (!context.worktree.empty() && context.worktree != context.project_root)
+        return DomainResult::refused("research worktree isolation is unsupported");
+    const std::optional<ResearchPlan> plan = session.plan();
+    if (!plan)
+        return DomainResult::refused("research is not executing");
+    leg = find_leg(*plan, leg_id);
+    if (!leg)
+        return DomainResult::invalid("research leg is not in the plan");
+    if (leg->strategy != kFixtureStrategy)
+        return DomainResult::refused("research strategy is unsupported for host launch");
+    return DomainResult::accepted();
+}
+
+AttemptIntent launch_intent(const ResearchSession& session, const std::string& leg_id,
+                            const std::string& attempt_id, const HostLaunchContext& context) {
+    AttemptIntent intent;
+    intent.research_id = session.charter().id;
+    intent.leg_id = leg_id;
+    intent.attempt_id = attempt_id;
+    intent.charter_revision = session.charter().revision;
+    intent.token_reserve = context.token_reserve;
+    intent.owner_id = context.owner_id;
+    return intent;
+}
+
+HostLaunchReport record_refusal(AttemptLedger& ledger, const std::string& research_id,
+                                const std::string& attempt_id,
+                                const agent::HostAdmissionResult& admitted) {
+    HostLaunchReport report;
+    report.attempt_id = attempt_id;
+    report.nonretryable = !admitted.retryable;
+    AttemptAccounting accounting;
+    accounting.usage_known = true;
+    accounting.retryable = admitted.retryable;
+    accounting.reason = admitted.error;
+    const DomainResult settled =
+        ledger.settle_attempt(research_id, attempt_id, AttemptOutcome::Refused, accounting);
+    report.result = settled.ok() ? refusal_result(admitted.failure, admitted.error) : settled;
+    return report;
+}
+
+HostLaunchReport record_admitted(AttemptLedger& ledger, const std::string& research_id,
+                                 const std::string& attempt_id, const std::string& owner_id,
+                                 const agent::HostAdmissionResult& admitted,
+                                 agent::HostAdmissionPort* port) {
+    HostLaunchReport report;
+    report.attempt_id = attempt_id;
+    report.task_id = admitted.task_id;
+    if (admitted.task_id.empty()) {
+        report.nonretryable = true;
+        report.result =
+            settle_unknown(ledger, research_id, attempt_id, {}, "host returned no task id");
+        return report;
+    }
+    const DomainResult bound = ledger.bind(research_id, attempt_id, admitted.task_id, owner_id);
+    if (!bound.ok()) {
+        (void)port->cancel(admitted.task_id, owner_id);
+        report.nonretryable = true;
+        const DomainResult settled =
+            settle_unknown(ledger, research_id, attempt_id, admitted.task_id,
+                           "research task binding could not be stored");
+        report.result = settled.ok() ? bound : settled;
+        return report;
+    }
+    report.result = DomainResult::accepted();
+    return report;
+}
+
 } // namespace
 
 ResearchHostEngine::ResearchHostEngine(std::filesystem::path root) : root_(std::move(root)) {}
@@ -254,84 +338,27 @@ HostLaunchReport ResearchHostEngine::launch(const ResearchSession& session,
                                             agent::HostAdmissionPort* port) const {
     HostLaunchReport report;
     report.attempt_id = attempt_id;
-    if (!port) {
-        report.result = DomainResult::unavailable("host admission is unavailable");
-        return report;
-    }
-    if (context.owner_closed) {
-        report.result = DomainResult::refused("research owner is closed");
-        return report;
-    }
-    if (context.owner_id.empty() || context.project_root.empty()) {
-        report.result = DomainResult::invalid("research launch needs an owner and project root");
-        return report;
-    }
-    if (!context.worktree.empty() && context.worktree != context.project_root) {
-        report.result = DomainResult::refused("research worktree isolation is unsupported");
-        return report;
-    }
-    const std::optional<ResearchPlan> plan = session.plan();
-    if (!plan) {
-        report.result = DomainResult::refused("research is not executing");
-        return report;
-    }
-    const ResearchLeg* leg = find_leg(*plan, leg_id);
-    if (!leg) {
-        report.result = DomainResult::invalid("research leg is not in the plan");
-        return report;
-    }
-    if (leg->strategy != kFixtureStrategy) {
-        report.result = DomainResult::refused("research strategy is unsupported for host launch");
+    const ResearchLeg* leg = nullptr;
+    const DomainResult checked = validate_launch(session, leg_id, context, port, leg);
+    if (!checked.ok()) {
+        report.result = checked;
         return report;
     }
     AttemptLedger ledger(root_);
     const AttemptScan scan = ledger.scan(session.charter().id);
-    AttemptIntent intent;
-    intent.research_id = session.charter().id;
-    intent.leg_id = leg_id;
-    intent.attempt_id = attempt_id;
-    intent.charter_revision = session.charter().revision;
-    intent.token_reserve = context.token_reserve;
-    intent.owner_id = context.owner_id;
     const DomainResult reserved =
-        ledger.reserve(session, intent, completed_legs(scan), context.elapsed_seconds);
+        ledger.reserve(session, launch_intent(session, leg_id, attempt_id, context),
+                       completed_legs(scan), context.elapsed_seconds);
     if (!reserved.ok()) {
         report.result = reserved;
         return report;
     }
     const agent::HostAdmissionResult admitted =
         port->submit(work_request(session, *leg, attempt_id, context));
-    if (!admitted.accepted) {
-        AttemptAccounting accounting;
-        accounting.usage_known = true;
-        accounting.retryable = admitted.retryable;
-        accounting.reason = admitted.error;
-        const DomainResult settled = ledger.settle_attempt(
-            session.charter().id, attempt_id, AttemptOutcome::Refused, accounting);
-        report.nonretryable = !admitted.retryable;
-        report.result = settled.ok() ? refusal_result(admitted.failure, admitted.error) : settled;
-        return report;
-    }
-    report.task_id = admitted.task_id;
-    if (admitted.task_id.empty()) {
-        report.nonretryable = true;
-        report.result =
-            settle_unknown(ledger, session.charter().id, attempt_id, {}, "host returned no task id");
-        return report;
-    }
-    const DomainResult bound =
-        ledger.bind(session.charter().id, attempt_id, admitted.task_id, context.owner_id);
-    if (!bound.ok()) {
-        (void)port->cancel(admitted.task_id, context.owner_id);
-        report.nonretryable = true;
-        const DomainResult settled =
-            settle_unknown(ledger, session.charter().id, attempt_id, admitted.task_id,
-                           "research task binding could not be stored");
-        report.result = settled.ok() ? bound : settled;
-        return report;
-    }
-    report.result = DomainResult::accepted();
-    return report;
+    if (!admitted.accepted)
+        return record_refusal(ledger, session.charter().id, attempt_id, admitted);
+    return record_admitted(ledger, session.charter().id, attempt_id, context.owner_id, admitted,
+                           port);
 }
 
 DomainResult ResearchHostEngine::reconcile_attempt(const ResearchSession& session,
@@ -382,8 +409,7 @@ DomainResult ResearchHostEngine::stop_owned(const std::string& only_owner,
                                             agent::HostAdmissionPort* port) const {
     const std::string reason = only_owner.empty() ? "plugin shutdown" : "owner closed";
     for (const std::string& research_id : open_research_ids()) {
-        const DomainResult stopped =
-            stop_owner_in(root_, research_id, only_owner, port, reason);
+        const DomainResult stopped = stop_owner_in(root_, research_id, only_owner, port, reason);
         if (!stopped.ok())
             return stopped;
     }

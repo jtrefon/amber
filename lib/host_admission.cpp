@@ -59,15 +59,16 @@ HostWorkState host_state_of(TaskState state) noexcept {
 }
 
 bool has_control(const std::string& text) {
-    return std::any_of(text.begin(), text.end(), [](unsigned char c) { return c < 0x20 || c == 0x7f; });
+    return std::any_of(text.begin(), text.end(),
+                       [](unsigned char c) { return c < 0x20 || c == 0x7f; });
 }
 
 bool owner_scoped(const TaskRecord& record, const std::string& owner_id) {
     return !owner_id.empty() && record.owner.owner_id == owner_id;
 }
 
-bool supported_tool(const ToolRegistry& tools, const std::string& name,
-                    std::shared_ptr<Tool>& out, ToolMeta& meta) {
+bool supported_tool(const ToolRegistry& tools, const std::string& name, std::shared_ptr<Tool>& out,
+                    ToolMeta& meta) {
     out = tools.find(name);
     if (!out)
         return false;
@@ -101,17 +102,18 @@ HostAdmissionResult HostAdmission::build_restricted(const HostWorkRequest& reque
                                 request.correlation_id.size() <= 256 &&
                                 !has_control(request.correlation_id);
     if (!owner_ok || !correlation_ok || request.project_root.empty())
-        return HostAdmissionResult::refused(HostAdmissionFailure::Invalid, false,
-                                            "host admission needs an owner, correlation and project");
+        return HostAdmissionResult::refused(
+            HostAdmissionFailure::Invalid, false,
+            "host admission needs an owner, correlation and project");
     if (!request.worktree.empty() && request.worktree != request.project_root)
         return HostAdmissionResult::refused(HostAdmissionFailure::UnsupportedScope, false,
                                             "host admission does not support an isolated worktree");
     registry = std::make_unique<ToolRegistry>();
     for (const std::string& name : request.tools) {
         if (!readonly_tool(*host_tools_, name, *registry))
-            return HostAdmissionResult::refused(
-                HostAdmissionFailure::UnsupportedScope, false,
-                "host admission cannot grant restricted tool '" + name + "'");
+            return HostAdmissionResult::refused(HostAdmissionFailure::UnsupportedScope, false,
+                                                "host admission cannot grant restricted tool '" +
+                                                    name + "'");
     }
     return HostAdmissionResult::ok({});
 }

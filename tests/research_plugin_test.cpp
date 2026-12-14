@@ -249,8 +249,7 @@ TEST(research_plugin_close_owner_cancels_and_stops_admission) {
         plugin.close_owner("window-1");
         const AttemptScan scan = AttemptLedger(temp.root).scan("res-cache-prefill");
         ASSERT_EQ(scan.records.size(), 1u);
-        ASSERT_TRUE(scan.records[0].outcome ==
-                    agent::plugins::research::AttemptOutcome::Cancelled);
+        ASSERT_TRUE(scan.records[0].outcome == agent::plugins::research::AttemptOutcome::Cancelled);
         ASSERT_EQ(port.cancel_calls, 1);
         const std::string again = spec.handlers.at("launch")("leg-baseline attempt-2");
         ASSERT_TRUE(again.rfind("error:", 0) == 0);
@@ -289,8 +288,7 @@ TEST(research_plugin_disable_and_reenable_preserves_state_and_cancels) {
     const AttemptScan stopped = AttemptLedger(temp.root).scan("res-cache-prefill");
     ASSERT_EQ(stopped.records.size(), 1u);
     ASSERT_TRUE(stopped.records[0].settled);
-    ASSERT_TRUE(stopped.records[0].outcome ==
-                agent::plugins::research::AttemptOutcome::Cancelled);
+    ASSERT_TRUE(stopped.records[0].outcome == agent::plugins::research::AttemptOutcome::Cancelled);
     ASSERT_EQ(stopped.records[0].artifact_path, std::string("artifacts/leg-baseline.txt"));
     ASSERT_TRUE(std::filesystem::exists(temp.root / "res-cache-prefill" / "snapshot.json"));
     ASSERT_TRUE(runtime.commands().all().empty());
@@ -373,6 +371,7 @@ TEST(research_plugin_end_to_end_through_host_admission) {
     const std::string launched = spec.handlers.at("launch")("leg-baseline attempt-1");
     ASSERT_TRUE(launched.find("launched leg-baseline attempt-1 as task") != std::string::npos);
     const bool terminal = agent::test::wait_until([&] {
+        raw->tick();
         const AttemptScan scan = AttemptLedger(temp.root).scan("res-cache-prefill");
         return !scan.records.empty() && scan.records[0].settled;
     });
@@ -380,8 +379,7 @@ TEST(research_plugin_end_to_end_through_host_admission) {
     raw->tick();
     const AttemptScan scan = AttemptLedger(temp.root).scan("res-cache-prefill");
     ASSERT_EQ(scan.records.size(), 1u);
-    ASSERT_TRUE(scan.records[0].outcome ==
-                agent::plugins::research::AttemptOutcome::Succeeded);
+    ASSERT_TRUE(scan.records[0].outcome == agent::plugins::research::AttemptOutcome::Succeeded);
     ASSERT_TRUE(scan.records[0].usage_known);
     ASSERT_EQ(scan.records[0].prompt_tokens, 5u);
     ASSERT_EQ(scan.records[0].completion_tokens, 2u);
