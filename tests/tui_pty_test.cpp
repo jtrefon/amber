@@ -782,7 +782,12 @@ bool mouse_sgr(const Tui& tui) {
 }
 
 bool mouse_enabled(const Tui& tui) {
-    return tui.raw.find("\x1b[?100") != std::string::npos;
+    // xterm enables SGR and normal tracking in one combined sequence
+    // ("\x1b[?1006;1000h"); the disable ends in `l`.
+    return tui.raw.find("\x1b[?1006;") != std::string::npos ||
+           tui.raw.find("\x1b[?1000h") != std::string::npos ||
+           tui.raw.find("\x1b[?1002h") != std::string::npos ||
+           tui.raw.find("\x1b[?1003h") != std::string::npos;
 }
 
 void send_click(Tui& tui, bool sgr, int x, int y) {
@@ -947,7 +952,8 @@ TEST(shell_menu_navigates_runs_an_action_and_releases_the_prompt) {
     tui.send_arrow('B'); // Toggle reasoning
     tui.send_arrow('B'); // Toggle mouse
     tui.send("\r");
-    if (!require(wait_since(tui, mark, "mouse: off", 5000),
+    // The default is off, so this first toggle enables reporting.
+    if (!require(wait_since(tui, mark, "mouse: on", 5000),
                  "the View menu did not toggle the mouse", tui))
         return;
 
@@ -1034,6 +1040,9 @@ TEST(shell_amber_mark_click_opens_the_menu) {
     ASSERT(tui.start(fixture().binary, fixture().workspace));
     if (!require(wait_ready(tui), "the UI never came up", tui))
         return;
+    tui.send("\x1bm"); // the default is off; the click journey needs it on
+    if (!require(tui.wait_for("mouse: on", 5000), "the mouse toggle did not enable reporting", tui))
+        return;
     const bool sgr = mouse_sgr(tui);
     if (!require(mouse_enabled(tui), "the app never enabled mouse reporting", tui))
         return;
@@ -1079,6 +1088,9 @@ TEST(shell_amber_mark_click_closes_the_open_menu) {
     ASSERT(tui.start(fixture().binary, fixture().workspace));
     if (!require(wait_ready(tui), "the UI never came up", tui))
         return;
+    tui.send("\x1bm"); // the default is off; the click journey needs it on
+    if (!require(tui.wait_for("mouse: on", 5000), "the mouse toggle did not enable reporting", tui))
+        return;
     const bool sgr = mouse_sgr(tui);
     if (!require(mouse_enabled(tui), "the app never enabled mouse reporting", tui))
         return;
@@ -1104,6 +1116,9 @@ TEST(shell_tab_click_switches_and_the_close_cell_closes) {
     tui.name = "shell_tab_click_switches_and_the_close_cell_closes";
     ASSERT(tui.start(fixture().binary, fixture().workspace));
     if (!require(wait_ready(tui), "the UI never came up", tui))
+        return;
+    tui.send("\x1bm"); // the default is off; the click journey needs it on
+    if (!require(tui.wait_for("mouse: on", 5000), "the mouse toggle did not enable reporting", tui))
         return;
     const bool sgr = mouse_sgr(tui);
     if (!require(mouse_enabled(tui), "the app never enabled mouse reporting", tui))
@@ -1705,8 +1720,8 @@ TEST(keybinding_actions_edit_and_toggle_the_shell) {
     tui.send("\x03"); // cancel the turn
     tui.pump(500);
 
-    tui.send("\x1bm"); // ESC+m
-    require(tui.wait_for("mouse: off", 5000), "ESC+m did not toggle mouse reporting", tui);
+    tui.send("\x1bm"); // ESC+m; the default is off, so this enables reporting
+    require(tui.wait_for("mouse: on", 5000), "ESC+m did not toggle mouse reporting", tui);
 
     tui.send("\x1b"); // bare ESC on an idle prompt
     require(tui.wait_for("scroll mode", 5000), "ESC did not toggle scroll mode", tui);
