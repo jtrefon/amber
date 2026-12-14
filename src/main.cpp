@@ -1118,8 +1118,7 @@ int run_support_bundle_surface(int argc, char** argv) {
     if (argc <= 1 || std::string(argv[1]) != "--support-bundle")
         return -1;
     const std::vector<std::string> args(argv + 2, argv + argc);
-    return agent::run_support_bundle_cli(args, std::cout, std::cerr,
-                                         agent::SupportBundleOptions{});
+    return agent::run_support_bundle_cli(args, std::cout, std::cerr, agent::SupportBundleOptions{});
 }
 
 // Surfaces that own the whole invocation, each parsing argv itself. They answer

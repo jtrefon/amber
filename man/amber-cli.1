@@ -12,6 +12,9 @@ amber-cli \- headless client for the amber AI agent harness
 .B amber-cli
 .B skills
 \fIverb\fR [\fIoptions\fR]
+.br
+.B amber-cli
+.B \-\-support\-bundle \fIdir\fR
 .SH DESCRIPTION
 .B amber-cli
 runs one agent turn without a terminal interface. The prompt is taken from
@@ -61,6 +64,20 @@ follow-up turn with their reports.
 .B \-\-mcp\-list
 List the configured MCP prompt servers and exit.
 .TP
+.B \-\-support\-bundle \fIdir\fR
+Write a redacted local diagnostic support bundle to a new or empty directory
+and exit without loading the agent, a model endpoint or the network. The
+directory contains \fBsupport.json\fR and \fBSUMMARY.md\fR with engine
+version/build identity, OS/architecture/terminal basics, non-secret active
+provider/model/profile/flavor identity, bounded session/task/plugin counters
+and task recovery guidance. Credentials, tokens, headers, endpoint URLs,
+environment dumps, prompts, completions, transcripts, logs and raw config or
+state files are never included. Credential-shaped or ambiguous identity values
+are replaced with \fB<refused>\fR and named only by field path. The target is
+created or narrowed to mode 0700 with 0600 files; an existing non-empty
+directory, file or symlink is refused. Nothing is uploaded. See
+\fIdocs/spec/security/support-bundle.md\fR.
+.TP
 .B \-\-version
 Print the version and exit.
 .TP
@@ -108,8 +125,10 @@ Workspace root the read and write tools are confined to.
 .B AMBER_STREAM
 Set to \fB0\fR to disable streaming.
 .SH EXIT STATUS
-0 on success, 1 on a failed run, 2 when \fBupdate\fR declined to act because no
-terminal was available.
+0 on success, 1 on a failed run or support-bundle I/O failure, 2 on a usage
+error or when \fBupdate\fR declined to act because no terminal was available,
+3 when \fB\-\-support\-bundle\fR refused a non-empty/file/symlink/unreadable
+target, 4 when the rendered bundle exceeded its safety byte cap.
 .SH SECURITY
 Without \fB\-\-yes\fR or \fB\-\-yolo\fR, a gated tool is denied when standard
 input is not a terminal, so an unattended run fails closed rather than
