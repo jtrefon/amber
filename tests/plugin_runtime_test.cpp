@@ -1569,6 +1569,61 @@ TEST(index_init_proposes_the_contract) {
     ASSERT(proposed.output.find("include/ (headers)") != std::string::npos);
 }
 
+// The scanner skips what a Makefile may contain that is not a target, takes the
+// `all` target as the plain build command, invents nothing for a target it does
+// not know, and reads the skills the project ships.
+TEST(index_init_scans_the_edges_of_the_build_file) {
+    ScratchWorkspace ws("index-contract-edges");
+    ScratchState state("index-contract-edges");
+    write_text(ws.root() / "Makefile", "# a comment\n"
+                                       "\n"
+                                       "\tindented recipe\n"
+                                       ".PHONY: build\n"
+                                       "no-colon-line\n"
+                                       ": leading colon\n"
+                                       "bad target: dep\n"
+                                       "all: build\n"
+                                       "install:\n"
+                                       "\techo install\n"
+                                       "test:\n"
+                                       "\techo test\n");
+    fs::create_directories(ws.root() / ".amber" / "skills" / "edge-skill");
+    write_text(ws.root() / ".amber" / "skills" / "edge-skill" / "SKILL.md", "# skill\n");
+    Fixture f;
+    PluginRuntime runtime(f.tools, f.cfg, f.ws);
+    agent::add_bundled_plugins(runtime);
+    runtime.start(false);
+    const ToolResult proposed = call_tool(f, "index_init", json::object());
+    ASSERT(proposed.ok);
+    // `all` is the build command itself, and a known target keeps its line.
+    ASSERT(proposed.output.find("build: make (Makefile:8)") != std::string::npos);
+    ASSERT(proposed.output.find("test: make test (Makefile:11)") != std::string::npos);
+    // An unknown target is not invented.
+    ASSERT(proposed.output.find("install:") == std::string::npos);
+    // The shipped skill is named; no AGENTS.md means no policy line.
+    ASSERT(proposed.output.find("skills: edge-skill") != std::string::npos);
+    ASSERT(proposed.output.find("policy: AGENTS.md") == std::string::npos);
+}
+
+// A workspace with nothing to detect still gets the index's shape: every
+// section carries the advice that says what to record, not just a header.
+TEST(index_init_renders_the_empty_sections_with_advice) {
+    ScratchWorkspace ws("index-empty");
+    ScratchState state("index-empty");
+    Fixture f;
+    PluginRuntime runtime(f.tools, f.cfg, f.ws);
+    agent::add_bundled_plugins(runtime);
+    runtime.start(false);
+    const ToolResult proposed = call_tool(f, "index_init", json::object());
+    ASSERT(proposed.ok);
+    ASSERT(proposed.output.find("(nothing detected — say what this project is)") !=
+           std::string::npos);
+    ASSERT(proposed.output.find("(not detected — record how it starts") != std::string::npos);
+    ASSERT(proposed.output.find("(not detected — record the commands a change must pass") !=
+           std::string::npos);
+    ASSERT(proposed.output.find("(none detected)") != std::string::npos);
+}
+
 TEST(index_add_writes_and_creates_what_is_missing) {
     ScratchWorkspace ws("index-add");
     ScratchState state("index-add");
