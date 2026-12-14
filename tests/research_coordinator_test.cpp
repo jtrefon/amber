@@ -1,11 +1,18 @@
 #include "plugins/research/research_coordinator.h"
 #include "plugins/research/research_domain.h"
 #include "tests/test_util.h"
+#include "fake_llm.h"
 
+#include "agent/event_bus.h"
+#include "agent/host_admission.h"
 #include "agent/sha256.h"
+#include "agent/subagent.h"
+#include "agent/task.h"
+#include "agent/workspace.h"
 
 #include <nlohmann/json.hpp>
 
+#include <atomic>
 #include <filesystem>
 #include <fstream>
 #include <limits>
@@ -481,6 +488,209 @@ TEST(research_attempt_ignores_a_file_that_is_not_a_reservation) {
                 DomainStatus::Invalid);
     ::chmod((dir / "locked.json").c_str(), 0644);
     fs::remove_all(root);
+}
+
+namespace {
+
+class HostAdmissionWorkspace {
+public:
+    HostAdmissionWorkspace() : dir(fs::temp_directory_path() / "amber-research-host-admission") {
+        fs::remove_all(dir);
+        fs::create_directories(dir);
+        previous = agent::Workspace::project_root();
+        agent::Workspace::set_root(dir.string());
+    }
+    ~HostAdmissionWorkspace() {
+        agent::Workspace::set_root(previous);
+        fs::remove_all(dir);
+    }
+    HostAdmissionWorkspace(const HostAdmissionWorkspace&) = delete;
+    HostAdmissionWorkspace& operator=(const HostAdmissionWorkspace&) = delete;
+
+    fs::path dir;
+    std::string previous;
+};
+
+class ProbeReadTool : public agent::Tool {
+public:
+    explicit ProbeReadTool(std::atomic<int>* ran, std::atomic<int>* approvals)
+        : ran_(ran), approvals_(approvals) {}
+    std::string name() const noexcept override { return "probe_read"; }
+    std::string description() const noexcept override { return "read-only probe"; }
+    agent::json parameters_schema() const override { return {{"type", "object"}}; }
+    bool is_read_only() const noexcept override { return true; }
+    bool requires_approval(const agent::json&) const noexcept override { return true; }
+    std::string summarize(const agent::json&) const override { return "read the probe"; }
+    agent::ToolResult execute(const agent::json&) const override {
+        ran_->fetch_add(1);
+        if (approvals_)
+            approvals_->fetch_add(0);
+        return agent::ToolResult{true, "probe ok", "", agent::json::object()};
+    }
+
+private:
+    std::atomic<int>* ran_;
+    std::atomic<int>* approvals_;
+};
+
+class ProbeWriteTool : public agent::Tool {
+public:
+    std::string name() const noexcept override { return "probe_write"; }
+    std::string description() const noexcept override { return "write probe"; }
+    agent::json parameters_schema() const override { return {{"type", "object"}}; }
+    bool is_read_only() const noexcept override { return false; }
+    agent::ToolResult execute(const agent::json&) const override {
+        return agent::ToolResult{false, "", "must not run", agent::json::object()};
+    }
+};
+
+agent::HostWorkRequest base_host_request(const std::string& dir) {
+    agent::HostWorkRequest request;
+    request.correlation_id = "res-cache-prefill:leg-baseline:attempt-1";
+    request.owner_id = "window-1";
+    request.project_root = dir;
+    request.label = "research baseline";
+    request.goal = "Inspect the controlled fixture and report what you found.";
+    request.context = "Charter fixture context. No shell, no network.";
+    request.expect = "Report the observed fixture result.";
+    request.max_turns = 2;
+    return request;
+}
+
+} // namespace
+
+TEST(research_host_admission_clamps_yolo_and_restricts_tools) {
+    HostAdmissionWorkspace workspace;
+    agent::ToolRegistry host_tools;
+    std::atomic<int> ran{0};
+    std::atomic<int> approvals{0};
+    host_tools.register_tool(std::make_unique<ProbeReadTool>(&ran, &approvals), "host",
+                             agent::ToolMeta{"reading", agent::ToolRole::Read});
+    host_tools.register_tool(std::make_unique<ProbeWriteTool>(), "host",
+                             agent::ToolMeta{"writing", agent::ToolRole::Write});
+
+    agent::EventBus bus;
+    agent::TaskService tasks(bus);
+    agent::SubAgentExecutor executor;
+    agent::Config cfg;
+    cfg.mode = agent::AgentMode::Yolo;
+    cfg.stream = false;
+    cfg.log_path = (workspace.dir / "agent.log").string();
+    executor.set_config(cfg);
+    executor.set_max(1);
+    executor.set_tasks(&tasks);
+    agent::AgentHooks hooks;
+    hooks.on_approval = [&approvals](const std::string&, const agent::json&,
+                                     const std::string&) {
+        approvals.fetch_add(1);
+        return agent::Approval::Deny;
+    };
+    executor.set_hooks(hooks);
+    std::atomic<int> seen_mode{-1};
+    executor.set_factory([&seen_mode, &ran](const agent::Config& child_cfg) {
+        seen_mode.store(static_cast<int>(child_cfg.mode));
+        auto fake = std::make_unique<agent_test::FakeLLMClient>();
+        agent_test::FakeReply call;
+        call.tool_calls = agent::json::array(
+            {{{"id", "call_1"},
+              {"type", "function"},
+              {"function", {{"name", "probe_read"}, {"arguments", "{}"}}}}});
+        fake->script.push_back(std::move(call));
+        agent_test::FakeReply reply;
+        reply.content = "fixture report";
+        reply.prompt_tokens = 7;
+        reply.completion_tokens = 3;
+        fake->script.push_back(std::move(reply));
+        return fake;
+    });
+
+    agent::HostAdmission admission;
+    admission.attach(tasks, executor, host_tools);
+    agent::HostWorkRequest request = base_host_request(workspace.dir.string());
+    request.tools = {"probe_read"};
+    const agent::HostAdmissionResult accepted = admission.submit(request);
+    ASSERT_TRUE(accepted.accepted);
+    ASSERT_FALSE(accepted.task_id.empty());
+    const bool terminal = agent::test::wait_until([&] {
+        const auto record = tasks.get(accepted.task_id);
+        return record && agent::task_state_terminal(record->state);
+    });
+    ASSERT_TRUE(terminal);
+
+    const agent::HostWorkSnapshot snapshot = admission.snapshot(accepted.task_id, "window-1");
+    ASSERT_TRUE(snapshot.found);
+    ASSERT_TRUE(snapshot.state == agent::HostWorkState::Succeeded);
+    ASSERT_EQ(snapshot.owner_id, std::string("window-1"));
+    ASSERT_TRUE(snapshot.usage_measured);
+    ASSERT_EQ(snapshot.prompt_tokens, 7L);
+    ASSERT_EQ(snapshot.completion_tokens, 3L);
+    ASSERT_TRUE(snapshot.summary.find("fixture report") != std::string::npos);
+    // The host is configured Yolo, but admission holds the child at Read and
+    // runs the inherited approval hook instead of auto-allowing the probe.
+    ASSERT_TRUE(seen_mode.load() == static_cast<int>(agent::AgentMode::Read));
+    ASSERT_EQ(approvals.load(), 1);
+    ASSERT_EQ(ran.load(), 0);
+    const agent::TaskRecord record = *tasks.get(accepted.task_id);
+    ASSERT_TRUE(record.kind == agent::TaskKind::Worker);
+    ASSERT_EQ(record.owner.owner_id, std::string("window-1"));
+
+    ASSERT_FALSE(admission.snapshot(accepted.task_id, "other-owner").found);
+    ASSERT_TRUE(admission.cancel(accepted.task_id, "other-owner") ==
+                agent::HostCancelOutcome::NotOwner);
+}
+
+TEST(research_host_admission_refuses_unsupported_scope_and_caps) {
+    HostAdmissionWorkspace workspace;
+    agent::ToolRegistry host_tools;
+    std::atomic<int> ran{0};
+    host_tools.register_tool(std::make_unique<ProbeReadTool>(&ran, nullptr), "host",
+                             agent::ToolMeta{"reading", agent::ToolRole::Read});
+    host_tools.register_tool(std::make_unique<ProbeWriteTool>(), "host",
+                             agent::ToolMeta{"writing", agent::ToolRole::Write});
+
+    agent::EventBus bus;
+    agent::TaskService tasks(bus);
+    agent::SubAgentExecutor executor;
+    executor.set_tasks(&tasks);
+    agent::HostAdmission admission;
+    admission.attach(tasks, executor, host_tools);
+
+    agent::HostWorkRequest write = base_host_request(workspace.dir.string());
+    write.tools = {"probe_write"};
+    const agent::HostAdmissionResult refused_write = admission.submit(write);
+    ASSERT_FALSE(refused_write.accepted);
+    ASSERT_TRUE(refused_write.failure == agent::HostAdmissionFailure::UnsupportedScope);
+    ASSERT_FALSE(refused_write.retryable);
+
+    agent::HostWorkRequest missing = base_host_request(workspace.dir.string());
+    missing.tools = {"probe_missing"};
+    ASSERT_TRUE(admission.submit(missing).failure == agent::HostAdmissionFailure::UnsupportedScope);
+
+    agent::HostWorkRequest worktree = base_host_request(workspace.dir.string());
+    worktree.worktree = (workspace.dir / "isolated").string();
+    ASSERT_TRUE(admission.submit(worktree).failure ==
+                agent::HostAdmissionFailure::UnsupportedScope);
+
+    agent::HostWorkRequest ownerless = base_host_request(workspace.dir.string());
+    ownerless.owner_id.clear();
+    ASSERT_TRUE(admission.submit(ownerless).failure == agent::HostAdmissionFailure::Invalid);
+
+    agent::TaskService capped(bus, agent::TaskLimits{0, 0, 0, 0, 1, 0, 1, 0, 0});
+    agent::TaskRecord occupied;
+    occupied.kind = agent::TaskKind::Worker;
+    occupied.owner.owner_id = "window-1";
+    occupied.label = "already queued";
+    ASSERT_FALSE(capped.create(occupied).empty());
+    agent::SubAgentExecutor capped_executor;
+    capped_executor.set_tasks(&capped);
+    agent::HostAdmission capped_admission;
+    capped_admission.attach(capped, capped_executor, host_tools);
+    const agent::HostAdmissionResult capped_result =
+        capped_admission.submit(base_host_request(workspace.dir.string()));
+    ASSERT_FALSE(capped_result.accepted);
+    ASSERT_TRUE(capped_result.failure == agent::HostAdmissionFailure::LimitReached);
+    ASSERT_FALSE(capped_result.retryable);
+    ASSERT_TRUE(capped_result.error.find("do not retry") != std::string::npos);
 }
 
 TEST(research_attempt_refuses_a_directory_it_cannot_create) {
