@@ -45,9 +45,11 @@ configured services may receive prompts, context or tool data. Do not share
 unredacted credentials, transcripts or sensitive artifacts.
 
 See [the mode contract](docs/spec/agent-loop/mode-system.md) for precise
-approval behavior. These boundaries apply to the existing runtime; future
-research workflows require additional independently enforced execution and
-evaluation controls.
+approval behavior and [the threat model](docs/spec/security/threat-model.md)
+for the full trust-boundary inventory, assets, severity criteria, existing test
+evidence and residual risks. These boundaries apply to the existing runtime;
+future research workflows require additional independently enforced execution
+and evaluation controls.
 
 ## Supported versions
 
