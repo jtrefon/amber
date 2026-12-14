@@ -314,8 +314,7 @@ void scan_make_contract(Findings& f, const std::string& rel) {
         if (colon == std::string::npos || colon == 0)
             continue;
         const std::string target = line.substr(0, colon);
-        if (target.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789_-") !=
-            std::string::npos)
+        if (target.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789_-") != std::string::npos)
             continue;
         const char* label = contract_label(target);
         if (!label)
@@ -328,8 +327,8 @@ void scan_make_contract(Findings& f, const std::string& rel) {
 
 void scan_layout(Findings& f) {
     static const std::pair<const char*, const char*> kDirs[] = {
-        {"include/", "headers"}, {"lib/", "core"},       {"src/", "sources"},
-        {"tools/", "tools"},     {"plugins/", "plugins"}, {"tui/", "tui"},
+        {"include/", "headers"}, {"lib/", "core"},         {"src/", "sources"},
+        {"tools/", "tools"},     {"plugins/", "plugins"},  {"tui/", "tui"},
         {"tests/", "tests"},     {"bench/", "benchmarks"}, {"docs/", "docs"},
         {"website/", "website"},
     };
