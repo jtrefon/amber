@@ -66,6 +66,7 @@ std::string lines_of(const std::vector<std::string>& items) {
 struct Findings {
     std::vector<std::string> shape;
     std::vector<std::string> runs;
+    std::vector<std::string> contract;
     std::vector<std::string> where;
     std::vector<std::string> tags;
     std::vector<std::string> sources;
@@ -280,12 +281,105 @@ void scan_other_manifests(Findings& f) {
         f.where.emplace_back("config: .env.example lists the variables the project needs");
 }
 
-// Four independent questions -- is it containerised, how is it built, what is
-// the front end, what else is in the tree -- asked one at a time.
+// The operating contract: the commands a change is expected to pass through,
+// read from the build file with the line each target lives on. A target the
+// scanner cannot see is not invented -- the advisory says to record it.
+const char* contract_label(const std::string& target) {
+    static const std::pair<const char*, const char*> kLabels[] = {
+        {"all", "build"},         {"test", "test"},
+        {"lint", "lint"},         {"analyze", "analyze"},
+        {"check", "gates"},       {"preflight", "preflight"},
+        {"coverage", "coverage"}, {"format-check", "format"},
+        {"verify", "verify"},     {"verify-quick", "verify-quick"},
+        {"smoketest", "smoke"},
+    };
+    for (const auto& label : kLabels)
+        if (target == label.first)
+            return label.second;
+    return nullptr;
+}
+
+void scan_make_contract(Findings& f, const std::string& rel) {
+    std::ifstream in(fs::path(Workspace::workspace_root()) / rel);
+    if (!in)
+        return;
+    note_source(f, rel);
+    std::string line;
+    int number = 0;
+    while (std::getline(in, line)) {
+        ++number;
+        if (line.empty() || line[0] == '#' || line[0] == '\t' || line[0] == '.')
+            continue;
+        const std::size_t colon = line.find(':');
+        if (colon == std::string::npos || colon == 0)
+            continue;
+        const std::string target = line.substr(0, colon);
+        if (target.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789_-") !=
+            std::string::npos)
+            continue;
+        const char* label = contract_label(target);
+        if (!label)
+            continue;
+        const std::string command = target == "all" ? std::string("make") : "make " + target;
+        f.contract.emplace_back(std::string(label) + ": " + command + " (" + rel + ":" +
+                                std::to_string(number) + ")");
+    }
+}
+
+void scan_layout(Findings& f) {
+    static const std::pair<const char*, const char*> kDirs[] = {
+        {"include/", "headers"}, {"lib/", "core"},       {"src/", "sources"},
+        {"tools/", "tools"},     {"plugins/", "plugins"}, {"tui/", "tui"},
+        {"tests/", "tests"},     {"bench/", "benchmarks"}, {"docs/", "docs"},
+        {"website/", "website"},
+    };
+    for (const auto& dir : kDirs)
+        if (exists_at(dir.first))
+            f.where.emplace_back(std::string(dir.first) + " (" + dir.second + ")");
+}
+
+void scan_contract(Findings& f) {
+    // One build file: the source of truth when both the template and the
+    // generated file exist. Scanning both would record every target twice.
+    for (const char* rel : {"Makefile.in", "Makefile", "GNUmakefile"}) {
+        if (!exists_at(rel))
+            continue;
+        scan_make_contract(f, rel);
+        break;
+    }
+    scan_layout(f);
+    if (exists_at("AGENTS.md")) {
+        note_source(f, "AGENTS.md");
+        f.contract.emplace_back("policy: AGENTS.md");
+    }
+    if (exists_at("docs/ci-local.md")) {
+        note_source(f, "docs/ci-local.md");
+        f.contract.emplace_back("routines: docs/ci-local.md");
+    }
+    // The skills the project ships, when it ships any: a named procedure the
+    // agent can load before the work it covers.
+    std::error_code ec;
+    fs::directory_iterator it(fs::path(Workspace::workspace_root()) / ".amber" / "skills", ec);
+    if (!ec) {
+        std::vector<std::string> skills;
+        for (const auto& entry : it) {
+            std::error_code inner;
+            if (fs::exists(entry.path() / "SKILL.md", inner))
+                skills.emplace_back(entry.path().filename().string());
+        }
+        if (!skills.empty())
+            f.contract.emplace_back("skills: " + join(skills));
+    }
+}
+
+// Five independent questions -- is it containerised, how is it built, what
+// commands does a change pass, what is the front end, what else is in the tree
+// -- asked one at a time.
 Findings scan_project() {
     Findings f;
     scan_docker(f);
     scan_build_files(f);
+    scan_contract(f);
     scan_web(f);
     scan_other_manifests(f);
     return f;
@@ -333,6 +427,11 @@ std::string render_proposal(const Findings& f) {
     out += f.runs.empty() ? "(not detected — record how it starts, how tests run, and where its "
                             "logs go)\n"
                           : lines_of(f.runs);
+    out += "\n## " + index_store::section_title("contract") + "\n";
+    out += f.contract.empty()
+               ? "(not detected — record the commands a change must pass: build, test, lint, "
+                 "coverage, pre-push)\n"
+               : lines_of(f.contract);
     out += "\n## " + index_store::section_title("where") + "\n";
     out += lines_of(f.where);
     out += "\n## " + index_store::section_title("selection") + "\n";
