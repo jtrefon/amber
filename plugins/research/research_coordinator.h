@@ -102,6 +102,7 @@ struct AttemptReservation {
 struct AttemptRecord {
     std::string attempt_id;
     std::string leg_id;
+    std::string owner_id;
     std::uint32_t charter_revision = 0;
     std::uint64_t token_reserve = 0;
     bool settled = false;

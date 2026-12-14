@@ -77,23 +77,9 @@ bool inside_path(const std::filesystem::path& root, const std::filesystem::path&
 } // namespace
 
 const char* attempt_outcome_name(AttemptOutcome outcome) noexcept {
-    switch (outcome) {
-    case AttemptOutcome::Succeeded:
-        return "succeeded";
-    case AttemptOutcome::Failed:
-        return "failed";
-    case AttemptOutcome::Cancelled:
-        return "cancelled";
-    case AttemptOutcome::TimedOut:
-        return "timed_out";
-    case AttemptOutcome::Interrupted:
-        return "interrupted";
-    case AttemptOutcome::Unknown:
-        return "unknown";
-    case AttemptOutcome::Refused:
-        return "refused";
-    }
-    return "unknown";
+    static constexpr const char* kNames[] = {"succeeded",   "failed",  "cancelled", "timed_out",
+                                             "interrupted", "unknown", "refused"};
+    return kNames[static_cast<std::size_t>(outcome)];
 }
 
 bool parse_attempt_outcome(std::string_view name, AttemptOutcome& out) noexcept {
@@ -308,8 +294,6 @@ std::vector<ReservationFile> reservations(const fs::path& dir) {
 
 std::string attempt_id_of(const std::string& reservation_name) {
     constexpr std::size_t kSuffix = 5; // ".json"
-    if (reservation_name.size() <= kSuffix)
-        return {};
     return reservation_name.substr(0, reservation_name.size() - kSuffix);
 }
 
@@ -323,10 +307,7 @@ std::optional<std::uint64_t> observed_charge(const json& result) {
         return std::nullopt;
     if (!prompt->is_number_unsigned() || !completion->is_number_unsigned())
         return std::nullopt;
-    const std::uint64_t first = prompt->get<std::uint64_t>();
-    const std::uint64_t second = completion->get<std::uint64_t>();
-    const std::uint64_t max = std::numeric_limits<std::uint64_t>::max();
-    return first > max - second ? max : first + second;
+    return prompt->get<std::uint64_t>() + completion->get<std::uint64_t>();
 }
 
 std::uint64_t reservation_charge(const fs::path& dir, const ReservationFile& file) {
@@ -346,12 +327,10 @@ std::uint64_t reserved_tokens(const fs::path& root, std::string_view research_id
     const fs::path dir = root / std::string(research_id) / "attempts";
     const std::vector<ReservationFile> files = reservations(dir);
     std::uint64_t spent = 0;
-    const std::uint64_t max = std::numeric_limits<std::uint64_t>::max();
     std::size_t index = 0;
     while (index < files.size()) {
-        const std::uint64_t charge = reservation_charge(dir, files[index]);
+        spent += reservation_charge(dir, files[index]);
         ++index;
-        spent = charge > max - spent ? max : spent + charge;
     }
     return spent;
 }
@@ -536,7 +515,8 @@ DomainResult AttemptLedger::settle(std::string_view research_id, std::string_vie
     if (fs::is_regular_file(result))
         return DomainResult::refused("research attempt result cannot be stored");
     AttemptAccounting accounting;
-    accounting.reason = succeeded ? std::string() : std::string("research attempt failed");
+    if (!succeeded)
+        accounting.reason = "research attempt failed";
     const AttemptOutcome outcome = succeeded ? AttemptOutcome::Succeeded : AttemptOutcome::Failed;
     const bool written =
         commit_exclusive(result, envelope(result_payload(attempt_id, outcome, accounting)));
@@ -734,6 +714,7 @@ AttemptRead read_attempt(const fs::path& dir, const fs::directory_entry& entry,
         return AttemptRead::Unreadable;
     out.attempt_id = attempt_id_of(name);
     out.leg_id = (*payload)["leg_id"].get<std::string>();
+    out.owner_id = payload->value("owner_id", std::string());
     out.charter_revision = payload->value("charter_revision", 0u);
     out.token_reserve = payload->value("token_reserve", std::uint64_t{0});
     const fs::path result = dir / (out.attempt_id + ".result.json");

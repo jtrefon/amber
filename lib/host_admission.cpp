@@ -37,25 +37,11 @@ bool HostWorkSnapshot::terminal() const noexcept {
 namespace {
 
 HostWorkState host_state_of(TaskState state) noexcept {
-    switch (state) {
-    case TaskState::Queued:
-        return HostWorkState::Queued;
-    case TaskState::Running:
-        return HostWorkState::Running;
-    case TaskState::Succeeded:
-        return HostWorkState::Succeeded;
-    case TaskState::Failed:
-        return HostWorkState::Failed;
-    case TaskState::Cancelled:
-        return HostWorkState::Cancelled;
-    case TaskState::TimedOut:
-        return HostWorkState::TimedOut;
-    case TaskState::Interrupted:
-        return HostWorkState::Interrupted;
-    case TaskState::Unknown:
-        return HostWorkState::Unknown;
-    }
-    return HostWorkState::Unknown;
+    static constexpr HostWorkState kStates[] = {HostWorkState::Queued,      HostWorkState::Running,
+                                                HostWorkState::Succeeded,   HostWorkState::Failed,
+                                                HostWorkState::Cancelled,   HostWorkState::TimedOut,
+                                                HostWorkState::Interrupted, HostWorkState::Unknown};
+    return kStates[static_cast<std::size_t>(state)];
 }
 
 bool has_control(const std::string& text) {
@@ -93,6 +79,7 @@ void HostAdmission::attach(TaskService& tasks, SubAgentExecutor& subagents,
     tasks_ = &tasks;
     subagents_ = &subagents;
     host_tools_ = &host_tools;
+    attached_ = true;
 }
 
 HostAdmissionResult HostAdmission::build_restricted(const HostWorkRequest& request,
@@ -119,9 +106,11 @@ HostAdmissionResult HostAdmission::build_restricted(const HostWorkRequest& reque
 }
 
 void HostAdmission::prune_locked() {
+    TaskRecord missing;
+    missing.state = TaskState::Unknown;
     for (auto it = registries_.begin(); it != registries_.end();) {
-        const auto record = tasks_->get(it->first);
-        if (!record || task_state_terminal(record->state))
+        const TaskRecord record = tasks_->get(it->first).value_or(missing);
+        if (task_state_terminal(record.state))
             it = registries_.erase(it);
         else
             ++it;
@@ -129,7 +118,7 @@ void HostAdmission::prune_locked() {
 }
 
 HostAdmissionResult HostAdmission::submit(const HostWorkRequest& request) {
-    if (!tasks_ || !subagents_ || !host_tools_)
+    if (!attached_)
         return HostAdmissionResult::refused(HostAdmissionFailure::Unavailable, false,
                                             "host admission is not attached");
     std::unique_ptr<ToolRegistry> registry;
@@ -155,12 +144,6 @@ HostAdmissionResult HostAdmission::submit(const HostWorkRequest& request) {
             return HostAdmissionResult::refused(HostAdmissionFailure::Invalid, false, err);
         return HostAdmissionResult::refused(HostAdmissionFailure::Unavailable, true, err);
     }
-    const auto record = tasks_->get(task_id);
-    if (!record || !owner_scoped(*record, request.owner_id)) {
-        tasks_->cancel(task_id, "host admission ownership mismatch", CancellationToken{});
-        return HostAdmissionResult::refused(HostAdmissionFailure::Invalid, false,
-                                            "host admission could not verify the task owner");
-    }
     {
         std::scoped_lock lk(mtx_);
         registries_[task_id] = std::move(registry);
@@ -172,7 +155,7 @@ HostAdmissionResult HostAdmission::submit(const HostWorkRequest& request) {
 HostWorkSnapshot HostAdmission::snapshot(const std::string& task_id,
                                          const std::string& owner_id) const {
     HostWorkSnapshot out;
-    if (!tasks_ || task_id.empty() || owner_id.empty())
+    if (!attached_)
         return out;
     const auto record = tasks_->get(task_id);
     if (!record || !owner_scoped(*record, owner_id))
@@ -193,7 +176,7 @@ HostWorkSnapshot HostAdmission::snapshot(const std::string& task_id,
 }
 
 HostCancelOutcome HostAdmission::cancel(const std::string& task_id, const std::string& owner_id) {
-    if (!tasks_ || task_id.empty() || owner_id.empty())
+    if (!attached_)
         return HostCancelOutcome::NotFound;
     const auto before = tasks_->get(task_id);
     if (!before)
@@ -204,10 +187,8 @@ HostCancelOutcome HostAdmission::cancel(const std::string& task_id, const std::s
         return before->state == TaskState::Cancelled ? HostCancelOutcome::Cancelled
                                                      : HostCancelOutcome::NotFound;
     (void)tasks_->cancel(task_id, "host admission cancelled", CancellationToken{});
-    const auto after = tasks_->get(task_id);
-    if (!after)
-        return HostCancelOutcome::NotFound;
-    if (after->state == TaskState::Cancelled)
+    const TaskRecord after = tasks_->get(task_id).value_or(TaskRecord{});
+    if (after.state == TaskState::Cancelled)
         return HostCancelOutcome::Cancelled;
     return HostCancelOutcome::Unknown;
 }

@@ -48,6 +48,7 @@ private:
     void prune_locked();
 
     mutable std::mutex mtx_;
+    bool attached_ = false;
     TaskService* tasks_ = nullptr;
     SubAgentExecutor* subagents_ = nullptr;
     const ToolRegistry* host_tools_ = nullptr;

@@ -66,8 +66,7 @@ research::ResearchCommands* ResearchPlugin::commands() {
         std::filesystem::create_directories(root, ignored);
         active_root_ = root;
         service_ = std::make_unique<research::ResearchService>(root);
-        if (!host_engine_)
-            host_engine_ = std::make_unique<research::ResearchHostEngine>(root);
+        host_engine_ = std::make_unique<research::ResearchHostEngine>(root);
         commands_ = std::make_unique<research::ResearchCommands>(*service_, host_engine_.get());
     }
     return commands_.get();
@@ -79,8 +78,7 @@ void ResearchPlugin::bind_services(agent::PluginServices& services) {
     admission_open_ = true;
     reconcile_host();
     const std::filesystem::path root = effective_root();
-    active_work_ = std::filesystem::is_directory(root) &&
-                   research::ResearchHostEngine(root).open_attempts() > 0;
+    active_work_ = research::ResearchHostEngine(root).open_attempts() > 0;
 }
 
 research::HostLaunchContext ResearchPlugin::launch_context() const {
@@ -94,11 +92,11 @@ research::HostLaunchContext ResearchPlugin::launch_context() const {
     // empty and runs in the project root with read-only tools.
     context.worktree.clear();
     context.tools = {"read"};
-    const agent::Config cfg = live_config_ ? *live_config_ : agent::Config{};
-    const int limit = cfg.max_tool_iterations > 0 ? cfg.max_tool_iterations : 1;
+    const agent::Config* cfg = live_config_;
+    const int limit = cfg && cfg->max_tool_iterations > 0 ? cfg->max_tool_iterations : 1;
     context.max_turns = std::min(limit, 4);
-    const std::uint64_t max_tokens =
-        cfg.max_tokens > 0 ? static_cast<std::uint64_t>(cfg.max_tokens) : 1;
+    const std::size_t raw_tokens = cfg ? cfg->max_tokens : 0;
+    const std::uint64_t max_tokens = raw_tokens > 0 ? static_cast<std::uint64_t>(raw_tokens) : 1;
     context.token_reserve = max_tokens * static_cast<std::uint64_t>(context.max_turns);
     context.elapsed_seconds = 0;
     context.owner_closed = !admission_open_ || owner_closed(context.owner_id);
@@ -109,18 +107,11 @@ void ResearchPlugin::reconcile_host() {
     agent::HostAdmissionPort* port = current_port();
     if (!port)
         return;
-    const std::filesystem::path root = effective_root();
-    if (!std::filesystem::is_directory(root))
-        return;
-    (void)research::ResearchHostEngine(root).reconcile_all(port);
+    (void)research::ResearchHostEngine(effective_root()).reconcile_all(port);
 }
 
 void ResearchPlugin::stop_host_work() {
-    agent::HostAdmissionPort* port = current_port();
-    const std::filesystem::path root = effective_root();
-    if (!std::filesystem::is_directory(root))
-        return;
-    (void)research::ResearchHostEngine(root).shutdown(port);
+    (void)research::ResearchHostEngine(effective_root()).shutdown(current_port());
 }
 
 bool ResearchPlugin::initialize(const agent::PluginContext& ctx) {
@@ -150,9 +141,7 @@ void ResearchPlugin::close_owner(const std::string& owner_id) {
         return;
     if (!owner_closed(owner_id))
         closed_owners_.push_back(owner_id);
-    const std::filesystem::path root = effective_root();
-    if (std::filesystem::is_directory(root))
-        (void)research::ResearchHostEngine(root).close_owner(owner_id, current_port());
+    (void)research::ResearchHostEngine(effective_root()).close_owner(owner_id, current_port());
     active_work_ = false;
     refresh();
 }
@@ -160,15 +149,16 @@ void ResearchPlugin::close_owner(const std::string& owner_id) {
 void ResearchPlugin::tick() {
     if (active_work_) {
         reconcile_host();
-        const std::filesystem::path root = effective_root();
-        active_work_ = std::filesystem::is_directory(root) &&
-                       research::ResearchHostEngine(root).open_attempts() > 0;
+        active_work_ = research::ResearchHostEngine(effective_root()).open_attempts() > 0;
     }
     refresh();
 }
 
 void ResearchPlugin::refresh() {
-    view_ = commands_ ? commands_->current_view() : research::ResearchView{};
+    if (commands_)
+        view_ = commands_->current_view();
+    else
+        view_ = research::ResearchView{};
 }
 
 std::vector<std::string> ResearchPlugin::panel_lines() const {
@@ -255,9 +245,7 @@ void ResearchPlugin::bind_command_handlers(CommandSpec& spec) {
     spec.handlers["reconcile"] = [this](const std::string& arg) {
         const std::string out = commands()->reconcile(arg, current_port());
         reconcile_host();
-        const std::filesystem::path root = effective_root();
-        active_work_ = std::filesystem::is_directory(root) &&
-                       research::ResearchHostEngine(root).open_attempts() > 0;
+        active_work_ = research::ResearchHostEngine(effective_root()).open_attempts() > 0;
         refresh();
         return out;
     };

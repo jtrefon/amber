@@ -12,6 +12,7 @@
 #include "agent/host_admission.h"
 #include "agent/plugin_runtime.h"
 #include "agent/run_scope.h"
+#include "agent/sha256.h"
 #include "agent/subagent.h"
 #include "agent/task.h"
 #include "agent/workspace.h"
@@ -132,6 +133,14 @@ public:
     }
 };
 
+void write_research_envelope(const fs::path& path, const nlohmann::json& payload) {
+    nlohmann::json body;
+    body["schema"] = 1;
+    body["checksum"] = agent::sha256_hex(payload.dump());
+    body["payload"] = payload;
+    std::ofstream(path) << body.dump();
+}
+
 void prepare_executing_research(ResearchPlugin& plugin, const fs::path& root) {
     CommandSpec spec = plugin.command_spec();
     const std::string charter = (root / "charter.json").string();
@@ -212,8 +221,63 @@ TEST(research_plugin_launch_and_reconcile_use_the_host_port) {
     ASSERT_TRUE(scan.records[0].outcome == agent::plugins::research::AttemptOutcome::Succeeded);
     ASSERT_TRUE(spec.handlers.at("legs")("").find("leg-baseline: succeeded") != std::string::npos);
     ASSERT_TRUE(spec.handlers.at("reconcile")("").find("reconciled") != std::string::npos);
-    ASSERT_TRUE(spec.handlers.at("reconcile")("").find("reconciled") != std::string::npos);
+    ASSERT_TRUE(spec.handlers.at("reconcile")("res-cache-prefill").find("reconciled") !=
+                std::string::npos);
+    ASSERT_TRUE(spec.handlers.at("reconcile")("a b").rfind("error:", 0) == 0);
+    ASSERT_TRUE(spec.handlers.at("reconcile")("missing").rfind("error:", 0) == 0);
+    ASSERT_TRUE(spec.handlers.at("launch")("one-token").rfind("error:", 0) == 0);
+    port.next = agent::HostAdmissionResult::refused(agent::HostAdmissionFailure::Invalid, false,
+                                                    "bad request");
+    ASSERT_TRUE(spec.handlers.at("launch")("leg-baseline attempt-2").rfind("error:", 0) == 0);
+    ASSERT_TRUE(plugin.panel_spec().lines(80).size() >= 2);
+    plugin.tick();
+    ASSERT_EQ(port.requests.size(), 2u);
+    fs::remove(temp.root / "res-cache-prefill" / "snapshot.json");
+    ASSERT_TRUE(spec.handlers.at("launch")("leg-baseline attempt-3").rfind("error:", 0) == 0);
+}
+
+TEST(research_plugin_launch_falls_back_to_workspace_project_root) {
+    TempRoot temp;
+    temp.write("charter.json", charter_document());
+    temp.write("plan.json", plan_document());
+    PluginFakeHostPort port;
+    ResearchPlugin plugin(temp.root, &port);
+    prepare_executing_research(plugin, temp.root);
+    CommandSpec spec = plugin.command_spec();
+    PluginOwnerScope scope("window-1", "");
+    ASSERT_TRUE(spec.handlers.at("launch")("leg-baseline attempt-1").find("launched") !=
+                std::string::npos);
     ASSERT_EQ(port.requests.size(), 1u);
+    ASSERT_FALSE(port.requests[0].project_root.empty());
+}
+
+TEST(research_plugin_default_root_resolves_from_workspace_state) {
+    agent::test::XdgGuard xdg("research-plugin-default-root");
+    ResearchPlugin plugin;
+    ASSERT_TRUE(plugin.status_text().empty());
+    CommandSpec spec = plugin.command_spec();
+    ASSERT_TRUE(spec.handlers.at("status")("").rfind("error:", 0) == 0);
+    ASSERT_TRUE(std::filesystem::is_directory(std::filesystem::path(agent::Workspace::state_dir()) /
+                                              "research"));
+}
+
+TEST(research_plugin_reconcile_reports_host_failure) {
+    TempRoot temp;
+    temp.write("charter.json", charter_document());
+    temp.write("plan.json", plan_document());
+    PluginFakeHostPort port;
+    ResearchPlugin plugin(temp.root, &port);
+    prepare_executing_research(plugin, temp.root);
+    CommandSpec spec = plugin.command_spec();
+    const fs::path attempts = temp.root / "res-cache-prefill" / "attempts";
+    fs::create_directories(attempts);
+    write_research_envelope(attempts / "attempt-stale.json", {{"research_id", "res-cache-prefill"},
+                                                              {"attempt_id", "attempt-stale"},
+                                                              {"leg_id", "leg-baseline"},
+                                                              {"charter_revision", 99},
+                                                              {"token_reserve", 10},
+                                                              {"owner_id", "window-1"}});
+    ASSERT_TRUE(spec.handlers.at("reconcile")("").rfind("error:", 0) == 0);
 }
 
 TEST(research_plugin_launch_without_host_port_is_unavailable) {
@@ -231,6 +295,10 @@ TEST(research_plugin_launch_without_host_port_is_unavailable) {
     ASSERT_TRUE(spec.handlers.at("reconcile")("").rfind("error:", 0) == 0);
     ASSERT_TRUE(AttemptLedger(temp.root).open("res-cache-prefill").empty());
     ASSERT_TRUE(AttemptLedger(temp.root).binding("res-cache-prefill", "attempt-1") == std::nullopt);
+    plugin.tick();
+    plugin.shutdown();
+    ASSERT_TRUE(spec.handlers.at("launch")("leg-baseline attempt-1").rfind("error:", 0) == 0);
+    plugin.tick();
 }
 
 TEST(research_plugin_close_owner_cancels_and_stops_admission) {
@@ -246,6 +314,8 @@ TEST(research_plugin_close_owner_cancels_and_stops_admission) {
         PluginOwnerScope scope("window-1", project);
         ASSERT_TRUE(spec.handlers.at("launch")("leg-baseline attempt-1").find("launched") !=
                     std::string::npos);
+        plugin.close_owner("");
+        plugin.close_owner("window-1");
         plugin.close_owner("window-1");
         const AttemptScan scan = AttemptLedger(temp.root).scan("res-cache-prefill");
         ASSERT_EQ(scan.records.size(), 1u);
@@ -264,6 +334,8 @@ TEST(research_plugin_disable_and_reenable_preserves_state_and_cancels) {
     PluginFakeHostPort port;
     agent::ToolRegistry tools;
     agent::Config cfg;
+    cfg.max_tokens = 0;
+    cfg.max_tool_iterations = 0;
     agent::Workspace workspace;
     agent::PluginRuntime runtime(tools, cfg, workspace);
     auto plugin = std::make_shared<ResearchPlugin>(temp.root, &port);
@@ -335,7 +407,7 @@ TEST(research_plugin_end_to_end_through_host_admission) {
     executor.set_config(cfg);
     executor.set_max(1);
     executor.set_tasks(&tasks);
-    executor.set_factory([&temp](const agent::Config&) {
+    executor.set_factory([](const agent::Config&) {
         auto fake = std::make_unique<agent_test::FakeLLMClient>();
         agent_test::FakeReply reply;
         reply.content = "fixture report";
@@ -377,6 +449,7 @@ TEST(research_plugin_end_to_end_through_host_admission) {
     });
     ASSERT_TRUE(terminal);
     raw->tick();
+    (void)runtime.status().render(agent::StatusSnapshot{});
     const AttemptScan scan = AttemptLedger(temp.root).scan("res-cache-prefill");
     ASSERT_EQ(scan.records.size(), 1u);
     ASSERT_TRUE(scan.records[0].outcome == agent::plugins::research::AttemptOutcome::Succeeded);
@@ -409,6 +482,7 @@ TEST(research_plugin_drives_a_session_and_renders_it) {
     const std::string plan = temp.write("plan.json", plan_document()).string();
     ASSERT_TRUE(spec.handlers.at("plan")(plan).find("adopted") != std::string::npos);
     ASSERT_TRUE(spec.handlers.at("run")("").find("executing") != std::string::npos);
+    ASSERT_TRUE(plugin.panel_spec().lines(80).size() >= 2);
     ASSERT_TRUE(spec.handlers.at("pause")("").find("paused") != std::string::npos);
     ASSERT_TRUE(spec.handlers.at("resume")("").find("resumed") != std::string::npos);
     const std::string proposal = temp.write("proposal.json", proposal_document()).string();
@@ -448,5 +522,6 @@ TEST(research_plugin_renders_a_proposal_and_recreates_after_shutdown) {
     ASSERT_TRUE(plugin.status_text().find("res-cache-prefill") != std::string::npos);
 
     plugin.shutdown();
+    plugin.tick();
     ASSERT_TRUE(spec.handlers.at("status")("").rfind("error:", 0) == 0);
 }

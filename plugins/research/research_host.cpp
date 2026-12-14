@@ -3,7 +3,6 @@
 #include "plugins/research/research_store.h"
 
 #include <algorithm>
-#include <system_error>
 #include <utility>
 
 namespace agent::plugins::research {
@@ -70,18 +69,13 @@ std::vector<std::string> completed_legs(const AttemptScan& scan) {
 }
 
 DomainResult refusal_result(agent::HostAdmissionFailure failure, const std::string& reason) {
-    switch (failure) {
-    case agent::HostAdmissionFailure::Invalid:
+    if (failure == agent::HostAdmissionFailure::Invalid)
         return DomainResult::invalid("host admission refused: " + reason);
-    case agent::HostAdmissionFailure::UnsupportedScope:
+    if (failure == agent::HostAdmissionFailure::UnsupportedScope ||
+        failure == agent::HostAdmissionFailure::LimitReached)
         return DomainResult::refused("host admission refused: " + reason + "; nonretryable");
-    case agent::HostAdmissionFailure::LimitReached:
-        return DomainResult::refused("host admission refused: " + reason + "; nonretryable");
-    case agent::HostAdmissionFailure::Unavailable:
+    if (failure == agent::HostAdmissionFailure::Unavailable)
         return DomainResult::unavailable("host admission unavailable: " + reason);
-    case agent::HostAdmissionFailure::None:
-        break;
-    }
     return DomainResult::refused("host admission refused: " + reason);
 }
 
@@ -97,26 +91,28 @@ DomainResult settle_unknown(const AttemptLedger& ledger, const std::string& rese
 }
 
 AttemptOutcome outcome_of(agent::HostWorkState state, bool& retryable) {
-    switch (state) {
-    case agent::HostWorkState::Succeeded:
+    if (state == agent::HostWorkState::Succeeded) {
         retryable = true;
         return AttemptOutcome::Succeeded;
-    case agent::HostWorkState::Failed:
+    }
+    if (state == agent::HostWorkState::Failed) {
         retryable = true;
         return AttemptOutcome::Failed;
-    case agent::HostWorkState::Cancelled:
+    }
+    if (state == agent::HostWorkState::Cancelled) {
         retryable = true;
         return AttemptOutcome::Cancelled;
-    case agent::HostWorkState::TimedOut:
+    }
+    if (state == agent::HostWorkState::TimedOut) {
         retryable = true;
         return AttemptOutcome::TimedOut;
-    case agent::HostWorkState::Interrupted:
+    }
+    if (state == agent::HostWorkState::Interrupted) {
         retryable = false;
         return AttemptOutcome::Interrupted;
-    default:
-        retryable = false;
-        return AttemptOutcome::Unknown;
     }
+    retryable = false;
+    return AttemptOutcome::Unknown;
 }
 
 DomainResult settle_snapshot(const AttemptLedger& ledger, const std::string& research_id,
@@ -142,13 +138,23 @@ DomainResult settle_snapshot(const AttemptLedger& ledger, const std::string& res
 
 bool binding_matches(const AttemptReservation& reservation, const AttemptBinding& binding) {
     const AttemptIntent& intent = reservation.intent;
-    if (binding.research_id != intent.research_id || binding.attempt_id != intent.attempt_id)
+    if (binding.leg_id != intent.leg_id)
         return false;
-    if (binding.leg_id != intent.leg_id || binding.charter_revision != intent.charter_revision)
+    if (binding.charter_revision != intent.charter_revision)
         return false;
-    if (!intent.owner_id.empty() && binding.owner_id != intent.owner_id)
-        return false;
-    return !binding.task_id.empty() && !binding.owner_id.empty();
+    return intent.owner_id.empty() || binding.owner_id == intent.owner_id;
+}
+
+AttemptReservation reservation_of_record(const std::string& research_id,
+                                         const AttemptRecord& record) {
+    AttemptReservation reservation;
+    reservation.intent.research_id = research_id;
+    reservation.intent.attempt_id = record.attempt_id;
+    reservation.intent.leg_id = record.leg_id;
+    reservation.intent.charter_revision = record.charter_revision;
+    reservation.intent.token_reserve = record.token_reserve;
+    reservation.intent.owner_id = record.owner_id;
+    return reservation;
 }
 
 DomainResult reconcile_one(const fs::path& root, const std::string& research_id,
@@ -163,17 +169,13 @@ DomainResult reconcile_one(const fs::path& root, const std::string& research_id,
         return DomainResult::invalid("research attempt is missing");
     if (found->settled)
         return DomainResult::accepted();
-    const std::optional<AttemptReservation> reservation =
-        ledger.reservation(research_id, attempt_id);
-    if (!reservation)
-        return DomainResult::invalid("research attempt reservation is missing");
-    if (reservation->intent.charter_revision != charter_revision)
+    if (found->charter_revision != charter_revision)
         return DomainResult::stale("research attempt revision does not match the session");
     const std::optional<AttemptBinding> binding = ledger.binding(research_id, attempt_id);
     if (!binding)
         return settle_unknown(ledger, research_id, attempt_id, {},
                               "research task binding is missing");
-    if (!binding_matches(*reservation, *binding))
+    if (!binding_matches(reservation_of_record(research_id, *found), *binding))
         return settle_unknown(ledger, research_id, attempt_id, binding->task_id,
                               "research task binding does not match its reservation");
     if (!port)
@@ -195,7 +197,7 @@ AttemptAccounting cancelled_accounting(const AttemptBinding& binding,
     accounting.task_id = binding.task_id;
     accounting.retryable = true;
     accounting.reason = reason;
-    if (!after.found || after.owner_id != binding.owner_id)
+    if (!after.found)
         return accounting;
     accounting.usage_known = after.usage_measured;
     if (after.usage_measured) {
@@ -261,7 +263,7 @@ DomainResult validate_launch(const ResearchSession& session, const std::string& 
         return DomainResult::invalid("research launch needs an owner and project root");
     if (!context.worktree.empty() && context.worktree != context.project_root)
         return DomainResult::refused("research worktree isolation is unsupported");
-    const std::optional<ResearchPlan> plan = session.plan();
+    const std::optional<ResearchPlan>& plan = session.plan();
     if (!plan)
         return DomainResult::refused("research is not executing");
     leg = find_leg(*plan, leg_id);
@@ -309,8 +311,12 @@ HostLaunchReport record_admitted(AttemptLedger& ledger, const std::string& resea
     report.task_id = admitted.task_id;
     if (admitted.task_id.empty()) {
         report.nonretryable = true;
-        report.result =
+        const DomainResult settled =
             settle_unknown(ledger, research_id, attempt_id, {}, "host returned no task id");
+        if (settled.ok())
+            report.result = DomainResult::unavailable("host returned no task id");
+        else
+            report.result = settled;
         return report;
     }
     const DomainResult bound = ledger.bind(research_id, attempt_id, admitted.task_id, owner_id);
@@ -373,7 +379,7 @@ DomainResult ResearchHostEngine::reconcile_all(agent::HostAdmissionPort* port) c
     for (const std::string& research_id : open_research_ids()) {
         AttemptLedger ledger(root_);
         const StoredResearch stored = store.load(research_id);
-        if (!stored.result.ok() || !stored.session) {
+        if (!stored.session) {
             for (const AttemptReservation& reservation : ledger.open(research_id)) {
                 const DomainResult result =
                     settle_unknown(ledger, research_id, reservation.intent.attempt_id, {},
@@ -418,21 +424,15 @@ DomainResult ResearchHostEngine::stop_owned(const std::string& only_owner,
 
 std::vector<std::string> ResearchHostEngine::open_research_ids() const {
     std::vector<std::string> ids;
-    std::error_code ec;
-    if (!fs::is_directory(root_, ec))
+    if (!fs::is_directory(root_))
         return ids;
-    fs::directory_iterator it(root_, ec);
-    if (ec)
-        return ids;
-    const fs::directory_iterator end;
-    while (it != end) {
-        const fs::directory_entry& entry = *it;
+    for (const fs::directory_entry& entry : fs::directory_iterator(root_)) {
+        if (!entry.is_directory())
+            continue;
         const std::string name = entry.path().filename().string();
-        if (entry.is_directory(ec) && validate_research_id(name).ok())
-            ids.push_back(name);
-        it.increment(ec);
-        if (ec)
-            break;
+        if (!validate_research_id(name).ok())
+            continue;
+        ids.push_back(name);
     }
     std::sort(ids.begin(), ids.end());
     return ids;

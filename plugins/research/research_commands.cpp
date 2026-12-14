@@ -351,8 +351,6 @@ std::string ResearchCommands::launch(const std::string& arg, agent::HostAdmissio
     const StoredResearch stored = service_.load(current_);
     if (!stored.result.ok())
         return "error: " + stored.result.reason;
-    if (!stored.session)
-        return "error: the session snapshot is missing";
     const HostLaunchReport report =
         host_->launch(*stored.session, tokens[0], tokens[1], context, port);
     if (!report.result.ok())
@@ -372,8 +370,6 @@ std::string ResearchCommands::reconcile(const std::string& arg, agent::HostAdmis
     const StoredResearch stored = service_.load(id);
     if (!stored.result.ok())
         return "error: " + stored.result.reason;
-    if (!stored.session)
-        return "error: the session snapshot is missing";
     const DomainResult reconciled = host_->reconcile_all(port);
     if (!reconciled.ok())
         return "error: " + reconciled.reason;

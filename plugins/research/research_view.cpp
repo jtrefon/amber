@@ -29,7 +29,8 @@ std::map<std::string, LegFacts> collect_facts(const AttemptScan& scan) {
             leg.succeeded = true;
         } else {
             ++leg.failures;
-            leg.nonretryable = leg.nonretryable || !record.retryable;
+            if (!record.retryable)
+                leg.nonretryable = true;
         }
     }
     return facts;

@@ -1,6 +1,7 @@
 #include "plugins/research/research_coordinator.h"
 #include "plugins/research/research_domain.h"
 #include "plugins/research/research_host.h"
+#include "plugins/research/research_service.h"
 #include "tests/test_util.h"
 #include "fake_llm.h"
 
@@ -13,6 +14,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include <array>
 #include <atomic>
 #include <filesystem>
 #include <fstream>
@@ -322,6 +324,38 @@ TEST(research_attempt_stops_when_wall_time_is_spent_or_unknown) {
     fs::remove_all(root);
 }
 
+TEST(research_attempt_stops_when_existing_files_consume_the_storage_budget) {
+    namespace fs = std::filesystem;
+    const fs::path root = fs::temp_directory_path() / "amber-research-attempt-storage-used";
+    fs::remove_all(root);
+    ResearchCharter charter = coordinator_charter();
+    charter.limits.storage_bytes = 4096;
+    charter.limits.max_concurrent_legs = 2;
+    const std::optional<ResearchSession> session = executing_session(charter);
+    ASSERT_TRUE(session.has_value());
+    AttemptLedger ledger(root);
+    AttemptIntent first = candidate_intent(*session);
+    first.leg_id = "leg-baseline";
+    first.attempt_id = "attempt-1";
+    ASSERT_TRUE(ledger.reserve(*session, first, {}, 0).ok());
+    std::ofstream(root / "res-cache-prefill" / "attempts" / "ballast.bin")
+        << std::string(4096, 'x');
+    AttemptIntent second = first;
+    second.attempt_id = "attempt-2";
+    ASSERT_TRUE(ledger.reserve(*session, second, {}, 0).status == DomainStatus::Refused);
+    fs::remove_all(root);
+}
+
+TEST(research_candidate_confine_refuses_empty_roots) {
+    ASSERT_TRUE(confine_candidate({}, {}, {}).status == DomainStatus::Refused);
+    const fs::path root = fs::temp_directory_path() / "amber-research-confine-empty-root";
+    fs::remove_all(root);
+    fs::create_directories(root);
+    std::ofstream(root / "candidate.txt") << "x";
+    ASSERT_TRUE(confine_candidate({}, {}, root / "candidate.txt").status == DomainStatus::Refused);
+    fs::remove_all(root);
+}
+
 TEST(research_attempt_stops_when_the_storage_budget_is_spent) {
     namespace fs = std::filesystem;
     const fs::path root = fs::temp_directory_path() / "amber-research-attempt-storage";
@@ -545,6 +579,26 @@ public:
     }
 };
 
+class ProbeSearchTool : public agent::Tool {
+public:
+    std::string name() const noexcept override { return "probe_search"; }
+    std::string description() const noexcept override { return "search probe"; }
+    agent::json parameters_schema() const override { return {{"type", "object"}}; }
+    bool is_read_only() const noexcept override { return true; }
+    agent::ToolResult execute(const agent::json&) const override {
+        return agent::ToolResult{true, "found", "", agent::json::object()};
+    }
+};
+
+class ProbeFakeReadTool : public agent::Tool {
+public:
+    std::string name() const noexcept override { return "probe_fake_read"; }
+    std::string description() const noexcept override { return "not read-only"; }
+    agent::json parameters_schema() const override { return {{"type", "object"}}; }
+    bool is_read_only() const noexcept override { return false; }
+    agent::ToolResult execute(const agent::json&) const override { return {}; }
+};
+
 agent::HostWorkRequest base_host_request(const std::string& dir) {
     agent::HostWorkRequest request;
     request.correlation_id = "res-cache-prefill:leg-baseline:attempt-1";
@@ -555,6 +609,52 @@ agent::HostWorkRequest base_host_request(const std::string& dir) {
     request.context = "Charter fixture context. No shell, no network.";
     request.expect = "Report the observed fixture result.";
     request.max_turns = 2;
+    return request;
+}
+
+class NestedAdmissionClient : public agent_test::FakeLLMClient {
+public:
+    NestedAdmissionClient(agent::HostAdmission* admission, std::string project,
+                          std::atomic<int>* failure, std::atomic<bool>* retryable,
+                          std::atomic<bool>* accepted)
+        : admission_(admission), project_(std::move(project)), failure_(failure),
+          retryable_(retryable), accepted_(accepted) {}
+    agent::Message chat(const std::vector<agent::Message>& messages,
+                        const std::vector<std::shared_ptr<agent::Tool>>& tools,
+                        agent::Stats* stats = nullptr) override {
+        if (!sent_) {
+            sent_ = true;
+            agent::HostWorkRequest request;
+            request.correlation_id = "nested:attempt-1";
+            request.owner_id = "window-1";
+            request.project_root = project_;
+            request.label = "nested";
+            request.goal = "nested goal";
+            request.context = "nested context";
+            request.expect = "nested expect";
+            const agent::HostAdmissionResult result = admission_->submit(request);
+            accepted_->store(result.accepted);
+            failure_->store(static_cast<int>(result.failure));
+            retryable_->store(result.retryable);
+        }
+        return agent_test::FakeLLMClient::chat(messages, tools, stats);
+    }
+
+private:
+    agent::HostAdmission* admission_;
+    std::string project_;
+    std::atomic<int>* failure_;
+    std::atomic<bool>* retryable_;
+    std::atomic<bool>* accepted_;
+    bool sent_ = false;
+};
+
+agent::HostWorkRequest host_request_with(const std::string& dir, std::string owner,
+                                         std::string correlation, std::string project) {
+    agent::HostWorkRequest request = base_host_request(dir);
+    request.owner_id = std::move(owner);
+    request.correlation_id = std::move(correlation);
+    request.project_root = std::move(project);
     return request;
 }
 
@@ -642,6 +742,209 @@ TEST(research_host_admission_clamps_yolo_and_restricts_tools) {
                 agent::HostCancelOutcome::NotOwner);
 }
 
+TEST(research_host_admission_validates_inputs_and_prunes_registries) {
+    HostAdmissionWorkspace workspace;
+    agent::ToolRegistry host_tools;
+    std::atomic<int> ran{0};
+    host_tools.register_tool(std::make_unique<ProbeReadTool>(&ran), "host",
+                             agent::ToolMeta{"reading", agent::ToolRole::Read});
+    host_tools.register_tool(std::make_unique<ProbeSearchTool>(), "host",
+                             agent::ToolMeta{"searching", agent::ToolRole::Search});
+    host_tools.register_tool(std::make_unique<ProbeFakeReadTool>(), "host",
+                             agent::ToolMeta{"reading", agent::ToolRole::Read});
+    host_tools.register_tool(std::make_unique<ProbeWriteTool>(), "host",
+                             agent::ToolMeta{"writing", agent::ToolRole::Write});
+    agent::EventBus bus;
+    agent::TaskService tasks(bus);
+    agent::SubAgentExecutor executor;
+    agent::Config cfg;
+    cfg.mode = agent::AgentMode::Write;
+    cfg.stream = false;
+    cfg.system_prompt_path = "prompts/system.md";
+    cfg.tools_prompt_path = "prompts/tools.md";
+    cfg.log_path = (workspace.dir / "agent.log").string();
+    executor.set_config(cfg);
+    executor.set_max(1);
+    executor.set_tasks(&tasks);
+    executor.set_factory([](const agent::Config&) {
+        auto fake = std::make_unique<agent_test::FakeLLMClient>();
+        agent_test::FakeReply reply;
+        reply.content = "fixture report";
+        reply.prompt_tokens = 2;
+        reply.completion_tokens = 1;
+        fake->script.push_back(std::move(reply));
+        return fake;
+    });
+    agent::HostAdmission admission;
+    admission.attach(tasks, executor, host_tools);
+    host_tools.register_shared_tool(nullptr);
+    const std::string dir = workspace.dir.string();
+    const std::string good = "res-cache-prefill:leg-baseline:attempt-1";
+
+    ASSERT_TRUE(admission.submit(host_request_with(dir, "bad\n", good, dir)).failure ==
+                agent::HostAdmissionFailure::Invalid);
+    ASSERT_TRUE(admission.submit(host_request_with(dir, std::string("bad") + char(0x7f), good, dir))
+                    .failure == agent::HostAdmissionFailure::Invalid);
+    ASSERT_TRUE(admission.submit(host_request_with(dir, "window-1", "", dir)).failure ==
+                agent::HostAdmissionFailure::Invalid);
+    ASSERT_TRUE(
+        admission.submit(host_request_with(dir, "window-1", std::string(257, 'a'), dir)).failure ==
+        agent::HostAdmissionFailure::Invalid);
+    ASSERT_TRUE(admission.submit(host_request_with(dir, "window-1", "bad\nid", dir)).failure ==
+                agent::HostAdmissionFailure::Invalid);
+    ASSERT_TRUE(admission.submit(host_request_with(dir, "window-1", good, "")).failure ==
+                agent::HostAdmissionFailure::Invalid);
+
+    agent::HostWorkRequest bad_tool = base_host_request(dir);
+    bad_tool.tools = {"probe_fake_read"};
+    ASSERT_TRUE(admission.submit(bad_tool).failure ==
+                agent::HostAdmissionFailure::UnsupportedScope);
+    agent::HostWorkRequest empty_goal = base_host_request(dir);
+    empty_goal.goal.clear();
+    const agent::HostAdmissionResult invalid_goal = admission.submit(empty_goal);
+    ASSERT_TRUE(invalid_goal.failure == agent::HostAdmissionFailure::Invalid);
+    ASSERT_TRUE(invalid_goal.error.find("goal") != std::string::npos);
+
+    agent::HostWorkRequest accepted = base_host_request(dir);
+    accepted.worktree = dir;
+    accepted.tools = {"probe_read", "probe_search"};
+    const agent::HostAdmissionResult first = admission.submit(accepted);
+    ASSERT_TRUE(first.accepted);
+    ASSERT_EQ(admission.active_registries(), 1u);
+    ASSERT_TRUE(agent::test::wait_until([&] {
+        const auto record = tasks.get(first.task_id);
+        return record && agent::task_state_terminal(record->state);
+    }));
+    agent::HostWorkRequest empty_tools = base_host_request(dir);
+    empty_tools.tools.clear();
+    empty_tools.correlation_id = "res-cache-prefill:leg-candidate:attempt-2";
+    empty_tools.label = "second";
+    const agent::HostAdmissionResult second = admission.submit(empty_tools);
+    ASSERT_TRUE(second.accepted);
+    ASSERT_EQ(admission.active_registries(), 1u);
+    ASSERT_TRUE(agent::test::wait_until([&] {
+        const auto record = tasks.get(second.task_id);
+        return record && agent::task_state_terminal(record->state);
+    }));
+    agent::HostWorkRequest third = empty_tools;
+    third.correlation_id = "res-cache-prefill:leg-candidate:attempt-3";
+    const agent::HostAdmissionResult third_result = admission.submit(third);
+    ASSERT_TRUE(third_result.accepted);
+    ASSERT_TRUE(agent::test::wait_until([&] {
+        const auto record = tasks.get(third_result.task_id);
+        return record && agent::task_state_terminal(record->state);
+    }));
+}
+
+TEST(research_host_admission_classifies_nested_spawn_as_unavailable) {
+    HostAdmissionWorkspace workspace;
+    agent::HostAdmission admission;
+    std::atomic<int> failure{-1};
+    std::atomic<bool> retryable{false};
+    std::atomic<bool> accepted{true};
+    agent::ToolRegistry host_tools;
+    agent::EventBus bus;
+    agent::TaskService tasks(bus);
+    agent::SubAgentExecutor executor;
+    agent::Config cfg;
+    cfg.stream = false;
+    cfg.system_prompt_path = "prompts/system.md";
+    cfg.tools_prompt_path = "prompts/tools.md";
+    cfg.log_path = (workspace.dir / "agent.log").string();
+    executor.set_config(cfg);
+    executor.set_max(1);
+    executor.set_tasks(&tasks);
+    executor.set_factory([&](const agent::Config&) {
+        auto fake = std::make_unique<NestedAdmissionClient>(&admission, workspace.dir.string(),
+                                                            &failure, &retryable, &accepted);
+        agent_test::FakeReply reply;
+        reply.content = "done";
+        fake->script.push_back(std::move(reply));
+        return fake;
+    });
+    admission.attach(tasks, executor, host_tools);
+    const agent::HostAdmissionResult outer =
+        admission.submit(base_host_request(workspace.dir.string()));
+    ASSERT_TRUE(outer.accepted);
+    ASSERT_TRUE(agent::test::wait_until([&] {
+        const auto record = tasks.get(outer.task_id);
+        return record && agent::task_state_terminal(record->state);
+    }));
+    ASSERT_FALSE(accepted.load());
+    ASSERT_TRUE(failure.load() == static_cast<int>(agent::HostAdmissionFailure::Unavailable));
+    ASSERT_TRUE(retryable.load());
+}
+
+TEST(research_host_admission_maps_states_and_owner_checked_cancel) {
+    HostAdmissionWorkspace workspace;
+    agent::ToolRegistry host_tools;
+    agent::EventBus bus;
+    agent::TaskService tasks(bus);
+    agent::SubAgentExecutor executor;
+    executor.set_tasks(&tasks);
+    agent::HostAdmission admission;
+    admission.attach(tasks, executor, host_tools);
+    auto add_record = [&](const std::string& owner, const std::string& label) {
+        agent::TaskRecord record;
+        record.kind = agent::TaskKind::Worker;
+        record.owner.owner_id = owner;
+        record.label = label;
+        return tasks.create(record);
+    };
+    const auto check_terminal = [&](const std::string& id, agent::HostWorkState expected,
+                                    bool terminal) {
+        const agent::HostWorkSnapshot snapshot = admission.snapshot(id, "states");
+        ASSERT_TRUE(snapshot.found);
+        ASSERT_TRUE(snapshot.state == expected);
+        ASSERT_EQ(snapshot.terminal(), terminal);
+    };
+
+    const std::string queued = add_record("states", "queued");
+    check_terminal(queued, agent::HostWorkState::Queued, false);
+    const std::string running = add_record("states", "running");
+    ASSERT_TRUE(tasks.started(running, 1));
+    check_terminal(running, agent::HostWorkState::Running, false);
+    const std::array<std::pair<agent::TaskState, agent::HostWorkState>, 5> terminals = {{
+        {agent::TaskState::Succeeded, agent::HostWorkState::Succeeded},
+        {agent::TaskState::Failed, agent::HostWorkState::Failed},
+        {agent::TaskState::TimedOut, agent::HostWorkState::TimedOut},
+        {agent::TaskState::Interrupted, agent::HostWorkState::Interrupted},
+        {agent::TaskState::Unknown, agent::HostWorkState::Unknown},
+    }};
+    for (const auto& entry : terminals) {
+        const std::string id = add_record("states", "terminal");
+        ASSERT_TRUE(tasks.started(id, 1));
+        ASSERT_TRUE(tasks.finish(id, entry.first, agent::TaskResult{}, "reason"));
+        check_terminal(id, entry.second, true);
+    }
+    const std::string cancelled = add_record("states", "cancelled");
+    ASSERT_TRUE(
+        tasks.attach_cancel(cancelled, [](const agent::CancellationToken&) { return true; }));
+    ASSERT_TRUE(tasks.cancel(cancelled, "stop", agent::CancellationToken{}));
+    check_terminal(cancelled, agent::HostWorkState::Cancelled, true);
+    ASSERT_TRUE(admission.cancel(cancelled, "states") == agent::HostCancelOutcome::Cancelled);
+    const std::string failed = add_record("states", "failed");
+    ASSERT_TRUE(tasks.started(failed, 1));
+    ASSERT_TRUE(tasks.finish(failed, agent::TaskState::Failed, agent::TaskResult{}, "bad"));
+    ASSERT_TRUE(admission.cancel(failed, "states") == agent::HostCancelOutcome::NotFound);
+
+    const std::string cancellable = add_record("states", "cancellable");
+    ASSERT_TRUE(
+        tasks.attach_cancel(cancellable, [](const agent::CancellationToken&) { return true; }));
+    ASSERT_TRUE(admission.cancel(cancellable, "states") == agent::HostCancelOutcome::Cancelled);
+    const std::string uncancellable = add_record("states", "uncancellable");
+    ASSERT_TRUE(admission.cancel(uncancellable, "states") == agent::HostCancelOutcome::Unknown);
+    ASSERT_FALSE(admission.snapshot(queued, "").found);
+    ASSERT_FALSE(admission.snapshot("missing", "states").found);
+    agent::HostAdmission unattached;
+    ASSERT_TRUE(unattached.cancel("x", "y") == agent::HostCancelOutcome::NotFound);
+    agent::HostWorkSnapshot direct;
+    direct.state = agent::HostWorkState::Running;
+    ASSERT_FALSE(direct.terminal());
+    direct.state = agent::HostWorkState::Succeeded;
+    ASSERT_TRUE(direct.terminal());
+}
+
 TEST(research_host_admission_refuses_unsupported_scope_and_caps) {
     HostAdmissionWorkspace workspace;
     agent::ToolRegistry host_tools;
@@ -712,6 +1015,7 @@ using agent::plugins::research::AttemptScan;
 using agent::plugins::research::HostLaunchContext;
 using agent::plugins::research::HostLaunchReport;
 using agent::plugins::research::ResearchHostEngine;
+using agent::plugins::research::ResearchService;
 
 std::string read_text(const fs::path& path) {
     std::ifstream in(path, std::ios::binary);
@@ -725,6 +1029,9 @@ public:
     std::map<std::string, agent::HostWorkSnapshot> snapshots;
     std::map<std::string, agent::HostCancelOutcome> cancel_results;
     std::function<void(const agent::HostWorkRequest&)> on_submit;
+    bool erase_after_cancel = false;
+    bool change_owner_after_cancel = false;
+    bool return_foreign_snapshot = false;
     mutable int snapshot_calls = 0;
     int cancel_calls = 0;
     std::vector<std::string> cancels;
@@ -749,7 +1056,9 @@ public:
                                      const std::string& owner_id) const override {
         ++snapshot_calls;
         const auto found = snapshots.find(task_id);
-        if (found == snapshots.end() || found->second.owner_id != owner_id)
+        if (found == snapshots.end())
+            return {};
+        if (!return_foreign_snapshot && found->second.owner_id != owner_id)
             return {};
         return found->second;
     }
@@ -771,6 +1080,10 @@ public:
             found->second.state = agent::HostWorkState::Cancelled;
         if (outcome == agent::HostCancelOutcome::Unknown)
             found->second.state = agent::HostWorkState::Unknown;
+        if (erase_after_cancel)
+            snapshots.erase(found);
+        else if (change_owner_after_cancel)
+            found->second.owner_id = "other-window";
         return outcome;
     }
 };
@@ -834,7 +1147,314 @@ std::optional<AttemptRecord> record_of(const fs::path& root, const std::string& 
     return std::nullopt;
 }
 
+void write_envelope(const fs::path& path, const nlohmann::json& payload) {
+    nlohmann::json body;
+    body["schema"] = 1;
+    body["checksum"] = agent::sha256_hex(payload.dump());
+    body["payload"] = payload;
+    std::ofstream(path) << body.dump();
+}
+
+nlohmann::json binding_payload(const std::string& research_id, const std::string& attempt_id,
+                               const std::string& leg_id, std::uint32_t revision,
+                               const std::string& task_id, const std::string& owner_id) {
+    return {{"research_id", research_id},   {"attempt_id", attempt_id}, {"leg_id", leg_id},
+            {"charter_revision", revision}, {"task_id", task_id},       {"owner_id", owner_id}};
+}
+
 } // namespace
+
+TEST(research_attempt_ledger_binding_and_outcome_edges) {
+    const fs::path root = host_root("ledger-edges");
+    const std::optional<ResearchSession> session = executing_fixture();
+    ASSERT_TRUE(session.has_value());
+    AttemptLedger ledger(root);
+    ASSERT_TRUE(ledger.reservation("bad id", "attempt-1") == std::nullopt);
+    ASSERT_TRUE(ledger.binding("res-cache-prefill", "attempt-1") == std::nullopt);
+    ASSERT_TRUE(ledger.reservation("res-cache-prefill", "attempt-1") == std::nullopt);
+    ASSERT_TRUE(ledger.bind("res-cache-prefill", "attempt-1", "task_1", "window-1").status ==
+                DomainStatus::Invalid);
+    ASSERT_TRUE(ledger.settle_attempt("res-cache-prefill", "attempt-1", AttemptOutcome::Failed, {})
+                    .status == DomainStatus::Invalid);
+    ASSERT_TRUE(ledger.reserve(*session, host_intent("leg-baseline", "attempt-1"), {}, 0).ok());
+    ASSERT_TRUE(ledger.bind("res-cache-prefill", "attempt-1", "", "window-1").status ==
+                DomainStatus::Invalid);
+    ASSERT_TRUE(ledger.bind("res-cache-prefill", "attempt-1", "task_1", "bad\n").status ==
+                DomainStatus::Invalid);
+    ASSERT_TRUE(
+        ledger.bind("res-cache-prefill", "attempt-1", std::string(257, 't'), "window-1").status ==
+        DomainStatus::Invalid);
+    ASSERT_TRUE(ledger.bind("res-cache-prefill", "missing", "task_1", "window-1").status ==
+                DomainStatus::Invalid);
+    ASSERT_TRUE(ledger.bind("bad id", "attempt-1", "task_1", "window-1").status ==
+                DomainStatus::Invalid);
+    ASSERT_TRUE(ledger.bind("res-cache-prefill", "attempt-1", "task_1", "window-1").ok());
+    ASSERT_TRUE(ledger.bind("res-cache-prefill", "attempt-1", "task_1", "window-1").ok());
+    ASSERT_TRUE(ledger.bind("res-cache-prefill", "attempt-1", "task_1", "other").status ==
+                DomainStatus::Refused);
+    ASSERT_TRUE(ledger.bind("res-cache-prefill", "attempt-1", "task_2", "window-1").status ==
+                DomainStatus::Refused);
+    ASSERT_TRUE(
+        ledger.bind("res-cache-prefill", "attempt-1", std::string("task") + char(0x7f), "window-1")
+            .status == DomainStatus::Invalid);
+    const auto binding = ledger.binding("res-cache-prefill", "attempt-1");
+    ASSERT_TRUE(binding.has_value());
+    ASSERT_EQ(binding->owner_id, std::string("window-1"));
+
+    const fs::path binding_path =
+        root / "res-cache-prefill" / "attempts" / "attempt-1.binding.json";
+    write_envelope(binding_path,
+                   binding_payload("other", "attempt-1", "leg-baseline", 1, "task_1", "window-1"));
+    ASSERT_TRUE(ledger.binding("res-cache-prefill", "attempt-1") == std::nullopt);
+    write_envelope(binding_path, binding_payload("res-cache-prefill", "other", "leg-baseline", 1,
+                                                 "task-1", "window-1"));
+    ASSERT_TRUE(ledger.binding("res-cache-prefill", "attempt-1") == std::nullopt);
+    write_envelope(binding_path,
+                   binding_payload("res-cache-prefill", "attempt-1", "", 1, "task-1", "window-1"));
+    ASSERT_TRUE(ledger.binding("res-cache-prefill", "attempt-1") == std::nullopt);
+    write_envelope(binding_path, binding_payload("res-cache-prefill", "attempt-1", "leg-baseline",
+                                                 1, "", "window-1"));
+    ASSERT_TRUE(ledger.binding("res-cache-prefill", "attempt-1") == std::nullopt);
+    write_envelope(binding_path, binding_payload("res-cache-prefill", "attempt-1", "leg-baseline",
+                                                 1, "task-1", ""));
+    ASSERT_TRUE(ledger.binding("res-cache-prefill", "attempt-1") == std::nullopt);
+    write_envelope(binding_path, binding_payload("res-cache-prefill", "attempt-1", "leg-baseline",
+                                                 1, "task_1", "window-1"));
+    ASSERT_TRUE(ledger.bind("res-cache-prefill", "attempt-1", "task_2", "window-1").status ==
+                DomainStatus::Refused);
+    std::ofstream(binding_path) << "not json";
+    ASSERT_TRUE(ledger.bind("res-cache-prefill", "attempt-1", "task_1", "window-1").status ==
+                DomainStatus::Refused);
+
+    const fs::path reservation_path = root / "res-cache-prefill" / "attempts" / "attempt-1.json";
+    write_envelope(reservation_path, {{"research_id", "other"},
+                                      {"attempt_id", "attempt-1"},
+                                      {"leg_id", "leg-baseline"},
+                                      {"charter_revision", 1},
+                                      {"token_reserve", 10},
+                                      {"owner_id", "window-1"}});
+    ASSERT_TRUE(ledger.reservation("res-cache-prefill", "attempt-1") == std::nullopt);
+    write_envelope(reservation_path, {{"research_id", "res-cache-prefill"},
+                                      {"attempt_id", "other"},
+                                      {"leg_id", "leg-baseline"},
+                                      {"charter_revision", 1},
+                                      {"token_reserve", 10},
+                                      {"owner_id", "window-1"}});
+    ASSERT_TRUE(ledger.reservation("res-cache-prefill", "attempt-1") == std::nullopt);
+    write_envelope(reservation_path, {{"research_id", "res-cache-prefill"},
+                                      {"attempt_id", "attempt-1"},
+                                      {"leg_id", ""},
+                                      {"charter_revision", 1},
+                                      {"token_reserve", 10},
+                                      {"owner_id", "window-1"}});
+    ASSERT_TRUE(ledger.reservation("res-cache-prefill", "attempt-1") == std::nullopt);
+    write_envelope(reservation_path, {{"research_id", "res-cache-prefill"},
+                                      {"attempt_id", "attempt-1"},
+                                      {"leg_id", "leg-baseline"},
+                                      {"charter_revision", 1},
+                                      {"token_reserve", 10},
+                                      {"owner_id", "window-1"}});
+    const auto restored = ledger.reservation("res-cache-prefill", "attempt-1");
+    ASSERT_TRUE(restored.has_value());
+    ASSERT_EQ(restored->intent.owner_id, std::string("window-1"));
+    ASSERT_FALSE(restored->settled);
+    ASSERT_TRUE(ledger.binding("bad id", "attempt-1") == std::nullopt);
+    ASSERT_TRUE(ledger.reservation("res-cache-prefill", "attempt-1").has_value());
+    const fs::path valid_result_root = host_root("ledger-valid-result");
+    AttemptLedger valid_result_ledger(valid_result_root);
+    ASSERT_TRUE(
+        valid_result_ledger.reserve(*session, host_intent("leg-baseline", "attempt-1"), {}, 0)
+            .ok());
+    ASSERT_TRUE(valid_result_ledger.settle(session->charter().id, "attempt-1", true).ok());
+    const auto settled_reservation =
+        valid_result_ledger.reservation("res-cache-prefill", "attempt-1");
+    ASSERT_TRUE(settled_reservation.has_value());
+    ASSERT_TRUE(settled_reservation->settled);
+    ASSERT_TRUE(settled_reservation->succeeded);
+    write_envelope(valid_result_root / "res-cache-prefill" / "attempts" / "attempt-2.result.json",
+                   {{"attempt_id", "attempt-2"}, {"succeeded", true}});
+    ASSERT_TRUE(
+        valid_result_ledger.reserve(*session, host_intent("leg-baseline", "attempt-2"), {}, 0)
+            .ok());
+    const auto old_format = valid_result_ledger.reservation("res-cache-prefill", "attempt-2");
+    ASSERT_TRUE(old_format.has_value());
+    ASSERT_TRUE(old_format->settled);
+    ASSERT_TRUE(old_format->succeeded);
+    const AttemptScan old_scan = valid_result_ledger.scan("res-cache-prefill");
+    ASSERT_EQ(old_scan.records.size(), 2u);
+    ASSERT_TRUE(old_scan.records[1].settled);
+    ASSERT_TRUE(old_scan.records[1].outcome == AttemptOutcome::Succeeded);
+    fs::remove_all(valid_result_root);
+
+    const fs::path unsettled_root = host_root("ledger-conclude-unsettled");
+    AttemptLedger unsettled_ledger(unsettled_root);
+    write_envelope(unsettled_root / "res-cache-prefill" / "attempts" / "attempt-x.json",
+                   {{"leg_id", "leg-baseline"},
+                    {"attempt_id", "attempt-x"},
+                    {"charter_revision", 1},
+                    {"token_reserve", 10}});
+    ASSERT_TRUE(unsettled_ledger.conclude(*session).status == DomainStatus::Refused);
+    fs::remove_all(unsettled_root);
+
+    const fs::path blocked_binding_root = host_root("ledger-bind-blocked");
+    AttemptLedger blocked_binding(blocked_binding_root);
+    ASSERT_TRUE(
+        blocked_binding.reserve(*session, host_intent("leg-baseline", "attempt-1"), {}, 0).ok());
+    fs::create_directories(blocked_binding_root / "res-cache-prefill" / "attempts" /
+                           "attempt-1.binding.json");
+    ASSERT_TRUE(
+        blocked_binding.bind("res-cache-prefill", "attempt-1", "task_1", "window-1").status ==
+        DomainStatus::Refused);
+    fs::remove_all(blocked_binding_root);
+
+    const fs::path corrupt_result_root = host_root("ledger-corrupt-result");
+    AttemptLedger corrupt_result(corrupt_result_root);
+    ASSERT_TRUE(
+        corrupt_result.reserve(*session, host_intent("leg-baseline", "attempt-1"), {}, 0).ok());
+    std::ofstream(corrupt_result_root / "res-cache-prefill" / "attempts" / "attempt-1.result.json")
+        << "broken";
+    const auto reservation = corrupt_result.reservation("res-cache-prefill", "attempt-1");
+    ASSERT_TRUE(reservation.has_value());
+    ASSERT_FALSE(reservation->settled);
+    fs::remove_all(corrupt_result_root);
+
+    const fs::path bad_outcome_root = host_root("ledger-bad-outcome");
+    AttemptLedger bad_outcome(bad_outcome_root);
+    ASSERT_TRUE(
+        bad_outcome.reserve(*session, host_intent("leg-baseline", "attempt-1"), {}, 0).ok());
+    write_envelope(bad_outcome_root / "res-cache-prefill" / "attempts" / "attempt-1.result.json",
+                   {{"attempt_id", "attempt-1"}, {"succeeded", false}, {"outcome", "bogus"}});
+    ASSERT_EQ(bad_outcome.scan("res-cache-prefill").unreadable, 1u);
+    ASSERT_TRUE(bad_outcome.scan("res-cache-prefill").records.empty());
+    fs::remove_all(bad_outcome_root);
+    fs::remove_all(root);
+}
+
+TEST(research_attempt_ledger_settle_attempt_is_idempotent) {
+    const fs::path root = host_root("settle-edges");
+    const std::optional<ResearchSession> session = executing_fixture();
+    ASSERT_TRUE(session.has_value());
+    AttemptLedger ledger(root);
+    ASSERT_TRUE(ledger.reserve(*session, host_intent("leg-baseline", "attempt-1"), {}, 0).ok());
+    AttemptAccounting accounting;
+    accounting.task_id = "task_1";
+    accounting.retryable = false;
+    accounting.reason = "handler refused";
+    accounting.artifact_path = "artifacts/a.txt";
+    ASSERT_TRUE(
+        ledger.settle_attempt("res-cache-prefill", "attempt-1", AttemptOutcome::Refused, accounting)
+            .ok());
+    ASSERT_TRUE(
+        ledger.settle_attempt("res-cache-prefill", "attempt-1", AttemptOutcome::Refused, accounting)
+            .ok());
+    accounting.task_id = "task_other";
+    ASSERT_TRUE(
+        ledger.settle_attempt("res-cache-prefill", "attempt-1", AttemptOutcome::Refused, accounting)
+            .status == DomainStatus::Refused);
+    accounting.task_id = "task_1";
+    ASSERT_TRUE(
+        ledger.settle_attempt("res-cache-prefill", "attempt-1", AttemptOutcome::Failed, accounting)
+            .status == DomainStatus::Refused);
+    ASSERT_TRUE(
+        ledger.settle_attempt("bad id", "attempt-1", AttemptOutcome::Failed, accounting).status ==
+        DomainStatus::Invalid);
+    ASSERT_TRUE(ledger.bind("res-cache-prefill", "attempt-1", "task_1", "window-1").status ==
+                DomainStatus::Refused);
+    const auto record = record_of(root, "attempt-1");
+    ASSERT_TRUE(record.has_value());
+    ASSERT_TRUE(record->settled);
+    ASSERT_TRUE(record->outcome == AttemptOutcome::Refused);
+    ASSERT_FALSE(record->retryable);
+    ASSERT_EQ(record->artifact_path, std::string("artifacts/a.txt"));
+    ASSERT_EQ(record->reason, std::string("handler refused"));
+    fs::remove_all(root);
+
+    const fs::path directory_root = host_root("settle-directory");
+    AttemptLedger directory_ledger(directory_root);
+    ASSERT_TRUE(
+        directory_ledger.reserve(*session, host_intent("leg-baseline", "attempt-1"), {}, 0).ok());
+    fs::create_directories(directory_root / "res-cache-prefill" / "attempts" /
+                           "attempt-1.result.json");
+    ASSERT_TRUE(directory_ledger
+                    .settle_attempt("res-cache-prefill", "attempt-1", AttemptOutcome::Failed, {})
+                    .status == DomainStatus::Refused);
+    ASSERT_TRUE(directory_ledger.settle("res-cache-prefill", "attempt-1", false).status ==
+                DomainStatus::Refused);
+    fs::remove_all(directory_root);
+
+    const fs::path corrupt_root = host_root("settle-corrupt");
+    AttemptLedger corrupt(corrupt_root);
+    ASSERT_TRUE(corrupt.reserve(*session, host_intent("leg-baseline", "attempt-2"), {}, 0).ok());
+    const fs::path result_path =
+        corrupt_root / "res-cache-prefill" / "attempts" / "attempt-2.result.json";
+    std::ofstream(result_path) << "broken";
+    ASSERT_TRUE(corrupt.settle_attempt("res-cache-prefill", "attempt-2", AttemptOutcome::Failed, {})
+                    .status == DomainStatus::Refused);
+    fs::remove_all(corrupt_root);
+}
+
+TEST(research_attempt_budget_uses_recorded_usage_or_keeps_reserve) {
+    const fs::path root = host_root("budget-edges");
+    const fs::path dir = root / "res-cache-prefill" / "attempts";
+    fs::create_directories(dir);
+    auto write_pair = [&](const std::string& attempt, const nlohmann::json& result) {
+        write_envelope(dir / (attempt + ".json"), {{"research_id", "res-cache-prefill"},
+                                                   {"leg_id", "leg-baseline"},
+                                                   {"attempt_id", attempt},
+                                                   {"charter_revision", 1},
+                                                   {"token_reserve", 10}});
+        if (!result.is_null())
+            write_envelope(dir / (attempt + ".result.json"), result);
+    };
+    // usage_known true with both counters: charge the observed sum.
+    write_pair("attempt-1", {{"attempt_id", "attempt-1"},
+                             {"succeeded", true},
+                             {"outcome", "succeeded"},
+                             {"usage_known", true},
+                             {"prompt_tokens", 3},
+                             {"completion_tokens", 2}});
+    // usage_known true with a missing counter: refuse to treat it as zero.
+    write_pair("attempt-2", {{"attempt_id", "attempt-2"},
+                             {"succeeded", false},
+                             {"outcome", "failed"},
+                             {"usage_known", true},
+                             {"prompt_tokens", 4}});
+    // usage_known true with a non-number counter: also unknown.
+    write_pair("attempt-3", {{"attempt_id", "attempt-3"},
+                             {"succeeded", false},
+                             {"outcome", "failed"},
+                             {"usage_known", true},
+                             {"prompt_tokens", "many"},
+                             {"completion_tokens", 1}});
+    // usage_known true missing the prompt counter: also unknown.
+    write_pair("attempt-4", {{"attempt_id", "attempt-4"},
+                             {"succeeded", false},
+                             {"outcome", "failed"},
+                             {"usage_known", true},
+                             {"completion_tokens", 1}});
+    // usage_known true with a non-number completion counter: also unknown.
+    write_pair("attempt-5", {{"attempt_id", "attempt-5"},
+                             {"succeeded", false},
+                             {"outcome", "failed"},
+                             {"usage_known", true},
+                             {"prompt_tokens", 1},
+                             {"completion_tokens", "many"}});
+    // Missing result: the full reservation stays charged.
+    write_pair("attempt-6", nullptr);
+    ResearchCharter charter = coordinator_charter();
+    charter.limits.token_budget = 65;
+    charter.limits.max_concurrent_legs = 2;
+    const std::optional<ResearchSession> session = executing_fixture(charter);
+    ASSERT_TRUE(session.has_value());
+    AttemptLedger ledger(root);
+    // Charges: 5 + 10 + 10 + 10 + 10 + 10 = 55; a 10-token reservation fits.
+    AttemptIntent fits = host_intent("leg-candidate", "attempt-7", "window-1", 10);
+    ASSERT_TRUE(ledger.reserve(*session, fits, {"leg-baseline"}, 0).ok());
+    AttemptIntent over = host_intent("leg-candidate", "attempt-8", "window-1", 1);
+    ASSERT_TRUE(ledger.reserve(*session, over, {"leg-baseline"}, 0).status ==
+                DomainStatus::Refused);
+    fs::remove_all(root);
+}
 
 TEST(research_host_launch_reserves_before_submit_and_binds_task) {
     const fs::path root = host_root("launch");
@@ -862,6 +1482,8 @@ TEST(research_host_launch_reserves_before_submit_and_binds_task) {
     ASSERT_EQ(binding->owner_id, std::string("window-1"));
     ASSERT_EQ(binding->leg_id, std::string("leg-baseline"));
     ASSERT_EQ(binding->charter_revision, 1u);
+    ASSERT_EQ(AttemptLedger(root).open("res-cache-prefill").size(), 1u);
+    ASSERT_TRUE(engine.reconcile_attempt(*session, "attempt-1", &port).ok());
     ASSERT_EQ(AttemptLedger(root).open("res-cache-prefill").size(), 1u);
     fs::remove_all(root);
 }
@@ -1079,6 +1701,578 @@ TEST(research_host_launch_rejects_unsupported_scope_without_reserving) {
     fs::remove_all(root);
 }
 
+TEST(research_host_launch_validation_edges) {
+    const fs::path root = host_root("validation");
+    FakeHostPort port;
+    ResearchHostEngine engine(root);
+    const std::optional<ResearchSession> draft = ResearchSession::create(coordinator_charter());
+    ASSERT_TRUE(draft.has_value());
+    HostLaunchContext draft_context = host_context("window-1", root.string());
+    ASSERT_TRUE(
+        engine.launch(*draft, "leg-baseline", "attempt-1", draft_context, &port).result.status ==
+        DomainStatus::Refused);
+    const std::optional<ResearchSession> session = executing_fixture();
+    ASSERT_TRUE(session.has_value());
+    HostLaunchContext no_owner = host_context("", root.string());
+    ASSERT_TRUE(
+        engine.launch(*session, "leg-baseline", "attempt-1", no_owner, &port).result.status ==
+        DomainStatus::Invalid);
+    HostLaunchContext no_project = host_context("window-1", "");
+    ASSERT_TRUE(
+        engine.launch(*session, "leg-baseline", "attempt-1", no_project, &port).result.status ==
+        DomainStatus::Invalid);
+    HostLaunchContext context = host_context("window-1", root.string());
+    ASSERT_TRUE(engine.launch(*session, "missing-leg", "attempt-1", context, &port).result.status ==
+                DomainStatus::Invalid);
+    ASSERT_TRUE(port.requests.empty());
+    fs::remove_all(root);
+}
+
+TEST(research_host_launch_accepts_project_worktree_and_clips_context) {
+    const fs::path root = host_root("closed");
+    ResearchCharter charter = coordinator_charter();
+    charter.question = std::string(20000, 'q');
+    const std::optional<ResearchSession> session = executing_fixture(charter);
+    ASSERT_TRUE(session.has_value());
+    FakeHostPort port;
+    ResearchHostEngine engine(root);
+    HostLaunchContext context = host_context("window-1", root.string());
+    context.worktree = root.string();
+    const HostLaunchReport report =
+        engine.launch(*session, "leg-baseline", "attempt-1", context, &port);
+    ASSERT_TRUE(report.result.ok());
+    ASSERT_EQ(port.requests.size(), 1u);
+    ASSERT_TRUE(port.requests[0].context.size() <= 12u * 1024u);
+    ASSERT_EQ(port.requests[0].worktree, root.string());
+    fs::remove_all(root);
+}
+
+TEST(research_host_launch_deduplicates_completed_legs) {
+    const fs::path root = host_root("completed");
+    const std::optional<ResearchSession> session = executing_fixture();
+    ASSERT_TRUE(session.has_value());
+    AttemptLedger ledger(root);
+    for (const std::string& attempt : {"attempt-1", "attempt-2"}) {
+        ASSERT_TRUE(ledger.reserve(*session, host_intent("leg-baseline", attempt), {}, 0).ok());
+        ASSERT_TRUE(ledger.settle(session->charter().id, attempt, true).ok());
+    }
+    FakeHostPort port;
+    port.next = agent::HostAdmissionResult::ok("task_c");
+    ResearchHostEngine engine(root);
+    const HostLaunchReport report = engine.launch(*session, "leg-candidate", "attempt-3",
+                                                  host_context("window-1", root.string()), &port);
+    ASSERT_TRUE(report.result.ok());
+    ASSERT_EQ(port.requests.size(), 1u);
+    fs::remove_all(root);
+}
+
+TEST(research_host_launch_refusal_classification_and_bind_edges) {
+    struct Case {
+        agent::HostAdmissionFailure failure;
+        bool retryable;
+        DomainStatus expected;
+    };
+    const Case cases[] = {
+        {agent::HostAdmissionFailure::Invalid, false, DomainStatus::Invalid},
+        {agent::HostAdmissionFailure::UnsupportedScope, false, DomainStatus::Refused},
+        {agent::HostAdmissionFailure::Unavailable, true, DomainStatus::Unavailable},
+        {agent::HostAdmissionFailure::None, true, DomainStatus::Refused},
+    };
+    for (const Case& entry : cases) {
+        const fs::path root = host_root("refusal");
+        const std::optional<ResearchSession> session = executing_fixture();
+        ASSERT_TRUE(session.has_value());
+        FakeHostPort port;
+        port.next = agent::HostAdmissionResult::refused(entry.failure, entry.retryable, "refused");
+        ResearchHostEngine engine(root);
+        const HostLaunchReport report = engine.launch(
+            *session, "leg-baseline", "attempt-1", host_context("window-1", root.string()), &port);
+        ASSERT_TRUE(report.result.status == entry.expected);
+        ASSERT_EQ(report.nonretryable, !entry.retryable);
+        const auto record = record_of(root, "attempt-1");
+        ASSERT_TRUE(record.has_value());
+        ASSERT_TRUE(record->outcome == AttemptOutcome::Refused);
+        ASSERT_EQ(record->retryable, entry.retryable);
+        fs::remove_all(root);
+    }
+
+    const fs::path empty_root = host_root("empty-task");
+    const std::optional<ResearchSession> session = executing_fixture();
+    ASSERT_TRUE(session.has_value());
+    FakeHostPort empty_port;
+    empty_port.next = agent::HostAdmissionResult::ok("");
+    ResearchHostEngine empty_engine(empty_root);
+    const HostLaunchReport empty_report =
+        empty_engine.launch(*session, "leg-baseline", "attempt-1",
+                            host_context("window-1", empty_root.string()), &empty_port);
+    ASSERT_TRUE(empty_report.result.status == DomainStatus::Unavailable);
+    ASSERT_TRUE(empty_report.nonretryable);
+    fs::remove_all(empty_root);
+
+    const fs::path refusal_fail_root = host_root("refusal-fail");
+    FakeHostPort refusal_fail_port;
+    refusal_fail_port.next = agent::HostAdmissionResult::refused(
+        agent::HostAdmissionFailure::LimitReached, false, "cap");
+    refusal_fail_port.on_submit = [&](const agent::HostWorkRequest&) {
+        const fs::path attempts = refusal_fail_root / "res-cache-prefill" / "attempts";
+        fs::create_directories(attempts / "attempt-1.result.json");
+    };
+    ResearchHostEngine refusal_fail_engine(refusal_fail_root);
+    const HostLaunchReport refusal_fail_report = refusal_fail_engine.launch(
+        *session, "leg-baseline", "attempt-1", host_context("window-1", refusal_fail_root.string()),
+        &refusal_fail_port);
+    ASSERT_TRUE(refusal_fail_report.result.status == DomainStatus::Refused);
+    fs::remove_all(refusal_fail_root);
+
+    const fs::path empty_fail_root = host_root("empty-fail");
+    FakeHostPort empty_fail_port;
+    empty_fail_port.next = agent::HostAdmissionResult::ok("");
+    empty_fail_port.on_submit = [&](const agent::HostWorkRequest&) {
+        const fs::path attempts = empty_fail_root / "res-cache-prefill" / "attempts";
+        fs::create_directories(attempts / "attempt-1.result.json");
+    };
+    ResearchHostEngine empty_fail_engine(empty_fail_root);
+    ASSERT_FALSE(empty_fail_engine
+                     .launch(*session, "leg-baseline", "attempt-1",
+                             host_context("window-1", empty_fail_root.string()), &empty_fail_port)
+                     .result.ok());
+    fs::remove_all(empty_fail_root);
+
+    const fs::path bind_root = host_root("bind-fail");
+    FakeHostPort bind_port;
+    bind_port.on_submit = [&](const agent::HostWorkRequest&) {
+        const fs::path attempts = bind_root / "res-cache-prefill" / "attempts";
+        write_envelope(attempts / "attempt-1.result.json", nlohmann::json{{"note", "corrupt"}});
+    };
+    ResearchHostEngine bind_engine(bind_root);
+    const HostLaunchReport bind_report =
+        bind_engine.launch(*session, "leg-baseline", "attempt-1",
+                           host_context("window-1", bind_root.string()), &bind_port);
+    ASSERT_FALSE(bind_report.result.ok());
+    ASSERT_TRUE(bind_report.nonretryable);
+    ASSERT_EQ(bind_port.cancel_calls, 1);
+    fs::remove_all(bind_root);
+
+    const fs::path conflict_root = host_root("bind-conflict");
+    FakeHostPort conflict_port;
+    conflict_port.on_submit = [&](const agent::HostWorkRequest&) {
+        const fs::path attempts = conflict_root / "res-cache-prefill" / "attempts";
+        write_envelope(attempts / "attempt-1.binding.json",
+                       binding_payload("res-cache-prefill", "attempt-1", "leg-baseline", 1,
+                                       "task_other", "window-1"));
+    };
+    ResearchHostEngine conflict_engine(conflict_root);
+    const HostLaunchReport conflict_report =
+        conflict_engine.launch(*session, "leg-baseline", "attempt-1",
+                               host_context("window-1", conflict_root.string()), &conflict_port);
+    ASSERT_TRUE(conflict_report.result.status == DomainStatus::Refused);
+    ASSERT_TRUE(conflict_report.nonretryable);
+    const auto conflict_record = record_of(conflict_root, "attempt-1");
+    ASSERT_TRUE(conflict_record.has_value());
+    ASSERT_TRUE(conflict_record->outcome == AttemptOutcome::Unknown);
+    fs::remove_all(conflict_root);
+}
+
+TEST(research_host_reconcile_edges) {
+    const fs::path root = host_root("reconcile-edges");
+    const std::optional<ResearchSession> session = executing_fixture();
+    ASSERT_TRUE(session.has_value());
+    FakeHostPort port;
+    ResearchHostEngine engine(root);
+    ASSERT_TRUE(engine.reconcile_attempt(*session, "missing", &port).status ==
+                DomainStatus::Invalid);
+    AttemptLedger no_binding_ledger(root);
+    ASSERT_TRUE(
+        no_binding_ledger.reserve(*session, host_intent("leg-baseline", "attempt-0"), {}, 0).ok());
+    ASSERT_TRUE(engine.reconcile_attempt(*session, "attempt-0", &port).ok());
+    const auto no_binding = record_of(root, "attempt-0");
+    ASSERT_TRUE(no_binding.has_value());
+    ASSERT_TRUE(no_binding->outcome == AttemptOutcome::Unknown);
+    ASSERT_TRUE(no_binding->reason.find("binding") != std::string::npos);
+    fs::remove_all(root);
+
+    const fs::path port_root = host_root("reconcile-edges-port");
+    FakeHostPort port_port;
+    ResearchHostEngine port_engine(port_root);
+    ASSERT_TRUE(port_engine
+                    .launch(*session, "leg-baseline", "attempt-1",
+                            host_context("window-1", port_root.string()), &port_port)
+                    .result.ok());
+    ASSERT_TRUE(port_engine.reconcile_attempt(*session, "attempt-1", nullptr).ok());
+    const auto no_port = record_of(port_root, "attempt-1");
+    ASSERT_TRUE(no_port.has_value());
+    ASSERT_TRUE(no_port->outcome == AttemptOutcome::Unknown);
+    ASSERT_TRUE(no_port->reason.find("unavailable") != std::string::npos);
+    fs::remove_all(port_root);
+
+    const fs::path missing_binding_root = host_root("reconcile-missing-binding");
+    FakeHostPort missing_binding_port;
+    ResearchHostEngine missing_binding_engine(missing_binding_root);
+    AttemptLedger missing_binding_ledger(missing_binding_root);
+    ASSERT_TRUE(
+        missing_binding_ledger.reserve(*session, host_intent("leg-baseline", "attempt-1"), {}, 0)
+            .ok());
+    ASSERT_TRUE(
+        missing_binding_engine.reconcile_attempt(*session, "attempt-1", &missing_binding_port)
+            .ok());
+    const auto missing_binding = record_of(missing_binding_root, "attempt-1");
+    ASSERT_TRUE(missing_binding.has_value());
+    ASSERT_TRUE(missing_binding->outcome == AttemptOutcome::Unknown);
+    ASSERT_TRUE(missing_binding->reason.find("binding is missing") != std::string::npos);
+    fs::remove_all(missing_binding_root);
+
+    const fs::path missing_root = host_root("reconcile-missing");
+    FakeHostPort missing_port;
+    ResearchHostEngine missing_engine(missing_root);
+    ASSERT_TRUE(missing_engine
+                    .launch(*session, "leg-baseline", "attempt-1",
+                            host_context("window-1", missing_root.string()), &missing_port)
+                    .result.ok());
+    missing_port.snapshots.erase("task_1");
+    ASSERT_TRUE(missing_engine.reconcile_attempt(*session, "attempt-1", &missing_port).ok());
+    const auto missing = record_of(missing_root, "attempt-1");
+    ASSERT_TRUE(missing.has_value());
+    ASSERT_TRUE(missing->outcome == AttemptOutcome::Unknown);
+    ASSERT_TRUE(missing->reason.find("missing") != std::string::npos);
+    fs::remove_all(missing_root);
+
+    const fs::path revision_root = host_root("reconcile-revision");
+    AttemptLedger revision_ledger(revision_root);
+    ASSERT_TRUE(
+        revision_ledger.reserve(*session, host_intent("leg-baseline", "attempt-1"), {}, 0).ok());
+    write_envelope(
+        revision_root / "res-cache-prefill" / "attempts" / "attempt-1.binding.json",
+        binding_payload("res-cache-prefill", "attempt-1", "leg-baseline", 2, "task_1", "window-1"));
+    FakeHostPort revision_port;
+    agent::HostWorkSnapshot snapshot;
+    snapshot.found = true;
+    snapshot.task_id = "task_1";
+    snapshot.owner_id = "window-1";
+    snapshot.state = agent::HostWorkState::Succeeded;
+    revision_port.snapshots["task_1"] = snapshot;
+    ResearchHostEngine revision_engine(revision_root);
+    ASSERT_TRUE(revision_engine.reconcile_attempt(*session, "attempt-1", &revision_port).ok());
+    const auto revision = record_of(revision_root, "attempt-1");
+    ASSERT_TRUE(revision.has_value());
+    ASSERT_TRUE(revision->outcome == AttemptOutcome::Unknown);
+    ASSERT_TRUE(revision->reason.find("does not match") != std::string::npos);
+    fs::remove_all(revision_root);
+
+    const fs::path owner_root = host_root("reconcile-owner-binding");
+    AttemptLedger owner_ledger(owner_root);
+    ASSERT_TRUE(
+        owner_ledger.reserve(*session, host_intent("leg-baseline", "attempt-1"), {}, 0).ok());
+    write_envelope(owner_root / "res-cache-prefill" / "attempts" / "attempt-1.binding.json",
+                   binding_payload("res-cache-prefill", "attempt-1", "leg-baseline", 1, "task_1",
+                                   "other-window"));
+    FakeHostPort owner_port;
+    snapshot.owner_id = "other-window";
+    owner_port.snapshots["task_1"] = snapshot;
+    ResearchHostEngine owner_engine(owner_root);
+    ASSERT_TRUE(owner_engine.reconcile_attempt(*session, "attempt-1", &owner_port).ok());
+    const auto owner = record_of(owner_root, "attempt-1");
+    ASSERT_TRUE(owner.has_value());
+    ASSERT_TRUE(owner->outcome == AttemptOutcome::Unknown);
+    ASSERT_TRUE(owner->reason.find("does not match") != std::string::npos);
+    fs::remove_all(owner_root);
+
+    const fs::path foreign_root = host_root("reconcile-foreign-snapshot");
+    FakeHostPort foreign_port;
+    foreign_port.return_foreign_snapshot = true;
+    ResearchHostEngine foreign_engine(foreign_root);
+    ASSERT_TRUE(foreign_engine
+                    .launch(*session, "leg-baseline", "attempt-1",
+                            host_context("window-1", foreign_root.string()), &foreign_port)
+                    .result.ok());
+    foreign_port.snapshots["task_1"].owner_id = "other-window";
+    foreign_port.snapshots["task_1"].state = agent::HostWorkState::Succeeded;
+    ASSERT_TRUE(foreign_engine.reconcile_attempt(*session, "attempt-1", &foreign_port).ok());
+    const auto foreign = record_of(foreign_root, "attempt-1");
+    ASSERT_TRUE(foreign.has_value());
+    ASSERT_TRUE(foreign->outcome == AttemptOutcome::Unknown);
+    ASSERT_TRUE(foreign->reason.find("owned by another") != std::string::npos);
+    fs::remove_all(foreign_root);
+
+    const fs::path cancelled_root = host_root("reconcile-cancelled");
+    FakeHostPort cancelled_port;
+    ResearchHostEngine cancelled_engine(cancelled_root);
+    ASSERT_TRUE(cancelled_engine
+                    .launch(*session, "leg-baseline", "attempt-1",
+                            host_context("window-1", cancelled_root.string()), &cancelled_port)
+                    .result.ok());
+    cancelled_port.snapshots["task_1"].state = agent::HostWorkState::Cancelled;
+    ASSERT_TRUE(cancelled_engine.reconcile_attempt(*session, "attempt-1", &cancelled_port).ok());
+    const auto cancelled = record_of(cancelled_root, "attempt-1");
+    ASSERT_TRUE(cancelled.has_value());
+    ASSERT_TRUE(cancelled->outcome == AttemptOutcome::Cancelled);
+    ASSERT_TRUE(cancelled->retryable);
+    fs::remove_all(cancelled_root);
+
+    const fs::path legacy_root = host_root("reconcile-legacy-owner");
+    AttemptLedger legacy_ledger(legacy_root);
+    AttemptIntent legacy = host_intent("leg-baseline", "attempt-1", "", 10);
+    ASSERT_TRUE(legacy_ledger.reserve(*session, legacy, {}, 0).ok());
+    ASSERT_TRUE(legacy_ledger.bind("res-cache-prefill", "attempt-1", "task_1", "window-1").ok());
+    FakeHostPort legacy_port;
+    snapshot.owner_id = "window-1";
+    snapshot.usage_measured = true;
+    snapshot.prompt_tokens = -1;
+    snapshot.completion_tokens = 2;
+    legacy_port.snapshots["task_1"] = snapshot;
+    ResearchHostEngine legacy_engine(legacy_root);
+    ASSERT_TRUE(legacy_engine.reconcile_attempt(*session, "attempt-1", &legacy_port).ok());
+    const auto legacy_record = record_of(legacy_root, "attempt-1");
+    ASSERT_TRUE(legacy_record.has_value());
+    ASSERT_TRUE(legacy_record->outcome == AttemptOutcome::Succeeded);
+    ASSERT_EQ(legacy_record->prompt_tokens, 0u);
+    ASSERT_EQ(legacy_record->completion_tokens, 2u);
+    fs::remove_all(legacy_root);
+}
+
+TEST(research_host_reconcile_all_handles_unavailable_snapshot_and_stale) {
+    const fs::path root = host_root("reconcile-all");
+    const std::optional<ResearchSession> session = executing_fixture();
+    ASSERT_TRUE(session.has_value());
+    AttemptLedger ledger(root);
+    ASSERT_TRUE(ledger.reserve(*session, host_intent("leg-baseline", "attempt-1"), {}, 0).ok());
+    FakeHostPort port;
+    ResearchHostEngine engine(root);
+    ASSERT_TRUE(engine.reconcile_all(&port).ok());
+    const auto record = record_of(root, "attempt-1");
+    ASSERT_TRUE(record.has_value());
+    ASSERT_TRUE(record->outcome == AttemptOutcome::Unknown);
+    ASSERT_TRUE(record->reason.find("snapshot") != std::string::npos);
+    fs::remove_all(root);
+
+    const fs::path fail_root = host_root("reconcile-all-fail");
+    AttemptLedger fail_ledger(fail_root);
+    ASSERT_TRUE(
+        fail_ledger.reserve(*session, host_intent("leg-baseline", "attempt-1"), {}, 0).ok());
+    fs::create_directories(fail_root / "res-cache-prefill" / "attempts" / "attempt-1.result.json");
+    FakeHostPort fail_port;
+    ResearchHostEngine fail_engine(fail_root);
+    ASSERT_FALSE(fail_engine.reconcile_all(&fail_port).ok());
+    fs::remove_all(fail_root);
+
+    const fs::path stale_root = host_root("reconcile-all-stale");
+    ResearchService service(stale_root);
+    ASSERT_TRUE(service.start(coordinator_charter()).ok());
+    const std::string digest = service.load("res-cache-prefill").session->digest();
+    ASSERT_TRUE(service.approve("res-cache-prefill", {1, digest}).ok());
+    ASSERT_TRUE(service.adopt_plan("res-cache-prefill", fixture_plan(), 0).ok());
+    ASSERT_TRUE(service.start_execution("res-cache-prefill").ok());
+    const fs::path attempts = stale_root / "res-cache-prefill" / "attempts";
+    fs::create_directories(attempts);
+    write_envelope(attempts / "attempt-1.json", {{"research_id", "res-cache-prefill"},
+                                                 {"leg_id", "leg-baseline"},
+                                                 {"attempt_id", "attempt-1"},
+                                                 {"charter_revision", 99},
+                                                 {"token_reserve", 10},
+                                                 {"owner_id", "window-1"}});
+    FakeHostPort stale_port;
+    ResearchHostEngine stale_engine(stale_root);
+    ASSERT_TRUE(stale_engine.reconcile_all(&stale_port).status == DomainStatus::Stale);
+    fs::remove_all(stale_root);
+}
+
+TEST(research_host_stop_edges) {
+    const fs::path root = host_root("stop-edges");
+    const std::optional<ResearchSession> session = executing_fixture();
+    ASSERT_TRUE(session.has_value());
+    FakeHostPort port;
+    ResearchHostEngine engine(root);
+    ASSERT_TRUE(engine.close_owner("", &port).status == DomainStatus::Invalid);
+
+    AttemptLedger ledger(root);
+    ASSERT_TRUE(ledger.reserve(*session, host_intent("leg-baseline", "attempt-1"), {}, 0).ok());
+    ASSERT_TRUE(engine.close_owner("window-1", &port).ok());
+    auto record = record_of(root, "attempt-1");
+    ASSERT_TRUE(record.has_value());
+    ASSERT_TRUE(record->outcome == AttemptOutcome::Unknown);
+    ASSERT_TRUE(record->reason.find("binding is missing") != std::string::npos);
+    fs::remove_all(root);
+
+    const fs::path mismatch_root = host_root("stop-mismatch");
+    AttemptLedger mismatch_ledger(mismatch_root);
+    ASSERT_TRUE(
+        mismatch_ledger.reserve(*session, host_intent("leg-baseline", "attempt-1"), {}, 0).ok());
+    write_envelope(
+        mismatch_root / "res-cache-prefill" / "attempts" / "attempt-1.binding.json",
+        binding_payload("res-cache-prefill", "attempt-1", "other-leg", 1, "task_1", "window-1"));
+    FakeHostPort mismatch_port;
+    ResearchHostEngine mismatch_engine(mismatch_root);
+    ASSERT_TRUE(mismatch_engine.close_owner("window-1", &mismatch_port).ok());
+    const auto mismatch = record_of(mismatch_root, "attempt-1");
+    ASSERT_TRUE(mismatch.has_value());
+    ASSERT_TRUE(mismatch->outcome == AttemptOutcome::Unknown);
+    ASSERT_TRUE(mismatch->reason.find("does not match") != std::string::npos);
+    fs::remove_all(mismatch_root);
+
+    const fs::path missing_root = host_root("stop-missing-task");
+    AttemptLedger missing_ledger(missing_root);
+    ASSERT_TRUE(
+        missing_ledger.reserve(*session, host_intent("leg-baseline", "attempt-1"), {}, 0).ok());
+    ASSERT_TRUE(missing_ledger.bind("res-cache-prefill", "attempt-1", "task_1", "window-1").ok());
+    FakeHostPort missing_port;
+    ResearchHostEngine missing_engine(missing_root);
+    ASSERT_TRUE(missing_engine.close_owner("window-1", &missing_port).ok());
+    const auto missing = record_of(missing_root, "attempt-1");
+    ASSERT_TRUE(missing.has_value());
+    ASSERT_TRUE(missing->outcome == AttemptOutcome::Unknown);
+    ASSERT_TRUE(missing->reason.find("missing") != std::string::npos);
+    fs::remove_all(missing_root);
+
+    const fs::path terminal_root = host_root("stop-terminal");
+    AttemptLedger terminal_ledger(terminal_root);
+    ASSERT_TRUE(
+        terminal_ledger.reserve(*session, host_intent("leg-baseline", "attempt-1"), {}, 0).ok());
+    ASSERT_TRUE(terminal_ledger.bind("res-cache-prefill", "attempt-1", "task_1", "window-1").ok());
+    FakeHostPort terminal_port;
+    agent::HostWorkSnapshot snapshot;
+    snapshot.found = true;
+    snapshot.task_id = "task_1";
+    snapshot.owner_id = "window-1";
+    snapshot.state = agent::HostWorkState::Succeeded;
+    terminal_port.snapshots["task_1"] = snapshot;
+    ResearchHostEngine terminal_engine(terminal_root);
+    ASSERT_TRUE(terminal_engine.close_owner("window-1", &terminal_port).ok());
+    const auto terminal = record_of(terminal_root, "attempt-1");
+    ASSERT_TRUE(terminal.has_value());
+    ASSERT_TRUE(terminal->outcome == AttemptOutcome::Succeeded);
+    fs::remove_all(terminal_root);
+
+    const fs::path erase_root = host_root("stop-erase");
+    FakeHostPort erase_port;
+    erase_port.erase_after_cancel = true;
+    ResearchHostEngine erase_engine(erase_root);
+    ASSERT_TRUE(erase_engine
+                    .launch(*session, "leg-baseline", "attempt-1",
+                            host_context("window-1", erase_root.string()), &erase_port)
+                    .result.ok());
+    ASSERT_TRUE(erase_engine.close_owner("window-1", &erase_port).ok());
+    const auto erased = record_of(erase_root, "attempt-1");
+    ASSERT_TRUE(erased.has_value());
+    ASSERT_TRUE(erased->outcome == AttemptOutcome::Cancelled);
+    ASSERT_FALSE(erased->usage_known);
+    fs::remove_all(erase_root);
+
+    const fs::path owner_change_root = host_root("stop-owner-change");
+    AttemptLedger owner_change_ledger(owner_change_root);
+    ASSERT_TRUE(
+        owner_change_ledger.reserve(*session, host_intent("leg-baseline", "attempt-1"), {}, 0)
+            .ok());
+    ASSERT_TRUE(
+        owner_change_ledger.bind("res-cache-prefill", "attempt-1", "task_1", "window-1").ok());
+    FakeHostPort owner_change_port;
+    owner_change_port.change_owner_after_cancel = true;
+    snapshot.owner_id = "window-1";
+    snapshot.state = agent::HostWorkState::Running;
+    snapshot.usage_measured = false;
+    owner_change_port.snapshots["task_1"] = snapshot;
+    ResearchHostEngine owner_change_engine(owner_change_root);
+    ASSERT_TRUE(owner_change_engine.close_owner("window-1", &owner_change_port).ok());
+    const auto owner_changed = record_of(owner_change_root, "attempt-1");
+    ASSERT_TRUE(owner_changed.has_value());
+    ASSERT_TRUE(owner_changed->outcome == AttemptOutcome::Cancelled);
+    ASSERT_FALSE(owner_changed->usage_known);
+    fs::remove_all(owner_change_root);
+
+    const fs::path snap_owner_root = host_root("stop-snapshot-owner");
+    AttemptLedger snap_owner_ledger(snap_owner_root);
+    ASSERT_TRUE(
+        snap_owner_ledger.reserve(*session, host_intent("leg-baseline", "attempt-1"), {}, 0).ok());
+    ASSERT_TRUE(
+        snap_owner_ledger.bind("res-cache-prefill", "attempt-1", "task_1", "window-1").ok());
+    FakeHostPort snap_owner_port;
+    snapshot.owner_id = "other-window";
+    snapshot.state = agent::HostWorkState::Running;
+    snap_owner_port.snapshots["task_1"] = snapshot;
+    ResearchHostEngine snap_owner_engine(snap_owner_root);
+    ASSERT_TRUE(snap_owner_engine.close_owner("window-1", &snap_owner_port).ok());
+    const auto snap_owner = record_of(snap_owner_root, "attempt-1");
+    ASSERT_TRUE(snap_owner.has_value());
+    ASSERT_TRUE(snap_owner->outcome == AttemptOutcome::Unknown);
+    fs::remove_all(snap_owner_root);
+
+    const fs::path result_dir_root = host_root("stop-result-dir");
+    AttemptLedger result_dir_ledger(result_dir_root);
+    ASSERT_TRUE(
+        result_dir_ledger.reserve(*session, host_intent("leg-baseline", "attempt-1"), {}, 0).ok());
+    ASSERT_TRUE(
+        result_dir_ledger.bind("res-cache-prefill", "attempt-1", "task_1", "window-1").ok());
+    fs::create_directories(result_dir_root / "res-cache-prefill" / "attempts" /
+                           "attempt-1.result.json");
+    FakeHostPort result_dir_port;
+    snapshot.owner_id = "window-1";
+    snapshot.state = agent::HostWorkState::Running;
+    result_dir_port.snapshots["task_1"] = snapshot;
+    ResearchHostEngine result_dir_engine(result_dir_root);
+    ASSERT_FALSE(result_dir_engine.close_owner("window-1", &result_dir_port).ok());
+    fs::remove_all(result_dir_root);
+
+    const fs::path foreign_stop_root = host_root("stop-foreign-snapshot");
+    AttemptLedger foreign_stop_ledger(foreign_stop_root);
+    ASSERT_TRUE(
+        foreign_stop_ledger.reserve(*session, host_intent("leg-baseline", "attempt-1"), {}, 0)
+            .ok());
+    ASSERT_TRUE(
+        foreign_stop_ledger.bind("res-cache-prefill", "attempt-1", "task_1", "window-1").ok());
+    FakeHostPort foreign_stop_port;
+    foreign_stop_port.return_foreign_snapshot = true;
+    snapshot.owner_id = "other-window";
+    snapshot.state = agent::HostWorkState::Running;
+    foreign_stop_port.snapshots["task_1"] = snapshot;
+    ResearchHostEngine foreign_stop_engine(foreign_stop_root);
+    ASSERT_TRUE(foreign_stop_engine.close_owner("window-1", &foreign_stop_port).ok());
+    const auto foreign_stop = record_of(foreign_stop_root, "attempt-1");
+    ASSERT_TRUE(foreign_stop.has_value());
+    ASSERT_TRUE(foreign_stop->outcome == AttemptOutcome::Unknown);
+    ASSERT_TRUE(foreign_stop->reason.find("owned by another") != std::string::npos);
+    fs::remove_all(foreign_stop_root);
+
+    const fs::path measured_root = host_root("stop-measured");
+    FakeHostPort measured_port;
+    ResearchHostEngine measured_engine(measured_root);
+    ASSERT_TRUE(measured_engine
+                    .launch(*session, "leg-baseline", "attempt-1",
+                            host_context("window-1", measured_root.string()), &measured_port)
+                    .result.ok());
+    measured_port.snapshots["task_1"].usage_measured = true;
+    measured_port.snapshots["task_1"].prompt_tokens = 4;
+    measured_port.snapshots["task_1"].completion_tokens = 2;
+    measured_port.snapshots["task_1"].artifact_path = "artifacts/stop.txt";
+    ASSERT_TRUE(measured_engine.close_owner("window-1", &measured_port).ok());
+    const auto measured = record_of(measured_root, "attempt-1");
+    ASSERT_TRUE(measured.has_value());
+    ASSERT_TRUE(measured->outcome == AttemptOutcome::Cancelled);
+    ASSERT_TRUE(measured->usage_known);
+    ASSERT_EQ(measured->prompt_tokens, 4u);
+    ASSERT_EQ(measured->completion_tokens, 2u);
+    ASSERT_EQ(measured->artifact_path, std::string("artifacts/stop.txt"));
+    fs::remove_all(measured_root);
+}
+
+TEST(research_host_open_ids_and_missing_root) {
+    const fs::path missing = host_root("missing-root");
+    fs::remove_all(missing);
+    ResearchHostEngine absent(missing);
+    ASSERT_TRUE(absent.open_research_ids().empty());
+    ASSERT_EQ(absent.open_attempts(), 0u);
+    ASSERT_TRUE(absent.reconcile_all(nullptr).ok());
+    ASSERT_TRUE(absent.shutdown(nullptr).ok());
+
+    const fs::path root = host_root("open-ids");
+    std::ofstream(root / "note.txt") << "note";
+    fs::create_directories(root / "BAD");
+    fs::create_directories(root / "res-cache-prefill");
+    ResearchHostEngine engine(root);
+    const std::vector<std::string> ids = engine.open_research_ids();
+    ASSERT_EQ(ids.size(), 1u);
+    ASSERT_EQ(ids[0], std::string("res-cache-prefill"));
+    fs::remove_all(root);
+    ASSERT_TRUE(ResearchHostEngine(root).open_research_ids().empty());
+}
+
 TEST(research_host_launch_refuses_worktree_scope_and_closed_owner) {
     const fs::path root = host_root("closed");
     const std::optional<ResearchSession> session = executing_fixture();
@@ -1214,9 +2408,12 @@ TEST(research_host_reconcile_rejects_a_tampered_binding) {
 
 TEST(research_host_reconcile_maps_interrupted_and_timed_out_outcomes) {
     for (const agent::HostWorkState state :
-         {agent::HostWorkState::Interrupted, agent::HostWorkState::TimedOut}) {
+         {agent::HostWorkState::Interrupted, agent::HostWorkState::TimedOut,
+          agent::HostWorkState::Unknown}) {
         const fs::path root =
-            host_root(state == agent::HostWorkState::Interrupted ? "interrupted" : "timedout");
+            host_root(state == agent::HostWorkState::Interrupted
+                          ? "interrupted"
+                          : (state == agent::HostWorkState::TimedOut ? "timedout" : "unknown"));
         const std::optional<ResearchSession> session = executing_fixture();
         ASSERT_TRUE(session.has_value());
         FakeHostPort port;
@@ -1232,9 +2429,12 @@ TEST(research_host_reconcile_maps_interrupted_and_timed_out_outcomes) {
         if (state == agent::HostWorkState::Interrupted) {
             ASSERT_TRUE(record->outcome == AttemptOutcome::Interrupted);
             ASSERT_FALSE(record->retryable);
-        } else {
+        } else if (state == agent::HostWorkState::TimedOut) {
             ASSERT_TRUE(record->outcome == AttemptOutcome::TimedOut);
             ASSERT_TRUE(record->retryable);
+        } else {
+            ASSERT_TRUE(record->outcome == AttemptOutcome::Unknown);
+            ASSERT_FALSE(record->retryable);
         }
         fs::remove_all(root);
     }
