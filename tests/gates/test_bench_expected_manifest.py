@@ -42,7 +42,7 @@ def fake_binary(directory, engine="0.9.0", digest=None, revision="a" * 40, dirty
 import hashlib, json, sys
 from pathlib import Path
 if {require_live!r} and "--live" not in sys.argv:
-    sys.stderr.write("manifest must be invoked with --live\n")
+    sys.stderr.write("manifest must be invoked with --live" + chr(10))
     sys.exit(3)
 me = Path(__file__).read_bytes()
 {digest_line}
@@ -58,7 +58,7 @@ manifest = {{
     "corpus_sha256": corpus,
     "entries": entries,
     "selection": {{"profile": "release", "model": "m", "suite": "model"}},
-    "effective_config": {json.dumps(config)},
+    "effective_config": json.loads({json.dumps(json.dumps(config))}),
     "build": {{
         "engine_version": "{engine}",
         "binary_sha256": digest,
@@ -179,9 +179,11 @@ class ExpectedManifestTest(unittest.TestCase):
     def test_missing_or_secret_effective_config_is_rejected(self):
         missing = fake_binary(self.dir, config=effective_config())
         path = Path(missing)
-        body = path.read_text(encoding="utf-8").replace(
-            '"effective_config": ' + json.dumps(effective_config()) + ",", "")
-        path.write_text(body, encoding="utf-8")
+        body = "\n".join(
+            line for line in path.read_text(encoding="utf-8").splitlines()
+            if '"effective_config":' not in line
+        )
+        path.write_text(body + "\n", encoding="utf-8")
         with self.assertRaises(gate.GenerationError):
             gate.generate(path, "0.9.0", "release", self.profiles)
         secret = effective_config()
@@ -238,7 +240,7 @@ def gate_artifact(manifest, engine="0.9.0"):
         "binary_matches_checkout": True,
         "attestation": "binary-digest",
     }
-    config = manifest["effective_config"]
+    config = json.loads(json.dumps(manifest["effective_config"]))
     return artifact(engine=engine, scenarios=1, manifest=corpus, build=build,
                     model=config["model"], profile=config["profile"], config=config)
 
