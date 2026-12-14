@@ -1533,16 +1533,15 @@ TEST(index_init_refuses_a_credential) {
 TEST(index_init_proposes_the_contract) {
     ScratchWorkspace ws("index-contract");
     ScratchState state("index-contract");
-    write_text(ws.root() / "Makefile",
-               "all: build\n"
-               "build:\n"
-               "\techo build\n"
-               "test:\n"
-               "\techo test\n"
-               "lint:\n"
-               "\techo lint\n"
-               "preflight:\n"
-               "\techo preflight\n");
+    write_text(ws.root() / "Makefile", "all: build\n"
+                                       "build:\n"
+                                       "\techo build\n"
+                                       "test:\n"
+                                       "\techo test\n"
+                                       "lint:\n"
+                                       "\techo lint\n"
+                                       "preflight:\n"
+                                       "\techo preflight\n");
     fs::create_directories(ws.root() / "lib");
     fs::create_directories(ws.root() / "include");
     fs::create_directories(ws.root() / "docs");
