@@ -15,6 +15,8 @@ namespace agent {
 
 namespace {
 
+constexpr long kMaxSearchHits = 1000;
+
 // The pattern, or nullopt with the error already written to `r`.
 std::optional<std::string> validated_pattern(const json& a, ToolResult& r) {
     if (!a.contains("pattern") || !a["pattern"].is_string()) {
@@ -143,7 +145,9 @@ public:
         const std::vector<std::string> excludes = excludes_for(req_path, *path);
         const std::string glob = read_string(a, "glob", "");
         const std::string mode = read_string(a, "mode", "grep");
-        const long max = std::max(1L, static_cast<long>(read_int(a, "max", 200)));
+        const long long requested = read_int(a, "max", 200);
+        const long max =
+            static_cast<long>(std::min<long long>(kMaxSearchHits, std::max<long long>(1, requested)));
 
         // A mode that resolves to nothing fails loudly: a disabled backend
         // names the plugin and the command that re-enables it, an unknown one
