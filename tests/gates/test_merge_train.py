@@ -111,7 +111,8 @@ class Selection(unittest.TestCase):
 
     def test_minimal_run_dicts_without_repository_fields_are_accepted(self):
         run = {"id": 7, "head_sha": SHA, "event": "pull_request",
-               "status": "completed", "conclusion": "action_required"}
+               "status": "completed", "conclusion": "action_required",
+               "head_branch": "feat/x"}
         self.assertEqual(self.select([run]), ("approve", 7))
 
     def test_a_malformed_payload_fails_closed(self):
