@@ -109,6 +109,10 @@ Building:
 Run:
   ./amber
   ./amber-cli --help
+  ./amber-cli --support-bundle DIR
+                           # write a redacted local diagnostic bundle to DIR
+                           # (no credentials/transcripts/upload; see
+                           # docs/spec/security/support-bundle.md)
   ./amber-bench run        # hermetic benchmark corpus (no model needed)
   ./amber-bench run --live # benchmark against your configured model
   make agent-eval          # CLI journeys, policy matrix, trace and long-horizon baselines
