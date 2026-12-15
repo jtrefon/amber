@@ -370,8 +370,9 @@ bool leg_settled(const fs::path& root, std::string_view research_id, std::string
     const std::vector<ReservationFile> files = reservations(dir);
     return std::any_of(files.begin(), files.end(), [&](const ReservationFile& file) {
         const bool same_leg = file.payload.value("leg_id", std::string()) == leg_id;
-        const bool settled = fs::is_regular_file(dir / (attempt_id_of(file.name) + ".result.json"));
-        return same_leg && settled;
+        if (!same_leg)
+            return false;
+        return fs::is_regular_file(dir / (attempt_id_of(file.name) + ".result.json"));
     });
 }
 
@@ -461,8 +462,9 @@ bool has_control_or_empty(std::string_view text, std::size_t cap) {
 
 bool same_binding_payload(const json& payload, std::string_view task_id,
                           std::string_view owner_id) {
-    return payload.value("task_id", std::string()) == task_id &&
-           payload.value("owner_id", std::string()) == owner_id;
+    if (payload.value("task_id", std::string()) != task_id)
+        return false;
+    return payload.value("owner_id", std::string()) == owner_id;
 }
 
 } // namespace
@@ -539,12 +541,11 @@ DomainResult AttemptLedger::settle_attempt(std::string_view research_id,
         const std::optional<json> existing = payload_of(result);
         if (!existing)
             return DomainResult::refused("research attempt result cannot be read");
-        const bool same =
-            existing->value("outcome", std::string()) == attempt_outcome_name(outcome) &&
-            existing->value("task_id", std::string()) == accounting.task_id;
-        if (same)
-            return DomainResult::accepted();
-        return DomainResult::refused("research attempt result already exists");
+        if (existing->value("outcome", std::string()) != attempt_outcome_name(outcome))
+            return DomainResult::refused("research attempt result already exists");
+        if (existing->value("task_id", std::string()) != accounting.task_id)
+            return DomainResult::refused("research attempt result already exists");
+        return DomainResult::accepted();
     }
     const bool written =
         commit_exclusive(result, envelope(result_payload(attempt_id, outcome, accounting)));
