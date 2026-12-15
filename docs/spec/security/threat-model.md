@@ -8,6 +8,11 @@
   the code and tests in this tree; where older prose describes a control more
   broadly than the code does, this document and the code win. Known prose drift
   found in this audit is recorded under [Documentation drift](#documentation-drift).
+- **Baseline regression pass:** 2026-12-15 on `tests/security-regressions`
+  (base `bbef8603`): added hermetic baseline regressions and fixed verified
+  defects across G1–G5 and G7–G9; G6 still relies on the existing teardown
+  evidence cited in the matrix and G10 stays deferred after #766–#768. Remaining
+  per-family gaps are listed under the backlog below.
 - **Owner:** runtime/security maintainers. Update this document when a trust
   boundary, tool capability, config source, workspace primitive or protocol
   changes.
@@ -164,12 +169,14 @@ also written explicitly. `AllowSession` is per-scope and per-Agent; `AllowOnce`
 does not persist.
 
 **Shell classification is a heuristic, not a sandbox.** `classify_shell`
-tokenizes quotes, splits chain operators/newlines, treats unquoted
-substitutions/backgrounding/glued operators as `Destructive`, matches a
-curated destructive-pattern list, checks path-like arguments and redirection
-targets against `Workspace::confine`, and treats unknown/qualified heads as
-unsafe. It is syntactic: interpreted code and arbitrary writes by non-reader
-heads can fall into `Write` (which runs free in Write mode), and bash is never
+tokenizes quotes, splits chain operators/newlines, treats unquoted and
+double-quoted/assignment substitutions (`$(...)`, backticks, process
+substitution `<(...)`/`>(...)`), backgrounding and glued operators as
+`Destructive`, matches a curated destructive-pattern list, checks path-like
+arguments and redirection targets against `Workspace::confine`, and treats
+unknown/qualified heads as unsafe. Single-quoted substitution text stays data.
+It is syntactic: interpreted code and arbitrary writes by non-reader heads can
+fall into `Write` (which runs free in Write mode), and bash is never
 path-confined. A classification is an approval-routing hint, not a proof of
 safety. Yolo and `policy_approval=false` bypass it entirely.
 
@@ -266,9 +273,12 @@ There are two distinct tiers with different trust assumptions:
   id, protocol version 1, an executable relative `main` inside the plugin
   directory, and rejects absolute/traversal/symlinked `main`; symlinked plugin
   executables outside the directory are rejected. Install fetches a tar.gz
-  (local path or http(s) URL via libcurl) and unpacks it with the system tar
-  into a temporary directory; there is no signature/provenance verification and
-  archive-extraction bounds/hardening are a remaining #760 regression item.
+  (local path or http(s) URL via libcurl, capped at 16 MiB), rejects
+  absolute/parent entry paths and non-file/directory entries (symlinks,
+  hardlinks, devices), and unpacks it with the system tar into a unique
+  owner-only temporary directory; there is no signature/provenance
+  verification, and decompressed size/entry-count bomb limits remain a #760 G7
+  gap.
 - **External plugin code is not confined.** It runs with the user's privileges
   and environment, can access the filesystem/network directly, and is not
   sandboxed by the tool approval gate. The harness does not itself call
@@ -352,10 +362,11 @@ output caps, process-group kills and protocol caps:
   (20 commands/watches, 8 workers per owner; 64/32 global), context/result
   budgets, artifact/log retention and protocol caps bound normal paths; there
   are no OS CPU/memory/disk quotas, no aggregate admission accounting across
-  parallel tool calls, and archive downloads (`fetch_bytes`) do not have an
-  explicit size cap before unpacking. DoS via a hostile local model endpoint is
-  out of scope; DoS via untrusted content/tool output is still bounded by the
-  caps and tracked in the regression matrix.
+  parallel tool calls, and archive extraction has no explicit uncompressed
+  size/entry-count cap (compressed archive downloads are capped at 16 MiB).
+  DoS via a hostile local model endpoint is out of scope; DoS via untrusted
+  content/tool output is still bounded by the caps and tracked in the
+  regression matrix.
 
 #### TB-8 — Persistent state, logs, artifacts and credentials
 
@@ -399,8 +410,8 @@ transcripts and artifacts before sharing; rotate keys if exposed.
 
 - **Path confinement** (`lib/workspace.cpp`, used by `read`/`write`/`search`,
   TUI file commands via `tui/path_confine.cpp`, MCP stdio `cwd` validation and
-  `JobService` cwd): empty paths rejected; relative paths resolve under the
-  current run's workspace root (window worktree or project root; env
+  `JobService` cwd): empty and embedded-NUL paths rejected; relative paths
+  resolve under the current run's workspace root (window worktree or project root; env
   `AMBER_WORKSPACE`/process root fallback); lexical normalization rejects
   escapes and sibling prefix collisions; the canonical workspace base handles
   a root reached through a symlink; an existing path must canonicalize inside
@@ -559,6 +570,9 @@ ASan+UBSan, TSan, coverage, CodeQL and gitleaks jobs.
 | P1 | TB-8 artifacts/logs/error journal | [log_retention_test.cpp](../../../tests/log_retention_test.cpp) `scan_logs_skips_symlinks_and_subdirectories`, `plan_prune_keeps_newest_by_age`, `plan_prune_never_deletes_active_even_over_cap`, `plan_prune_leaves_the_error_journal_alone` | G3, G8, G4 |
 | P1 | TB-8 tasks/MCP/checkpoints/research store | [task_store_test.cpp](../../../tests/task_store_test.cpp) `task_store_modes_are_private`, `task_store_save_is_atomic`, `task_store_skips_malformed_record`, `task_store_prunes_artifacts_by_age_and_size`; [mcp_config_test.cpp](../../../tests/mcp_config_test.cpp) `mcp_config_token_redaction` | G3, G8, G9 |
 | P1 | TB-8 tasks/MCP/checkpoints/research store | [checkpoint_test.cpp](../../../tests/checkpoint_test.cpp) `checkpoint_never_moves_head_or_the_user_index`, `checkpoint_sessions_are_isolated`, `checkpoint_excludes_state_and_cache_inside_the_project`; [research_domain_test.cpp](../../../tests/research_domain_test.cpp) `research_snapshot_is_owner_private`, `research_snapshot_rejects_escape_and_symlink_roots` | G3, G8, G9 |
+| P0 | TB-1/TB-3 baseline injection and worker config | [agent_loop_test.cpp](../../../tests/agent_loop_test.cpp) `untrusted_tool_output_cannot_approve_a_gated_write`, `untrusted_tool_output_cannot_escalate_in_read_mode`, `subagent_inherits_read_mode_and_denies_without_prompt`, `subagent_inherits_policy_approval_off_bypass` | G1, G2 |
+| P0 | TB-3/TB-5/TB-7/TB-9 baseline path, shell and archive hardening | [run_tests.cpp](../../../tests/run_tests.cpp) `sec_path_confinement_rejects_embedded_nul`, `sec_path_confinement_refuses_dangling_symlink_leaf`, `sec01_quoted_and_assignment_substitutions_are_destructive`, `sec03_search_tool_clamps_max`, `workspace_projects_with_the_same_name_keep_state_separate` | G4, G5, G8, G9 |
+| P1 | TB-5/TB-7/TB-8 baseline archive and token regression | [archive_util_test.cpp](../../../tests/archive_util_test.cpp) `archive_util_rejects_an_oversized_local_file`, `archive_util_rejects_an_oversized_http_body`, `archive_util_validates_tar_entries_before_unpack`; [plugin_test.cpp](../../../tests/plugin_test.cpp) `plugin_install_rejects_archive_with_symlink_entry`, `plugin_install_rejects_archive_with_absolute_entry`, `plugin_install_does_not_follow_a_predictable_temp_symlink`, `plugin_install_rejects_a_traversal_manifest_id`, `plugin_install_cleans_its_staging_directory_on_failure`; [skill_install_test.cpp](../../../tests/skill_install_test.cpp) `skill_install_pack_rejects_a_symlink_archive_entry`, `skill_install_pack_does_not_follow_a_predictable_temp_symlink`; [mcp_config_test.cpp](../../../tests/mcp_config_test.cpp) `mcp_config_token_redaction` | G3, G7, G8 |
 | P1 | TB-3/TB-6/TB-8 supporting gates | `make verify-quick`; `make verify`; CI ASan+UBSan/TSan/CodeQL/gitleaks; `make coverage`; `make api-check`; `make journey-matrix`; `make library-check`; `make hygiene`; `make debt`; `make complexity`; `make class-size`; `make obfuscation` | G1–G9 acceptance evidence |
 | P2 | TB-10 research domain/evidence/store | [research_domain_test.cpp](../../../tests/research_domain_test.cpp) `research_snapshot_is_owner_private`, `research_snapshot_rejects_escape_and_symlink_roots`, `research_snapshot_rejects_a_tampered_checksum_and_unknown_schema`, `research_snapshot_refuses_a_second_writer` | G10 |
 | P2 | TB-10 research domain/evidence/store | [research_evidence_test.cpp](../../../tests/research_evidence_test.cpp) `research_evidence_files_are_owner_private`, `research_evidence_rejects_escape_credentials_and_a_short_digest` | G10 |
@@ -567,11 +581,48 @@ ASan+UBSan, TSan, coverage, CodeQL and gitleaks jobs.
 
 ### Planned #760 hermetic regression backlog
 
-These do **not** exist yet beyond the partial controls cited above; the issue
-tracks them under its second and third acceptance items. Each family adds
-hermetic, deterministic tests (fake LLM/fake providers, temporary XDG roots,
-no live model calls, no paid spend, no endpoint changes, no public exploit
-detail) and fixes verified defects within #760 scope before final evidence.
+The baseline regression pass on 2026-12-15 (`tests/security-regressions`, base
+`bbef8603`) added the concrete tests cited in the matrix above and fixed these
+verified defects: embedded-NUL path acceptance, quoted/assignment/process
+substitution misclassification, an unbounded search `max`, predictable/leaking
+archive staging temp paths, unsafe tar entries (symlink/absolute/traversal
+names), unbounded archive downloads, and traversal fallback via an invalid
+manifest id. Baseline status per family (remaining work stays under #760):
+
+- **G1:** file/tool-result injection scenarios now assert a gated write still
+  reaches the approval hook and Read mode denies without a prompt. Remaining:
+  AGENTS.md/skill/web/MCP/plugin/provider/memory injection matrix.
+- **G2:** worker Read-mode denial and inherited `policy_approval=false` bypass
+  are covered. Remaining: stored-rule/session-grant worker consistency,
+  background-report/CLI/TUI approval matrix.
+- **G3:** existing private-file/masking evidence now also asserts MCP tokens
+  stay out of snapshot/list/show output. Remaining: URL/log/provider-error
+  redaction audit (there is no universal runtime redactor).
+- **G4:** embedded-NUL and dangling-symlink regressions added and NUL fixed.
+  Remaining: check-then-open TOCTOU/no-follow atomic write and symlinked
+  skill/plugin scanner coverage.
+- **G5:** quoted/assignment/process substitutions now route to Destructive.
+  Remaining: broader adversarial corpus and approval-summary tests.
+- **G6:** no new teardown tests in this baseline; the existing timeout, cancel,
+  SIGKILL escalation, stderr-flood and owner-scoped task tests above remain the
+  evidence. Remaining: CLI signal/task join, plugin process-group limits and
+  orphan checks.
+- **G7:** archive byte cap, unsafe-entry validation, owner-only staging and
+  traversal manifest fallback are covered/fixed. Remaining: decompressed
+  size/ratio/entry-count bombs and broader malformed MCP input/SSE coverage.
+- **G8:** search `max` ceiling and 16 MiB archive download cap are covered and
+  fixed. Remaining: parallel tool bursts, aggregate admission, hostile-output
+  compression tests.
+- **G9:** same-basename two-project sessions/settings/policy isolation is
+  covered. Remaining: TUI pty two-window journeys and the full global-vs-project
+  authority matrix.
+- **G10:** unchanged; deferred until the research execution/host-admission
+  boundary exists.
+
+The full families below remain the issue contract; each adds hermetic,
+deterministic tests (fake LLM/fake providers, temporary XDG roots, no live
+model calls, no paid spend, no endpoint changes, no public exploit detail) and
+fixes verified defects within #760 scope before final evidence.
 
 These families are prioritized as follows. Each adds hermetic, deterministic
 tests using a fake LLM/fake providers and temporary XDG roots, with no live
@@ -708,7 +759,8 @@ relied on over the code and this document:
   plugin state is keyed by id rather than project path. Review untrusted
   checkouts or isolate/disable integrations; encrypted/attested project config
   is not implemented.
-- **Path checks are not race-free and do not cover every reader.** Check-then-
+- **Path checks are not race-free and do not cover every reader.** Embedded-NUL
+  paths are rejected and dangling symlink leaves are refused, but check-then-
   open TOCTOU, non-atomic `write` (truncating stream), symlinked skill/plugin
   readers, and arbitrary subprocess/path access remain. Symlink handling has
   tests for the covered cases but not a proof of race freedom.
@@ -721,8 +773,9 @@ relied on over the code and this document:
   trace/report redaction is bench-scoped.
 - **External integrations are code you chose.** External plugins are arbitrary
   user-privileged processes (their teardown kills the direct child, not
-  guaranteed process group; install archives lack signature verification and
-  explicit download size caps). MCP servers are local/remote processes or
+  guaranteed process group; install archives lack signature verification,
+  compressed downloads are capped at 16 MiB, and decompressed size/entry count
+  is not bounded before extraction). MCP servers are local/remote processes or
   endpoints whose tool descriptions/results are untrusted and whose trust
   toggle removes approval; connected servers are not sandboxed. Bundled
   plugins are trusted in-process code and can do anything amber can do.
@@ -733,8 +786,9 @@ relied on over the code and this document:
 - **Resource limits are cooperative.** Timeouts/output/context/protocol caps
   and retention bounds exist, but no OS quotas/aggregate admission accounting;
   escaped child processes can outlive group teardown; archive downloads are
-  not explicitly capped. Deliberate DoS from a hostile local model endpoint is
-  out of scope per SECURITY.md.
+  capped at 16 MiB but extraction has no explicit decompressed-size cap.
+  Deliberate DoS from a hostile local model endpoint is out of scope per
+  SECURITY.md.
 - **Research execution is not yet admitted as isolated.** Current research
   code has private durable state/evidence and pure domain checks, but no
   independently enforced candidate/evaluator shell boundary; research-specific
@@ -806,3 +860,4 @@ model calls, endpoint changes, tags/releases or public exploit detail.
 | Date | Reason |
 |---|---|
 | 2026-12-14 | Initial threat model and trust-boundary spec for #760 acceptance item 1, audited against `2826ff77`; records existing tests/gates, documented drift, residual risks and planned hermetic/research regressions |
+| 2026-12-15 | Baseline hermetic regression pass on `tests/security-regressions`: matrix rows and backlog status for G1–G5/G7–G9, verified defect fixes (NUL paths, shell substitutions, search cap, archive/staging hardening), and updated residual-risk wording |
