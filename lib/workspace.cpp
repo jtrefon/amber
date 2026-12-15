@@ -261,6 +261,10 @@ bool Workspace::confine(const std::string& path, std::string& resolved, std::str
         error = "empty path";
         return false;
     }
+    if (path.find('\0') != std::string::npos) {
+        error = "path contains a NUL byte";
+        return false;
+    }
     const std::string base = workspace_root();
     const fs::path req(path);
     const fs::path abs = req.is_absolute() ? req : (fs::path(base) / req);
