@@ -123,8 +123,7 @@ TEST(plugin_initialize_rejects_a_protocol_version_mismatch) {
     const PluginInitReply reply = agent::plugin_decode_initialize(
         "{\"id\":1,\"result\":{\"protocol_version\":2,\"ok\":true}}");
     ASSERT(!reply.ok);
-    ASSERT_EQ(reply.error,
-              std::string("protocol version 2 unsupported (harness speaks 1)"));
+    ASSERT_EQ(reply.error, std::string("protocol version 2 unsupported (harness speaks 1)"));
 }
 
 TEST(plugin_initialize_rejects_an_unreadable_protocol_version) {
