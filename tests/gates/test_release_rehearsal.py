@@ -13,6 +13,7 @@ import unittest
 from pathlib import Path
 
 from harness import REPO_ROOT, load
+from test_release_metadata import write_formula, write_valid_tree
 
 rehearsal = load("release_rehearsal")
 WORKFLOW = Path(REPO_ROOT, ".github", "workflows", "rc-rehearsal.yml")
@@ -123,6 +124,45 @@ class CandidateContract(unittest.TestCase):
             blockers = rehearsal.readiness_blockers(root, "1.2.3")
             self.assertTrue(any("not assessed" in b.lower() for b in blockers), blockers)
 
+    def test_readiness_reports_each_stale_metadata_source(self):
+        with tempfile.TemporaryDirectory() as root:
+            write_valid_tree(root, "1.2.3")
+            Path(root, "debian", "changelog").write_text(
+                "amber-agent (0.8.0-1) stable; urgency=medium\n", encoding="utf-8")
+            for name in ("amber-agent.spec", "amber-agent-release.spec"):
+                Path(root, "rpm", name).write_text(
+                    "Name: x\nVersion:        0.8.0\n", encoding="utf-8")
+            Path(root, "packaging", "arch", "PKGBUILD").write_text(
+                "pkgver=0.8.0\n", encoding="utf-8")
+            write_formula(root, "0.7.0")
+            blockers = rehearsal.readiness_blockers(root, "1.2.3")
+            for needle in ("debian/changelog", "rpm/amber-agent.spec",
+                           "rpm/amber-agent-release.spec",
+                           "packaging/arch/PKGBUILD", "Homebrew formula"):
+                self.assertTrue(any(needle in b for b in blockers), (needle, blockers))
+
+    def test_readiness_reports_the_platform_not_covered_by_this_run(self):
+        with tempfile.TemporaryDirectory() as root:
+            write_valid_tree(root, "1.2.3")
+            mac = rehearsal.readiness_blockers(root, "1.2.3", "Darwin", "arm64")
+            linux = rehearsal.readiness_blockers(root, "1.2.3", "Linux", "x86_64")
+            self.assertTrue(any("linux-x86_64" in b for b in mac), mac)
+            self.assertTrue(any("darwin-arm64" in b or "Homebrew" in b for b in linux),
+                            linux)
+
+    def test_version_output_matches_the_exact_version_token(self):
+        self.assertTrue(rehearsal.version_reported(
+            "amber-cli 1.2.3 (2026-01-01)\n", "1.2.3"))
+        self.assertFalse(rehearsal.version_reported(
+            "amber-cli 1.2.30 (2026-01-01)\n", "1.2.3"))
+
+    def test_reproducibility_limits_name_the_platform_rule(self):
+        darwin = rehearsal.platform_limits("Darwin")
+        linux = rehearsal.platform_limits("Linux")
+        self.assertTrue(any("bsdtar" in line for line in darwin), darwin)
+        self.assertFalse(any("bsdtar" in line for line in linux), linux)
+        self.assertTrue(any("mtime" in line for line in linux), linux)
+
     def test_dirty_candidate_is_refused(self):
         root, sha = scratch_repo()
         with root, tempfile.TemporaryDirectory() as out:
@@ -197,6 +237,17 @@ class WorkflowContract(unittest.TestCase):
         self.assertIn("actions/upload-artifact", self.text)
         self.assertIn("macos-latest", self.text)
         self.assertIn("timeout-minutes", self.text)
+
+    def test_rehearsal_covers_both_platforms_with_isolated_artifacts(self):
+        for needle in ("ubuntu-24.04", "darwin-arm64", "linux-x86_64",
+                       "- runner: macos-latest", "- runner: ubuntu-24.04",
+                       "rc-rehearsal-${{ matrix.platform }}-${{ env.CANDIDATE_SHA }}"):
+            self.assertIn(needle, self.text)
+
+    def test_dependencies_are_installed_from_trusted_main_before_detaching(self):
+        self.assertIn("ref: main", self.text)
+        self.assertLess(self.text.index("Install dependencies"),
+                        self.text.index("Select trusted candidate"))
 
 
 if __name__ == "__main__":
