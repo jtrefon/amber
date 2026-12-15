@@ -15,19 +15,30 @@ the release workflow decides with the changed-path list and
 ## Minimum for the gate
 
 One live run on the fixed local profile with `--repeat 3`, committed as
-`bench/results/releases/<version>/local-<model>-r3.json`. The model corpus is
-the current one (56 model scenarios on 2026-11-23; the gate's absolute floor is 49):
+`bench/results/releases/<version>/local-<model>-r3.json`, plus the expected
+corpus manifest generated from the clean trusted candidate binary. The model
+corpus is the current one (56 model scenarios on 2026-11-23; the gate's
+absolute floor is 49):
 
 ```sh
 ./amber-bench run --live --profile qwen38-27b-mtp --repeat 3 \
   --out bench/results/releases/<version>/local-qwen38-27b-mtp-r3.json
+make bench-expected-manifest VERSION=<version> BENCH_PROFILE=qwen38-27b-mtp
 make bench-release-check VERSION=<version>
 ```
 
-The gate rejects a non-live run, a different engine, a short corpus, an
-infrastructure failure (a setup error, a throw, a task that never finished), a
-score drop beyond the recorded band, and the cost/behaviour regressions in the
-section below. A model losing scenario points is the
+`make bench-expected-manifest` runs the candidate's `manifest --live` command
+and writes `corpus_manifest.json` beside the artifact. The schema-3 report
+records its effective non-secret configuration (`effective_config`: provider,
+model, profile, temperature, thinking, thinking_budget, reasoning_effort,
+task_policy) and the build identity (binary digest, observed checkout revision,
+compiled revision); API keys and endpoint credentials are never recorded, and
+the top-level `api_base` is public or omitted. The gate rejects a non-live run,
+a different engine, a short corpus, an infrastructure failure (a setup error, a
+throw, a task that never finished), a score drop beyond the recorded band, the
+cost/behaviour regressions in the section below, an effective configuration or
+build identity that differs from the expected manifest, and a stale binary
+compiled from another revision. A model losing scenario points is the
 measurement, not an infrastructure failure. The full model population below is
 still the documented release review; the minimum is what blocks a tag.
 
@@ -47,8 +58,9 @@ non-regression. Every scenario must have a unique name, typed result and
 three finite repeat scores, and explicitly account for measured and unmeasured
 usage. For cost comparison, all three token totals must be observed in both
 artifacts for each common successful scenario; missing usage is not zero.
-Historical artifacts are not modified to satisfy this policy. Per-attempt
-failure preservation and exact corpus/build provenance remain tracked in #774.
+Historical artifacts are not modified to satisfy this policy. Schema-3
+artifacts preserve every attempt and bind exact corpus, effective-config and
+build provenance to the expected manifest.
 On the scenarios
 successful in both artifacts (the common successful corpus, floor 30):
 
