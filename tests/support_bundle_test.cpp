@@ -13,12 +13,14 @@
 
 #include <nlohmann/json.hpp>
 
+#include <csignal>
 #include <cstdint>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
 #include <string>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #include <utility>
@@ -29,7 +31,7 @@ namespace fs = std::filesystem;
 namespace {
 
 mode_t mode_of(const std::string& path) {
-    struct stat st{};
+    struct stat st {};
     if (::stat(path.c_str(), &st) != 0)
         return 0;
     return st.st_mode & 0777;
@@ -117,6 +119,45 @@ CliRun run_cli(const std::vector<std::string>& args,
     result.out = out.str();
     result.err = err.str();
     return result;
+}
+
+struct ScopedFileSizeLimit {
+    using SignalHandler = void (*)(int);
+
+    explicit ScopedFileSizeLimit(rlim_t soft_bytes) {
+        ok_ = ::getrlimit(RLIMIT_FSIZE, &saved_) == 0;
+        if (!ok_)
+            return;
+        struct rlimit limit = saved_;
+        limit.rlim_cur = soft_bytes;
+        ok_ = ::setrlimit(RLIMIT_FSIZE, &limit) == 0;
+        if (!ok_)
+            return;
+        previous_signal_ = std::signal(SIGXFSZ, SIG_IGN);
+    }
+    ~ScopedFileSizeLimit() {
+        if (!ok_)
+            return;
+        (void)::setrlimit(RLIMIT_FSIZE, &saved_);
+        std::signal(SIGXFSZ, previous_signal_);
+    }
+    ScopedFileSizeLimit(const ScopedFileSizeLimit&) = delete;
+    ScopedFileSizeLimit& operator=(const ScopedFileSizeLimit&) = delete;
+
+    bool ok() const { return ok_; }
+
+    struct rlimit saved_ {};
+    SignalHandler previous_signal_ = SIG_DFL;
+    bool ok_ = false;
+};
+
+std::size_t entry_count(const fs::path& dir) {
+    std::size_t count = 0;
+    for (const auto& entry : fs::directory_iterator(dir)) {
+        (void)entry;
+        ++count;
+    }
+    return count;
 }
 
 void configure_identity(const agent::Profile& profile, const std::string& pin = {}) {
@@ -552,6 +593,48 @@ TEST(support_bundle_resolves_identity_layers_without_writing_state) {
     ASSERT_FALSE(fs::exists(agent::Workspace::state_dir()));
     const nlohmann::json fresh_doc = read_bundle_json(fresh_target);
     ASSERT_EQ(fresh_doc.at("provider").at("name").get<std::string>(), "custom");
+}
+
+TEST(support_bundle_reports_write_failure_for_first_file) {
+    SupportFixture f("write_fail_first");
+    const fs::path target = f.root / "bundle";
+    int code = -1;
+    std::string error;
+    {
+        ScopedFileSizeLimit limit(0);
+        ASSERT_TRUE(limit.ok());
+        const CliRun result = run_cli({target.string()});
+        code = result.code;
+        error = result.err;
+    }
+    ASSERT_EQ(code, 1);
+    ASSERT_TRUE(has_text(error, "cannot write support bundle"));
+    ASSERT_TRUE(fs::is_directory(target));
+    ASSERT_EQ(entry_count(target), static_cast<std::size_t>(0));
+}
+
+TEST(support_bundle_reports_write_failure_for_second_file_and_cleans_up) {
+    SupportFixture f("write_fail_second");
+    const fs::path probe = f.root / "probe";
+    ASSERT_EQ(run_cli({probe.string()}).code, 0);
+    const std::size_t summary_size = read_text(probe / "SUMMARY.md").size();
+    const std::size_t json_size = read_text(probe / "support.json").size();
+    ASSERT_TRUE(summary_size < json_size);
+
+    const fs::path target = f.root / "bundle";
+    int code = -1;
+    std::string error;
+    {
+        ScopedFileSizeLimit limit(static_cast<rlim_t>(summary_size));
+        ASSERT_TRUE(limit.ok());
+        const CliRun result = run_cli({target.string()});
+        code = result.code;
+        error = result.err;
+    }
+    ASSERT_EQ(code, 1);
+    ASSERT_TRUE(has_text(error, "cannot write support bundle"));
+    ASSERT_TRUE(fs::is_directory(target));
+    ASSERT_EQ(entry_count(target), static_cast<std::size_t>(0));
 }
 
 TEST(support_bundle_target_refusals_usage_and_size_caps) {
