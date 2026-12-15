@@ -96,12 +96,16 @@ std::vector<Check> evaluate_resource_checks(const ResourceSample& baseline,
                                  baseline.fd_count >= 0 && baseline.thread_count >= 0 &&
                                  final_sample.rss_kb >= 0 && final_sample.peak_rss_kb >= 0 &&
                                  final_sample.fd_count >= 0 && final_sample.thread_count >= 0 &&
-                                 peak.rss_kb >= 0 && peak.fd_count >= 0 && peak.thread_count >= 0;
+                                 peak.rss_kb >= 0 && peak.peak_rss_kb >= 0 &&
+                                 peak.fd_count >= 0 && peak.thread_count >= 0;
     checks.push_back(make_check("samples", samples_present, samples_present ? "all present" : "unavailable",
                                 "all required samples present"));
 
-    const bool peak_rss_known = final_sample.peak_rss_kb >= 0 && peak.rss_kb >= 0;
-    const long peak_rss = peak_rss_known ? std::max(final_sample.peak_rss_kb, peak.rss_kb) : -1;
+    const bool peak_rss_known =
+        final_sample.peak_rss_kb >= 0 && peak.peak_rss_kb >= 0 && peak.rss_kb >= 0;
+    const long peak_rss = peak_rss_known
+                              ? std::max({final_sample.peak_rss_kb, peak.peak_rss_kb, peak.rss_kb})
+                              : -1;
     checks.push_back(make_check("peak_rss", peak_rss_known && peak_rss <= rss_limit,
                                 format_actual_value(peak_rss), "<= " + rss_limit_text));
 

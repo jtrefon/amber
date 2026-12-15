@@ -95,7 +95,7 @@ Default ceilings (override each with the matching `--max-*-*` flag):
 | Open FD growth | 16 | catches an unclosed fd per step/worker |
 | Peak threads | 32 | default 4 workers plus runtime threads; max workers is 16 |
 | Final thread growth | 4 | workers are joined before the step returns; catches leaked/detached threads |
-| Step latency p99 | 1000 ms | shared-runner tolerance that still flags a blocked/frozen step |
+| Step latency p99 | 2000 ms | measured checkpoint steps run ~0.8 s from git subprocesses; 2 s still flags a blocked/frozen step under shared-runner noise |
 | Step latency max | 5000 ms | absolute pathology bound for a single step |
 | Total wall time | 45 s | default bounded run; configurable up to 300 s |
 | Scratch disk | 64 MiB | artifacts/checkpoints/logs stay bounded; scratch is removed after the run |

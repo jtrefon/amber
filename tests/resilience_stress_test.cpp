@@ -188,8 +188,8 @@ TEST(stress_ceilings_flag_latency_duration_scratch_and_missing_samples) {
     agent::stress::LatencyStats latency;
     latency.count = 10;
     latency.p50_ms = 5;
-    latency.p99_ms = 1500; // over 1000 ms p99 ceiling
-    latency.max_ms = 2000;
+    latency.p99_ms = 2500; // over 2000 ms p99 ceiling
+    latency.max_ms = 3000;
     auto checks =
         agent::stress::evaluate_ceilings(base, final_sample, base, ceilings, latency, 1);
     ASSERT_FALSE(find_check(checks, "latency_p99")->ok);

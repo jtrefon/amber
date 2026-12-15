@@ -23,7 +23,7 @@ struct Ceilings {
     long max_fd_growth = 16;
     long max_threads = 32;
     long max_thread_growth = 4;
-    double max_latency_p99_ms = 1000.0;
+    double max_latency_p99_ms = 2000.0;
     double max_latency_ms = 5000.0;
     double max_seconds = 45.0;
     long max_scratch_mib = 64;
