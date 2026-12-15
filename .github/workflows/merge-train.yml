@@ -8,12 +8,16 @@ name: Merge train
 # This is the queue without the queue, and it is opt-in: only PRs labelled
 # `merge-train` are ever touched. Each run lands at most one CLEAN PR (a second merge
 # would be validated against a `main` that no longer exists) and updates the branches
-# of the rest so their checks re-run against it. DIRTY, BLOCKED, draft and unlabelled
-# PRs are left alone: the train cannot resolve a conflict, and merging past a red gate
-# is exactly what the gates exist to prevent.
+# of the rest so their checks re-run against it. The update is a GITHUB_TOKEN push, so
+# the new head's `pull_request` CI run starts at `action_required`; the train approves
+# that run so real PR-attached checks run, and only falls back to a `workflow_dispatch`
+# run with a warning annotation when no run appears or approval is refused. DIRTY,
+# BLOCKED, draft and unlabelled PRs are left alone: the train cannot resolve a conflict,
+# and merging past a red gate is exactly what the gates exist to prevent.
 #
 # Selection is tools/merge_train.py, which carries its own cases (`--selftest`) so the
-# rule is testable without GitHub, a label or a merge.
+# rule is testable without GitHub, a label or a merge. The refresh/approval flow is
+# tools/merge_train_refresh.sh, exercised against a fake `gh` in tests/gates.
 
 on:
   # The real trigger: when a CI run finishes, the train re-plans. That is what makes it
@@ -32,9 +36,12 @@ on:
 permissions:
   contents: write
   pull-requests: write
-  # Dispatching ci.yml after a merge needs actions: write. Without it the run fails with
-  # "Resource not accessible by integration" -- the merge lands, then the validation the
-  # previous step exists to start does not.
+  # Approving the refreshed head's pull_request run and dispatching ci.yml after a merge
+  # need actions: write. Without it the run fails with "Resource not accessible by
+  # integration" -- the merge lands, then the validation the previous step exists to
+  # start does not. The approve endpoint is documented for fork-PR runs; these
+  # action_required runs are approved with the same token, and a refusal falls back to
+  # workflow_dispatch with a warning annotation.
   actions: write
   checks: read
 
@@ -45,7 +52,8 @@ concurrency:
 jobs:
   train:
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    # Bounded polling (5 x 2s) per refreshed PR, up to 50 labelled PRs.
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - name: Select what this run may act on
@@ -81,21 +89,20 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           for n in $(echo "${{ steps.plan.outputs.update }}" | tr ',' ' '); do
-            # A PR that just moved is reported as "no new commits on the base branch",
-            # which is not a failure: the next run plans against the merge it missed.
-            gh api -X PUT "repos/$GITHUB_REPOSITORY/pulls/$n/update-branch" >/dev/null 2>&1 || true
-            # The update is a GITHUB_TOKEN push: it creates no `synchronize` event, so
-            # the refreshed head would have no `ci-gate` and the PR would sit BLOCKED
-            # forever (the train only merges CLEAN). Dispatch the suite on the branch;
+            # The script updates the branch (a no-op failure such as "no new commits on
+            # the base branch" is left for the next plan), waits briefly for the new
+            # head's pull_request CI run, approves it so checks attach to the PR, and
+            # falls back to workflow_dispatch with a warning only when it cannot.
             # workflow_dispatch is held to the push job set by gate_needs_check.py.
-            branch=$(gh pr view "$n" --repo "$GITHUB_REPOSITORY" --json headRefName --jq .headRefName)
-            gh workflow run ci.yml --repo "$GITHUB_REPOSITORY" --ref "$branch" || true
+            sh tools/merge_train_refresh.sh refresh "$n"
           done
 
-      # A PR refreshed by an older train version is BLOCKED with zero check runs on its
-      # head: nothing will ever un-stick it, and it is neither CLEAN nor BEHIND, so the
-      # planner leaves it alone. Re-dispatch the suite for it. Idempotent: the check-runs
-      # count rises as soon as the dispatch is accepted.
+      # A PR refreshed by an older train version (or one whose action_required run was
+      # missed) is BLOCKED with no usable checks on its head: nothing will ever un-stick
+      # it, and it is neither CLEAN nor BEHIND, so the planner leaves it alone. Approve
+      # an action_required pull_request run for its head if one exists; only when there
+      # is no pull_request run and zero check runs dispatch the suite instead. Idempotent:
+      # once queued or completed the pull_request run makes the next pass a no-op.
       - name: Re-arm a refreshed branch that has no checks
         if: always()
         env:
@@ -104,10 +111,5 @@ jobs:
           gh pr list --repo "$GITHUB_REPOSITORY" --label merge-train --state open --limit 50 \
             --json number,isDraft --jq '.[] | select(.isDraft | not) | .number' |
           while read -r n; do
-            sha=$(gh pr view "$n" --repo "$GITHUB_REPOSITORY" --json headRefOid --jq .headRefOid)
-            count=$(gh api "repos/$GITHUB_REPOSITORY/commits/$sha/check-runs" --jq .total_count)
-            if [ "$count" = "0" ]; then
-              branch=$(gh pr view "$n" --repo "$GITHUB_REPOSITORY" --json headRefName --jq .headRefName)
-              gh workflow run ci.yml --repo "$GITHUB_REPOSITORY" --ref "$branch" || true
-            fi
+            sh tools/merge_train_refresh.sh rearm "$n"
           done
