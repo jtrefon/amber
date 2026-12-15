@@ -54,6 +54,18 @@ TTFT_FACTOR = 3
 TTFT_GRACE_MS = 10000
 HARD_STOP_MARKERS = ("hard stop", "wall budget")
 
+# The effective non-secret configuration a schema-3 artifact and the expected
+# manifest both carry. The allowlist is strict: a credential-shaped or unknown
+# field is a gate failure, not an ignorable extra.
+EFFECTIVE_CONFIG_KEYS = {"provider", "model", "profile", "parameters"}
+EFFECTIVE_PARAMETER_KEYS = {
+    "temperature", "thinking", "thinking_budget", "reasoning_effort", "task_policy",
+}
+SECRET_KEY_FRAGMENTS = (
+    "apikey", "secret", "token", "password", "authorization", "credential",
+    "cookie", "privatekey",
+)
+
 # A stored endpoint must be public. The writer omits `api_base` when it carries
 # userinfo, a query or a fragment, so any of these in a committed artifact is a
 # leak or a hand edit and fails closed.
@@ -416,14 +428,82 @@ def corpus_digest(entries):
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
-def build_errors(name, artifact, expected_revision=None):
-    """A dirty, unobserved or unattested build cannot be fresh release evidence."""
+def valid_revision(value):
+    return (isinstance(value, str) and len(value) == 40
+            and all(c in "0123456789abcdef" for c in value))
+
+
+def secret_field_names(mapping):
+    """Field names that look like credentials; used on small metadata blocks."""
+    if not isinstance(mapping, dict):
+        return []
+    found = []
+    for key in mapping:
+        normalized = str(key).lower().replace("_", "").replace("-", "")
+        if any(fragment in normalized for fragment in SECRET_KEY_FRAGMENTS):
+            found.append(str(key))
+    return sorted(found)
+
+
+def finite_nonnegative_number(value):
+    return (type(value) in (int, float) and value >= 0
+            and value == value and value != float("inf"))
+
+
+def effective_config_errors(name, config):
+    """Shape and non-secret content of an effective configuration object."""
+    if not isinstance(config, dict):
+        return [f"{name}: effective config is missing or not an object"]
     errors = []
-    build = artifact.get("build")
+    for key in secret_field_names(config):
+        errors.append(f"{name}: effective config carries secret-bearing field {key!r}")
+    unknown = sorted(set(config) - EFFECTIVE_CONFIG_KEYS)
+    if unknown:
+        errors.append(f"{name}: effective config has unexpected field(s): {', '.join(unknown)}")
+    for key in ("provider", "model"):
+        if not nonempty_string(config.get(key)):
+            errors.append(f"{name}: effective config {key} must be a non-empty string")
+    if not isinstance(config.get("profile"), str):
+        errors.append(f"{name}: effective config profile must be a string")
+    params = config.get("parameters")
+    if not isinstance(params, dict):
+        return errors + [f"{name}: effective config parameters must be an object"]
+    for key in secret_field_names(params):
+        errors.append(f"{name}: effective config parameter carries secret-bearing field {key!r}")
+    unknown_params = sorted(set(params) - EFFECTIVE_PARAMETER_KEYS)
+    if unknown_params:
+        errors.append(
+            f"{name}: effective config has unexpected parameter(s): {', '.join(unknown_params)}"
+        )
+    missing = sorted(EFFECTIVE_PARAMETER_KEYS - set(params))
+    if missing:
+        errors.append(f"{name}: effective config is missing parameter(s): {', '.join(missing)}")
+    if "temperature" in params and not finite_nonnegative_number(params["temperature"]):
+        errors.append(f"{name}: effective config temperature must be a finite nonnegative number")
+    if "thinking" in params and params["thinking"] not in ("on", "off", "auto"):
+        errors.append(f"{name}: effective config thinking must be on|off|auto")
+    if "thinking_budget" in params:
+        budget = params["thinking_budget"]
+        if budget is not None and not (nonnegative_int(budget) and budget > 0):
+            errors.append(
+                f"{name}: effective config thinking_budget must be null or a positive integer"
+            )
+    for key in ("reasoning_effort", "task_policy"):
+        if key in params and not nonempty_string(params[key]):
+            errors.append(f"{name}: effective config {key} must be a non-empty string")
+    return errors
+
+
+def build_provenance_errors(name, build, engine_version=None, binary_sha256=None,
+                            expected_revision=None):
+    """A dirty, stale, unobserved or unattested build cannot qualify."""
     if not isinstance(build, dict):
         return [f"{name}: missing build provenance"]
-    if build.get("engine_version") != artifact.get("engine_version"):
+    errors = []
+    if engine_version is not None and build.get("engine_version") != engine_version:
         errors.append(f"{name}: build engine version differs from the report")
+    if binary_sha256 is not None and build.get("binary_sha256") != binary_sha256:
+        errors.append(f"{name}: build binary digest differs from the manifest")
     if not valid_digest(build.get("binary_sha256")):
         errors.append(f"{name}: missing or malformed binary_sha256")
     if build.get("attestation") != "binary-digest":
@@ -432,14 +512,34 @@ def build_errors(name, artifact, expected_revision=None):
         errors.append(f"{name}: source revision was not observed; unknown build cannot qualify")
     if build.get("source_dirty") is not False:
         errors.append(f"{name}: dirty source tree cannot qualify")
-    if not nonempty_string(build.get("source_revision")):
-        errors.append(f"{name}: missing source revision")
-    if expected_revision and build.get("source_revision") != expected_revision:
+    source = build.get("source_revision")
+    compiled = build.get("compiled_revision")
+    if not valid_revision(source):
+        errors.append(f"{name}: missing or malformed source revision")
+    if not valid_revision(compiled):
+        errors.append(f"{name}: missing or malformed compiled revision")
+    if valid_revision(source) and valid_revision(compiled) and source != compiled:
         errors.append(
-            f"{name}: source revision {build.get('source_revision')!r} "
-            f"!= expected {expected_revision!r}"
+            f"{name}: compiled revision {compiled!r} differs from observed source "
+            f"revision {source!r} (stale binary)"
+        )
+    if build.get("binary_matches_checkout") is not True:
+        errors.append(f"{name}: binary does not match the checked-out source")
+    if expected_revision and valid_revision(expected_revision) and source != expected_revision:
+        errors.append(
+            f"{name}: source revision {source!r} != expected {expected_revision!r}"
         )
     return errors
+
+
+def build_errors(name, artifact, expected_revision=None):
+    """The artifact build must be a clean, compiled-at-the-observed-revision build."""
+    return build_provenance_errors(
+        name,
+        artifact.get("build"),
+        engine_version=artifact.get("engine_version"),
+        expected_revision=expected_revision,
+    )
 
 
 def manifest_errors(name, manifest):
@@ -477,6 +577,33 @@ def manifest_errors(name, manifest):
     return errors
 
 
+def expected_manifest_errors(name, manifest):
+    """The expected manifest itself must bind corpus, config and build cleanly."""
+    if not isinstance(manifest, dict):
+        return [f"{name}: expected corpus manifest is not an object"]
+    errors = manifest_errors(name, manifest)
+    for key in secret_field_names(manifest):
+        errors.append(f"{name}: expected manifest carries secret-bearing field {key!r}")
+    if "api_base" in manifest:
+        errors.append(f"{name}: expected manifest must not record an endpoint")
+    errors.extend(effective_config_errors(name, manifest.get("effective_config")))
+    build = manifest.get("build")
+    errors.extend(build_provenance_errors(
+        name,
+        build,
+        engine_version=manifest.get("engine_version"),
+        binary_sha256=manifest.get("binary_sha256"),
+        expected_revision=build.get("source_revision") if isinstance(build, dict) else None,
+    ))
+    revision = manifest.get("expected_revision")
+    if not valid_revision(revision):
+        errors.append(f"{name}: missing or malformed expected_revision")
+    elif isinstance(build, dict) and valid_revision(build.get("source_revision")) \
+            and revision != build.get("source_revision"):
+        errors.append(f"{name}: expected_revision does not match the manifest build revision")
+    return errors
+
+
 def corpus_errors(name, artifact, expected_manifest):
     """The artifact must match an independently generated expected manifest."""
     errors = []
@@ -484,7 +611,8 @@ def corpus_errors(name, artifact, expected_manifest):
     errors.extend(manifest_errors(f"{name}: artifact corpus", corpus))
     if expected_manifest is None:
         return errors + [f"{name}: expected corpus manifest is missing"]
-    errors.extend(manifest_errors(f"{name}: expected manifest", expected_manifest))
+    expected_problems = expected_manifest_errors(f"{name}: expected manifest", expected_manifest)
+    errors.extend(expected_problems)
     if not isinstance(corpus, dict) or not isinstance(expected_manifest, dict):
         return errors
     if corpus.get("corpus_sha256") != expected_manifest.get("corpus_sha256"):
@@ -498,6 +626,25 @@ def corpus_errors(name, artifact, expected_manifest):
         errors.append(f"{name}: expected manifest binary digest differs from the build")
     if expected_manifest.get("engine_version") != artifact.get("engine_version"):
         errors.append(f"{name}: expected manifest engine version differs from the release")
+    if not expected_problems:
+        expected_revision = expected_manifest.get("expected_revision")
+        if build.get("source_revision") != expected_revision:
+            errors.append(
+                f"{name}: build source revision {build.get('source_revision')!r} "
+                f"!= expected manifest revision {expected_revision!r}"
+            )
+        if build.get("compiled_revision") != expected_revision:
+            errors.append(
+                f"{name}: compiled revision {build.get('compiled_revision')!r} "
+                f"!= expected manifest revision {expected_revision!r}"
+            )
+        artifact_config = artifact.get("effective_config")
+        expected_config = expected_manifest.get("effective_config")
+        if (not effective_config_errors(name, artifact_config)
+                and artifact_config != expected_config):
+            errors.append(
+                f"{name}: artifact effective config differs from the expected manifest"
+            )
     entries = expected_manifest.get("entries") or []
     rows = artifact.get("scenarios") or []
     expected_ids = [e.get("id") for e in entries if isinstance(e, dict)]
@@ -516,6 +663,14 @@ def corpus_errors(name, artifact, expected_manifest):
         if row.get("inputs_sha256") != entry.get("inputs_sha256"):
             errors.append(f"{name}: row {index} input digest differs from the manifest")
     return errors
+
+
+def endpoint_string_errors(endpoint):
+    if not isinstance(endpoint, str):
+        return ["endpoint must be a string"]
+    if any(marker in endpoint for marker in ENDPOINT_SECRET_MARKERS):
+        return ["endpoint carries userinfo, a query or a fragment"]
+    return []
 
 
 def endpoint_errors(name, artifact):
@@ -552,6 +707,19 @@ def validate_artifact(name, artifact, version, minimum_scenarios, model, profile
     if not isinstance(artifact.get("profile"), str):
         errors.append(f"{name}: profile must be a string")
     errors.extend(endpoint_errors(name, artifact))
+    for key in secret_field_names(artifact):
+        errors.append(f"{name}: artifact carries secret-bearing field {key!r}")
+    config_problems = effective_config_errors(name, artifact.get("effective_config"))
+    errors.extend(config_problems)
+    if not config_problems:
+        config = artifact["effective_config"]
+        if config.get("model") != artifact.get("model"):
+            errors.append(f"{name}: effective config model differs from the report model")
+        if config.get("profile") != artifact.get("profile"):
+            errors.append(f"{name}: effective config profile differs from the report profile")
+        provider = artifact.get("provider")
+        if nonempty_string(provider) and config.get("provider") != provider:
+            errors.append(f"{name}: effective config provider differs from the report provider")
     if model and artifact.get("model") != model:
         errors.append(f"{name}: model {artifact.get('model')!r} != expected {model!r}")
     if profile and artifact.get("profile") != profile:
