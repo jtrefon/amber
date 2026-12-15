@@ -177,6 +177,33 @@ int main(int argc, char** argv) {
         }
         return 0;
     }
+    if (mode == "silent") {
+        write_pidfile(static_cast<int>(getpid()));
+        std::string request;
+        while (std::getline(std::cin, request)) {
+            if (argc <= 2)
+                continue;
+            FILE* marker = std::fopen((std::string(argv[2]) + ".seen").c_str(), "a");
+            if (marker != nullptr) {
+                std::fputc('x', marker);
+                std::fclose(marker);
+            }
+        }
+        return 0;
+    }
+    if (mode == "unframed") {
+        const std::string payload(static_cast<size_t>(2) * 1024 * 1024, 'x');
+        std::fwrite(payload.data(), 1, payload.size(), stdout);
+        std::fflush(stdout);
+        for (;;)
+            pause();
+    }
+    if (mode == "bad-line") {
+        std::fputs("this is not json\n", stdout);
+        std::fflush(stdout);
+        for (;;)
+            pause();
+    }
     if (mode == "orphan") {
         const pid_t child = fork();
         if (child == 0) {

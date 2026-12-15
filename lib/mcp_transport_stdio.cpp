@@ -144,9 +144,9 @@ McpTransportResult StdioTransport::request(int id, const std::string& method, co
     const bool answered = wait_for_answer(id, lk);
     awaiting_.erase(id);
     if (!answered) {
+        // wait_for_answer answers true on closed/cancelled; false is the deadline.
         pending_.erase(id);
-        return failure_result(closed_.load() ? McpTransportStatus::TransportError
-                                             : McpTransportStatus::Timeout);
+        return failure_result(McpTransportStatus::Timeout);
     }
     if (cancel_token_ && cancel_token_->is_requested()) {
         pending_.erase(id);
@@ -343,8 +343,6 @@ bool StdioTransport::write_line(const std::string& line) {
 }
 
 void StdioTransport::terminate_child() const {
-    if (pid_ <= 0)
-        return;
     bool reaped = false;
     if (wait_reaped(pid_, kEofGraceMs, reaped) && group_gone(pid_))
         return;

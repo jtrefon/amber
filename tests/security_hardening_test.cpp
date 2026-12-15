@@ -228,6 +228,79 @@ TEST(mcp_stdio_teardown_kills_leftover_process_group) {
     ASSERT_TRUE(cleaned);
 }
 
+TEST(mcp_stdio_request_timeout_returns_timeout) {
+    TempDir dir;
+    const std::string pidfile = dir.path + "/silent.pid";
+    agent::StdioTransport t("tests/fixtures/mcp_echo", {"silent", pidfile}, ".", {}, 200);
+    ASSERT_EQ(t.failure_reason(), "");
+    ASSERT(wait_for_pid_file(pidfile) > 0);
+    auto r = t.request(1, "ping", json::object());
+    ASSERT(r.status == agent::McpTransportStatus::Timeout);
+    ASSERT_FALSE(r.message.has_value());
+    ASSERT_EQ(t.failure_reason(), "");
+    t.shutdown();
+}
+
+TEST(mcp_stdio_shutdown_rejects_pending_request) {
+    TempDir dir;
+    const std::string pidfile = dir.path + "/silent.pid";
+    agent::StdioTransport t("tests/fixtures/mcp_echo", {"silent", pidfile}, ".", {}, 5000);
+    ASSERT_EQ(t.failure_reason(), "");
+    ASSERT(wait_for_pid_file(pidfile) > 0);
+    std::atomic<bool> done{false};
+    agent::McpTransportResult result;
+    std::thread pending([&] {
+        result = t.request(1, "ping", json::object());
+        done.store(true);
+    });
+    const bool seen =
+        agent::test::wait_until([&] { return std::filesystem::exists(pidfile + ".seen"); },
+                                std::chrono::milliseconds(3000));
+    t.shutdown();
+    pending.join();
+    ASSERT_TRUE(seen);
+    ASSERT_TRUE(done.load());
+    ASSERT(result.status == agent::McpTransportStatus::TransportError);
+}
+
+TEST(mcp_stdio_request_after_shutdown_fails_closed) {
+    agent::StdioTransport t("tests/fixtures/mcp_echo", {}, ".", {}, 1000);
+    ASSERT_EQ(t.failure_reason(), "");
+    t.shutdown();
+    auto r = t.request(1, "ping", json::object());
+    ASSERT(r.status == agent::McpTransportStatus::TransportError);
+    ASSERT_FALSE(t.notify("notifications/initialized", json::object()));
+    ASSERT_FALSE(t.respond(1, json::object()));
+    ASSERT_FALSE(t.respond_error(1, agent::McpError{}));
+}
+
+TEST(mcp_stdio_unframed_output_fails_closed) {
+    agent::StdioTransport t("tests/fixtures/mcp_echo", {"unframed"}, ".", {}, 1000);
+    const bool failed = agent::test::wait_until(
+        [&] { return t.failure_reason().find("not newline-framed") != std::string::npos; },
+        std::chrono::milliseconds(5000));
+    ASSERT_TRUE(failed);
+    t.shutdown();
+}
+
+TEST(mcp_stdio_invalid_line_fails_closed) {
+    agent::StdioTransport t("tests/fixtures/mcp_echo", {"bad-line"}, ".", {}, 1000);
+    const bool failed = agent::test::wait_until(
+        [&] { return t.failure_reason().find("invalid message") != std::string::npos; },
+        std::chrono::milliseconds(5000));
+    ASSERT_TRUE(failed);
+    t.shutdown();
+}
+
+TEST(sse_decoder_ignores_blank_data_payload) {
+    agent::Message message;
+    RecordingDecoder decoder(message);
+    std::string line = "data:   \n";
+    ASSERT_EQ(decoder.on_write(line.data(), 1, line.size()), line.size());
+    ASSERT_TRUE(decoder.payloads.empty());
+    ASSERT_EQ(decoder.stream_error(), "");
+}
+
 TEST(sse_decoder_rejects_oversized_unterminated_line) {
     agent::Message message;
     RecordingDecoder decoder(message);
