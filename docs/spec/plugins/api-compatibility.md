@@ -40,7 +40,8 @@ compatibility promise is:
 ## External (process) plugins
 
 - **Protocol version 1** is the wire contract. A manifest with a different
-  `protocol_version` is rejected as incompatible.
+  `protocol_version` is rejected as incompatible, and a handshake reply that
+  advertises another `protocol_version` fails initialization.
 - The external tier is **tools-only** at 1.0. Tools are registered as
   `plugin_<id>_<name>` through the owner-scoped port; manifest `completion`
   subtrees are not mounted.

@@ -235,6 +235,28 @@ TEST(plugin_disable_kills_a_plugin_that_ignores_shutdown) {
     ASSERT(mgr.find("slowexit")->state == agent::PluginState::Disabled);
 }
 
+TEST(plugin_handshake_rejects_a_protocol_version_mismatch) {
+    std::string base = "/tmp/amber_plugin_test";
+    std::filesystem::remove_all(base);
+    std::filesystem::create_directories(base);
+    EnvGuard env(base + "/xdg");
+    stage_test_plugin(base, "wrongproto", "wrong_protocol_plugin.py");
+
+    agent::PluginManager mgr;
+    mgr.discover({base + "/plugins"});
+    agent::ToolRegistry reg;
+    ASSERT(mgr.enable("wrongproto", reg));
+    auto call = reg.find("plugin_wrongproto_call");
+    REQUIRE(call != nullptr);
+    const agent::ToolResult result = call->execute({});
+    ASSERT(!result.ok);
+    ASSERT(result.output.find("should-not-run") == std::string::npos);
+    const agent::PluginInfo* info = mgr.find("wrongproto");
+    REQUIRE(info != nullptr);
+    ASSERT(info->error.find("protocol version 2") != std::string::npos);
+    ASSERT(mgr.disable("wrongproto", reg));
+}
+
 TEST(plugin_oversized_initialize_line_fails_closed) {
     std::string base = "/tmp/amber_plugin_test";
     std::filesystem::remove_all(base);
@@ -778,6 +800,7 @@ int main() {
     RUN_TEST(plugin_enable_registers_and_runs_tools);
     RUN_TEST(plugin_disable_cancels_a_hung_call);
     RUN_TEST(plugin_disable_kills_a_plugin_that_ignores_shutdown);
+    RUN_TEST(plugin_handshake_rejects_a_protocol_version_mismatch);
     RUN_TEST(plugin_oversized_initialize_line_fails_closed);
     RUN_TEST(plugin_oversized_call_reply_fails_closed_and_respawns);
     RUN_TEST(plugin_state_persists_across_manager_instances);
