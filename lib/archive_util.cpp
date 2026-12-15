@@ -27,7 +27,9 @@ struct DownloadBuffer {
 size_t download_write_cb(void* ptr, size_t size, size_t nmemb, void* user) {
     auto* out = static_cast<DownloadBuffer*>(user);
     const size_t n = size * nmemb;
-    if (out->body.size() > out->limit || n > out->limit - out->body.size()) {
+    // body.size() can never exceed limit: a chunk that would cross it aborts
+    // before append. The subtraction is therefore the remaining capacity.
+    if (n > out->limit - out->body.size()) {
         out->exceeded = true;
         return 0; // abort the transfer before buffering past the cap
     }
@@ -63,6 +65,22 @@ std::string shell_quote(const std::string& value) {
 
 std::string too_large_error(std::size_t limit) {
     return "archive is too large (limit " + std::to_string(limit) + " bytes)";
+}
+
+std::string make_temp_dir(const std::string& pattern) {
+    std::vector<char> buf(pattern.begin(), pattern.end());
+    buf.push_back('\0');
+    char* made = mkdtemp(buf.data());
+    if (!made)
+        return {};
+    return made;
+}
+
+void remove_temp_dir(const std::string& path) {
+    if (path.empty())
+        return;
+    std::error_code ec;
+    std::filesystem::remove_all(path, ec);
 }
 
 bool is_http_source(const std::string& source) {
@@ -137,20 +155,19 @@ bool has_unsafe_segments(const std::string& raw) {
     std::string name = raw;
     while (name.size() >= 2 && name[0] == '.' && name[1] == '/')
         name.erase(0, 2);
-    if (name.empty() || name == ".")
+    if (name.empty())
         return false;
     size_t start = 0;
-    while (start <= name.size()) {
+    while (true) {
         const size_t end = name.find('/', start);
         const std::string segment =
             name.substr(start, end == std::string::npos ? std::string::npos : end - start);
         if (segment == "..")
             return true;
         if (end == std::string::npos)
-            break;
+            return false;
         start = end + 1;
     }
-    return false;
 }
 
 } // namespace
@@ -184,10 +201,9 @@ std::string validate_tar_gz(const std::string& archive_path) {
     std::istringstream verbose_in(verbose);
     std::string line;
     while (std::getline(verbose_in, line)) {
-        if (line.rfind("total ", 0) == 0)
-            continue;
-        const char kind = line.empty() ? '\0' : line[0];
-        if (kind != '-' && kind != 'd')
+        // compare(0, 1, ...) is empty-safe; a blank/error line misses both and
+        // is rejected instead of indexing an empty string.
+        if (line.compare(0, 1, "-") != 0 && line.compare(0, 1, "d") != 0)
             return "archive contains an unsafe entry type: " + line;
     }
     return "";
@@ -199,19 +215,12 @@ std::string unpack_tar_gz(const std::string& archive_path, const std::string& de
 }
 
 ScopedTempDir::ScopedTempDir(const char* prefix) {
-    std::string pattern = std::string("/tmp/") + (prefix ? prefix : "amber-tmp-") + "XXXXXX";
-    std::vector<char> buf(pattern.begin(), pattern.end());
-    buf.push_back('\0');
-    char* made = mkdtemp(buf.data());
-    if (made)
-        path_ = made;
+    const char* chosen = prefix ? prefix : "amber-tmp-";
+    path_ = make_temp_dir(std::string("/tmp/") + chosen + "XXXXXX");
 }
 
 ScopedTempDir::~ScopedTempDir() {
-    if (path_.empty())
-        return;
-    std::error_code ec;
-    std::filesystem::remove_all(path_, ec);
+    remove_temp_dir(path_);
 }
 
 } // namespace agent
