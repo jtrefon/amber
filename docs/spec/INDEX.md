@@ -204,6 +204,12 @@ all layers (spec, implementation, strategy), prioritised by phase.
 | `workspace/security-model.md` | Mode gating, tool-level restrictions, approval flow |
 | `security/threat-model.md` | Threat model and trust boundaries: user/project/content authority, approval and delegation, MCP/plugins/providers/subprocesses, state/logs/artifacts, worktrees/symlinks, severity criteria, prioritized test matrix, residual risks and disclosure path |
 
+## Resilience
+
+| File | Covers |
+|------|--------|
+| `resilience-stress.md` | Bounded baseline stress harness: predeclared host guards, scenarios, RSS/FD/thread/disk/latency ceilings, pass/fail exit codes and what remains maintainer-agreed before the final 24h qualification |
+
 ## Domains
 
 | File | Covers |
