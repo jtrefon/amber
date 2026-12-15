@@ -17,13 +17,13 @@ namespace agent_test {
 
 // One scripted response (or failure) served by FakeLLMClient.
 struct FakeReply {
-    std::string content;             // assistant text (may be empty)
-    json tool_calls = json::array(); // assistant tool_calls
-    std::string error;               // non-empty -> throw instead of replying
-    bool retryable = true;           // ApiError.retryable when throwing
-    long status = 0;                 // ApiError.status; 0 = 503/401 by retryable
-    long retry_after_ms = 0;         // ApiError.retry_after_ms
-    long prompt_tokens = 0;          // stats.prompt_tokens for this reply
+    std::string content;                           // assistant text (may be empty)
+    agent::json tool_calls = agent::json::array(); // assistant tool_calls
+    std::string error;                             // non-empty -> throw instead of replying
+    bool retryable = true;                         // ApiError.retryable when throwing
+    long status = 0;                               // ApiError.status; 0 = 503/401 by retryable
+    long retry_after_ms = 0;                       // ApiError.retry_after_ms
+    long prompt_tokens = 0;                        // stats.prompt_tokens for this reply
     long completion_tokens = 0;
     long cache_read_tokens = -1;   // stats.cache_read_tokens
     long cache_write_tokens = -1;  // stats.cache_write_tokens
@@ -102,13 +102,13 @@ public:
 };
 
 // Build an assistant message carrying one tool call.
-inline agent::Message tool_call_msg(const std::string& fn, const json& args,
+inline agent::Message tool_call_msg(const std::string& fn, const agent::json& args,
                                     const std::string& id = "call_1") {
     agent::Message m;
     m.role = "assistant";
-    m.tool_calls = json::array({{{"id", id},
-                                 {"type", "function"},
-                                 {"function", {{"name", fn}, {"arguments", args.dump()}}}}});
+    m.tool_calls = agent::json::array({{{"id", id},
+                                        {"type", "function"},
+                                        {"function", {{"name", fn}, {"arguments", args.dump()}}}}});
     return m;
 }
 
