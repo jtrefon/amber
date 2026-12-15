@@ -34,6 +34,7 @@ enum class DomainStatus {
     Invalid,
     Refused,
     Stale,
+    Unavailable,
 };
 
 // Invalid means the caller supplied malformed input, Refused means the request
@@ -49,6 +50,7 @@ struct DomainResult {
     static DomainResult invalid(std::string reason);
     static DomainResult refused(std::string reason);
     static DomainResult stale(std::string reason);
+    static DomainResult unavailable(std::string reason);
 };
 
 // Conservative first-slice ceilings. They bound admission in the domain; R3
