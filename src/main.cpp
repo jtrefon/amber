@@ -20,6 +20,7 @@
 #include <agent/exit_ready.h>
 #include <agent/log_retention.h>
 #include <agent/session.h>
+#include <agent/support_bundle.h>
 #include <agent/version.h>
 #include "agent/research_cli.h"
 #include "agent/private_file.h"
@@ -61,6 +62,8 @@ void print_usage(const char* prog) {
               << "                     Exit 3 when tasks are still running (default 0).\n"
               << "  skills <verb>      Find, install, update and remove skills (run\n"
               << "                     'amber-cli skills' for the verb list; --json supported)\n"
+              << "  --support-bundle DIR\n"
+              << "                     Write a redacted local diagnostic bundle to DIR and exit\n"
               << "  update             Upgrade the installed package with the system package\n"
               << "                     manager, or with --print, show the command\n"
               << "  --system FILE      System prompt markdown file\n"
@@ -1116,9 +1119,18 @@ int run_research_surface(int argc, char** argv) {
     return agent::run_research_cli(args, std::cout, std::cerr);
 }
 
+int run_support_bundle_surface(int argc, char** argv) {
+    if (argc <= 1 || std::string(argv[1]) != "--support-bundle")
+        return -1;
+    const std::vector<std::string> args(argv + 2, argv + argc);
+    return agent::run_support_bundle_cli(args, std::cout, std::cerr, agent::SupportBundleOptions{});
+}
+
 // Surfaces that own the whole invocation, each parsing argv itself. They answer
 // before any config is loaded, and -1 means this is an ordinary agent run.
 int run_subcommands(int argc, char** argv) {
+    if (const int rc = run_support_bundle_surface(argc, argv); rc >= 0)
+        return rc;
     if (const int rc = run_update_surface(argc, argv); rc >= 0)
         return rc;
     if (const int rc = run_research_surface(argc, argv); rc >= 0)
