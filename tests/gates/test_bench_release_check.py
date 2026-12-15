@@ -11,7 +11,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from harness import load
+from harness import REPO_ROOT, load
 
 gate = load("bench_release_check")
 
@@ -53,6 +53,37 @@ def manifest_entry(i, source_sha="b" * 64, inputs_sha="c" * 64):
             "source_sha256": source_sha, "inputs_sha256": inputs_sha}
 
 
+def effective_config(model="qwen38-27b-mtp", profile="qwen38-27b-mtp", provider="local",
+                     temperature=0.2, thinking="on", thinking_budget=16384,
+                     reasoning_effort="off", task_policy="join 30000ms"):
+    return {
+        "provider": provider,
+        "model": model,
+        "profile": profile,
+        "parameters": {
+            "temperature": temperature,
+            "thinking": thinking,
+            "thinking_budget": thinking_budget,
+            "reasoning_effort": reasoning_effort,
+            "task_policy": task_policy,
+        },
+    }
+
+
+def expected_manifest_for(data):
+    """The independently generated expected manifest for a gate artifact."""
+    if not isinstance(data, dict):
+        return {}
+    manifest = json.loads(json.dumps(data.get("corpus", {})))
+    build = data.get("build")
+    if isinstance(build, dict):
+        manifest["build"] = json.loads(json.dumps(build))
+        manifest["expected_revision"] = build.get("source_revision", "")
+    if "effective_config" in data:
+        manifest["effective_config"] = json.loads(json.dumps(data["effective_config"]))
+    return manifest
+
+
 def corpus_digest(entries):
     import hashlib
     canonical = json.dumps(entries, sort_keys=True, separators=(",", ":"))
@@ -73,7 +104,8 @@ def corpus_manifest(entries, engine="0.8.8", binary_sha="a" * 64):
 def artifact(engine="0.8.8", model="qwen38-27b-mtp", profile="qwen38-27b-mtp",
              score=800.0, scenarios=49, failed=(), mode="live", token_scale=1.0,
              calls=1, wall_ms=1000, ttft_ms=100, compaction=0, failure="scenario failed",
-             row_score=90.0, legacy=False, attempts=None, manifest=None, build=None):
+             row_score=90.0, legacy=False, attempts=None, manifest=None, build=None,
+             config=None):
     rows = []
     for i in range(scenarios):
         prompt = int(100 * token_scale)
@@ -121,6 +153,7 @@ def artifact(engine="0.8.8", model="qwen38-27b-mtp", profile="qwen38-27b-mtp",
     }
     if not legacy:
         out["schema_version"] = 3
+        out["provider"] = "local"
         if manifest is None:
             out["corpus"] = corpus_manifest([manifest_entry(i) for i in range(scenarios)],
                                             engine=engine)
@@ -134,10 +167,14 @@ def artifact(engine="0.8.8", model="qwen38-27b-mtp", profile="qwen38-27b-mtp",
                 "source_revision": "e" * 40,
                 "source_dirty": False,
                 "source_observed": True,
+                "compiled_revision": "e" * 40,
+                "binary_matches_checkout": True,
                 "attestation": "binary-digest",
             }
         else:
             out["build"] = build
+        out["effective_config"] = (config if config is not None else
+                                   effective_config(model=model, profile=profile))
     return out
 
 
@@ -179,7 +216,8 @@ class CostBands(unittest.TestCase):
         previous_dir = self.f.write("previous", "old.json", previous)
         kwargs.setdefault(
             "expected_manifest",
-            str(Path(self.f.write("current", "corpus_manifest.json", current["corpus"]))
+            str(Path(self.f.write("current", "corpus_manifest.json",
+                                  expected_manifest_for(current)))
                 / "corpus_manifest.json"),
         )
         kwargs.setdefault("min_scenarios", 2)
@@ -264,7 +302,7 @@ class CostBands(unittest.TestCase):
     def test_no_previous_fails_closed(self):
         data = artifact(scenarios=3)
         directory = self.f.write("current", "run.json", data)
-        manifest = self.f.write("current", "corpus_manifest.json", data["corpus"])
+        manifest = self.f.write("current", "corpus_manifest.json", expected_manifest_for(data))
         report = gate.check(directory, "0.8.8", min_scenarios=2,
                             expected_manifest=str(Path(manifest) / "corpus_manifest.json"))
         self.assertEqual(report.code, 1, "\n".join(report.lines))
@@ -311,7 +349,8 @@ class ReleaseGate(unittest.TestCase):
         current = self.f.write("current", "run.json", results)
         kwargs.setdefault(
             "expected_manifest",
-            str(Path(self.f.write("current", "corpus_manifest.json", results["corpus"]))
+            str(Path(self.f.write("current", "corpus_manifest.json",
+                                  expected_manifest_for(results)))
                 / "corpus_manifest.json"),
         )
         kwargs.setdefault("min_scenarios", 2)
@@ -546,7 +585,7 @@ class AttemptEvidence(unittest.TestCase):
         kwargs.setdefault(
             "expected_manifest",
             str(Path(self.f.write("current", "corpus_manifest.json",
-                                  current.get("corpus", {}))) / "corpus_manifest.json"),
+                                  expected_manifest_for(current))) / "corpus_manifest.json"),
         )
         kwargs.setdefault("min_scenarios", 2)
         kwargs.setdefault("comparable_floor", 2)
@@ -696,7 +735,7 @@ class CorpusProvenance(unittest.TestCase):
         return gate.check(current_dir, "0.8.8", **kwargs)
 
     def expected(self, current, mutate=None):
-        manifest = json.loads(json.dumps(current["corpus"]))
+        manifest = expected_manifest_for(current)
         if mutate:
             mutate(manifest)
         return str(Path(self.f.write("expected", "corpus_manifest.json", manifest))
@@ -811,6 +850,294 @@ class CorpusProvenance(unittest.TestCase):
         report = self.check(data, artifact(legacy=True, scenarios=3))
         self.assertEqual(report.code, 1)
         self.assertIn("legacy", "\n".join(report.lines).lower())
+
+
+class EffectiveConfigBinding(unittest.TestCase):
+    """The artifact's effective non-secret config is bound to the expected manifest."""
+
+    def setUp(self):
+        self.f = Fixture(self.id().rsplit(".", 1)[-1])
+
+    def tearDown(self):
+        self.f.cleanup()
+
+    def run_check(self, data, expected=None, **kwargs):
+        current = self.f.write("current", "run.json", data)
+        if expected is None:
+            expected = expected_manifest_for(data)
+        manifest = str(Path(self.f.write("expected", "corpus_manifest.json", expected))
+                       / "corpus_manifest.json")
+        kwargs.setdefault("min_scenarios", 2)
+        kwargs.setdefault("comparable_floor", 2)
+        kwargs.setdefault("initial_baseline", True)
+        return gate.check(current, "0.8.8", expected_manifest=manifest, **kwargs)
+
+    def test_missing_effective_config_is_rejected(self):
+        data = artifact(scenarios=3)
+        data.pop("effective_config")
+        report = self.run_check(data)
+        self.assertEqual(report.code, 1)
+        self.assertIn("effective config", "\n".join(report.lines).lower())
+
+    def test_effective_config_must_match_the_expected_manifest(self):
+        mutations = {
+            "provider": lambda c: c.__setitem__("provider", "cloud"),
+            "model": lambda c: c.__setitem__("model", "other-model"),
+            "profile": lambda c: c.__setitem__("profile", "other-profile"),
+            "temperature": lambda c: c["parameters"].__setitem__("temperature", 0.9),
+            "thinking": lambda c: c["parameters"].__setitem__("thinking", "off"),
+            "thinking_budget": lambda c: c["parameters"].__setitem__("thinking_budget", 8192),
+            "reasoning_effort": lambda c: c["parameters"].__setitem__("reasoning_effort", "high"),
+            "task_policy": lambda c: c["parameters"].__setitem__("task_policy", "join 1ms"),
+        }
+        for name, mutate in mutations.items():
+            with self.subTest(field=name):
+                data = artifact(scenarios=3)
+                mutate(data["effective_config"])
+                expected = expected_manifest_for(artifact(scenarios=3))
+                report = self.run_check(data, expected)
+                text = "\n".join(report.lines).lower()
+                self.assertEqual(report.code, 1, text)
+                self.assertIn("effective config", text)
+
+    def test_effective_config_shape_is_strict(self):
+        mutations = [
+            lambda c: c.pop("provider"),
+            lambda c: c.__setitem__("provider", ""),
+            lambda c: c.__setitem__("provider", 7),
+            lambda c: c.__setitem__("model", ""),
+            lambda c: c.__setitem__("profile", 3),
+            lambda c: c.__setitem__("parameters", []),
+            lambda c: c["parameters"].pop("thinking"),
+            lambda c: c["parameters"].__setitem__("temperature", True),
+            lambda c: c["parameters"].__setitem__("temperature", -1),
+            lambda c: c["parameters"].__setitem__("thinking", "maybe"),
+            lambda c: c["parameters"].__setitem__("thinking_budget", 0),
+            lambda c: c["parameters"].__setitem__("thinking_budget", -1),
+            lambda c: c["parameters"].__setitem__("thinking_budget", True),
+            lambda c: c["parameters"].__setitem__("reasoning_effort", ""),
+            lambda c: c["parameters"].__setitem__("task_policy", 4),
+            lambda c: c["parameters"].__setitem__("extra", "x"),
+            lambda c: c.__setitem__("extra", "x"),
+        ]
+        for index, mutate in enumerate(mutations):
+            with self.subTest(index=index):
+                data = artifact(scenarios=3)
+                mutate(data["effective_config"])
+                report = self.run_check(data, expected_manifest_for(data))
+                text = "\n".join(report.lines).lower()
+                self.assertEqual(report.code, 1, text)
+                self.assertIn("effective config", text)
+
+    def test_unset_thinking_budget_is_null_not_zero_and_matches(self):
+        data = artifact(scenarios=3, config=effective_config(thinking_budget=None))
+        report = self.run_check(data)
+        self.assertEqual(report.code, 0, "\n".join(report.lines))
+
+    def test_secret_bearing_fields_are_refused(self):
+        data = artifact(scenarios=3)
+        data["effective_config"]["api_key"] = "sk-secret"
+        report = self.run_check(data, expected_manifest_for(artifact(scenarios=3)))
+        self.assertEqual(report.code, 1)
+        self.assertIn("secret", "\n".join(report.lines).lower())
+
+        data = artifact(scenarios=3)
+        data["effective_config"]["parameters"]["token"] = "sk-secret"
+        report = self.run_check(data, expected_manifest_for(artifact(scenarios=3)))
+        self.assertEqual(report.code, 1)
+        self.assertIn("secret", "\n".join(report.lines).lower())
+
+        data = artifact(scenarios=3)
+        data["effective_config"]["api_base"] = "https://gateway.example/v1"
+        report = self.run_check(data, expected_manifest_for(artifact(scenarios=3)))
+        self.assertEqual(report.code, 1)
+
+        data = artifact(scenarios=3)
+        data["api_key"] = "sk-secret"
+        report = self.run_check(data, expected_manifest_for(data))
+        self.assertEqual(report.code, 1)
+        self.assertIn("secret", "\n".join(report.lines).lower())
+
+    def test_expected_manifest_secret_field_is_refused(self):
+        data = artifact(scenarios=3)
+        expected = expected_manifest_for(data)
+        expected["effective_config"]["api_key"] = "sk-secret"
+        report = self.run_check(data, expected)
+        self.assertEqual(report.code, 1)
+        self.assertIn("secret", "\n".join(report.lines).lower())
+
+    def test_flat_identity_must_agree_with_effective_config(self):
+        data = artifact(scenarios=3)
+        data["model"] = "other-model"
+        report = self.run_check(data, expected_manifest_for(artifact(scenarios=3)))
+        self.assertEqual(report.code, 1)
+        self.assertIn("effective config", "\n".join(report.lines).lower())
+
+
+class ExpectedManifestProvenance(unittest.TestCase):
+    """The expected manifest binds build identity, not just the corpus."""
+
+    def setUp(self):
+        self.f = Fixture(self.id().rsplit(".", 1)[-1])
+
+    def tearDown(self):
+        self.f.cleanup()
+
+    def run_check(self, data, expected=None, **kwargs):
+        current = self.f.write("current", "run.json", data)
+        if expected is None:
+            expected = expected_manifest_for(data)
+        manifest = str(Path(self.f.write("expected", "corpus_manifest.json", expected))
+                       / "corpus_manifest.json")
+        kwargs.setdefault("min_scenarios", 2)
+        kwargs.setdefault("comparable_floor", 2)
+        kwargs.setdefault("initial_baseline", True)
+        return gate.check(current, "0.8.8", expected_manifest=manifest, **kwargs)
+
+    def test_stale_binary_built_from_another_revision_is_rejected(self):
+        data = artifact(scenarios=3)
+        data["build"]["compiled_revision"] = "f" * 40
+        data["build"]["binary_matches_checkout"] = False
+        report = self.run_check(data, expected_manifest_for(data))
+        text = "\n".join(report.lines).lower()
+        self.assertEqual(report.code, 1, text)
+        self.assertIn("compiled", text)
+
+    def test_binary_matches_checkout_must_be_true(self):
+        data = artifact(scenarios=3)
+        data["build"]["binary_matches_checkout"] = False
+        report = self.run_check(data, expected_manifest_for(data))
+        self.assertEqual(report.code, 1)
+        self.assertIn("binary", "\n".join(report.lines).lower())
+
+    def test_malformed_source_or_compiled_revision_is_rejected(self):
+        for key, value in (("source_revision", ""), ("source_revision", "abc"),
+                           ("source_revision", "e" * 39), ("compiled_revision", ""),
+                           ("compiled_revision", "not-a-revision")):
+            with self.subTest(key=key, value=value):
+                data = artifact(scenarios=3)
+                data["build"][key] = value
+                report = self.run_check(data, expected_manifest_for(data))
+                self.assertEqual(report.code, 1)
+
+    def test_expected_revision_mismatch_is_rejected(self):
+        data = artifact(scenarios=3)
+        expected = expected_manifest_for(data)
+        expected["expected_revision"] = "f" * 40
+        expected["build"]["source_revision"] = "f" * 40
+        expected["build"]["compiled_revision"] = "f" * 40
+        report = self.run_check(data, expected)
+        text = "\n".join(report.lines).lower()
+        self.assertEqual(report.code, 1, text)
+        self.assertIn("revision", text)
+
+    def test_cli_expected_revision_mismatch_is_rejected(self):
+        data = artifact(scenarios=3)
+        report = self.run_check(data, expected_revision="f" * 40)
+        text = "\n".join(report.lines).lower()
+        self.assertEqual(report.code, 1, text)
+        self.assertIn("revision", text)
+
+    def test_expected_manifest_requires_build_revision_and_effective_config(self):
+        for key in ("build", "expected_revision", "effective_config"):
+            with self.subTest(key=key):
+                data = artifact(scenarios=3)
+                expected = expected_manifest_for(data)
+                expected.pop(key)
+                report = self.run_check(data, expected)
+                self.assertEqual(report.code, 1)
+
+    def test_expected_manifest_build_must_be_clean_and_match(self):
+        mutations = [
+            lambda b: b.__setitem__("source_dirty", True),
+            lambda b: b.__setitem__("source_observed", False),
+            lambda b: b.__setitem__("attestation", "none"),
+            lambda b: b.__setitem__("compiled_revision", "f" * 40),
+            lambda b: b.__setitem__("binary_matches_checkout", False),
+            lambda b: b.__setitem__("binary_sha256", "f" * 64),
+            lambda b: b.__setitem__("engine_version", "0.8.7"),
+        ]
+        for index, mutate in enumerate(mutations):
+            with self.subTest(index=index):
+                data = artifact(scenarios=3)
+                expected = expected_manifest_for(data)
+                mutate(expected["build"])
+                report = self.run_check(data, expected)
+                self.assertEqual(report.code, 1, "\n".join(report.lines))
+
+
+class ReleaseWorkflowEnforcement(unittest.TestCase):
+    """The policy is enforced by the checked-in workflow and Makefile, not only CLI."""
+
+    def test_makefile_forwards_initial_baseline_to_the_gate_not_the_generator(self):
+        path = Path(REPO_ROOT) / "Makefile.in"
+        lines = path.read_text(encoding="utf-8").splitlines()
+
+        def recipe(target):
+            out = []
+            inside = False
+            for line in lines:
+                if line.startswith(target + ":"):
+                    inside = True
+                    continue
+                if inside:
+                    if line.startswith("\t"):
+                        out.append(line)
+                    elif line.strip() == "" or line.startswith("#"):
+                        continue
+                    else:
+                        break
+            return "\n".join(out)
+
+        release_recipe = recipe("bench-release-check")
+        self.assertIn("bench_release_check.py", release_recipe)
+        self.assertIn("--initial-baseline", release_recipe)
+        self.assertIn("$(if $(BENCH_INITIAL_BASELINE)", release_recipe)
+        manifest_recipe = recipe("bench-expected-manifest")
+        self.assertIn("bench_expected_manifest.py", manifest_recipe)
+        self.assertNotIn("--initial-baseline", manifest_recipe)
+
+    def test_release_workflow_invokes_the_fail_closed_gate(self):
+        text = (Path(REPO_ROOT) / ".github" / "workflows" / "release.yml").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("make bench-release-check", text)
+        self.assertIn("CHANGED_PATHS=/tmp/release-changed.txt", text)
+        self.assertIn('args+=("BENCH_INITIAL_BASELINE=1")', text)
+        self.assertIn('if [[ "${{ inputs.initial_baseline }}" == "true" ]]', text)
+        self.assertRegex(text, r"initial_baseline:\n(?:.*\n){0,4}\s+default: false")
+
+    def test_gate_main_defaults_the_expected_manifest_beside_the_artifact(self):
+        import contextlib
+        import io
+
+        root = self.f.root
+        (root / "version.txt").write_text("0.8.8\n", encoding="utf-8")
+        release_dir = root / "bench" / "results" / "releases" / "0.8.8"
+        release_dir.mkdir(parents=True)
+        data = artifact(scenarios=3)
+        (release_dir / "run.json").write_text(json.dumps(data), encoding="utf-8")
+        manifest = release_dir / "corpus_manifest.json"
+        manifest.write_text(json.dumps(expected_manifest_for(data)), encoding="utf-8")
+        argv = ["--root", str(root), "--min-scenarios", "2", "--comparable-floor", "0",
+                "--initial-baseline"]
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = gate.main(argv)
+        self.assertEqual(code, 0, out.getvalue())
+
+        manifest.unlink()
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = gate.main(argv)
+        self.assertEqual(code, 1, out.getvalue())
+        self.assertIn("expected corpus manifest", out.getvalue().lower())
+
+    def setUp(self):
+        self.f = Fixture(self.id().rsplit(".", 1)[-1])
+
+    def tearDown(self):
+        self.f.cleanup()
 
 
 if __name__ == "__main__":
