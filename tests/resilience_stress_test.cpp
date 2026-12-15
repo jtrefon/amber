@@ -277,7 +277,9 @@ TEST(stress_ceilings_validate_bounds_and_refuse_unbounded_values) {
     bad = ceilings;
     bad.max_scratch_mib = 0;
     expect_error(bad, "max_scratch_mib");
-    ASSERT_FALSE(agent::stress::validate_ceilings(ceilings, policy, nullptr));
+    bad = ceilings;
+    bad.steps = 0;
+    ASSERT_FALSE(agent::stress::validate_ceilings(bad, policy, nullptr));
 }
 
 TEST(stress_latency_summary_orders_and_bounds_samples) {
