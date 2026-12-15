@@ -236,38 +236,14 @@ void apply_hermetic_defaults(agent::Config& cfg, const Scenario& s) {
 }
 
 agent::Config build_run_config(const Scenario& s, const RunOptions& opts) {
-    agent::Config cfg;
     if (opts.live) {
-        // The configuration the user actually runs: the provider selected in
-        // the global config owns the endpoint and the key, and a repository's
-        // amber.conf is a base layer that cannot redirect that traffic. Loading
-        // the project file directly (as this used to) sent a live run at the
-        // repository's fallback endpoint -- 127.0.0.1 for this project -- while
-        // every host was talking to the configured provider.
-        const agent::GlobalConfig global = agent::apply_global_selection(cfg);
-        if (fs::is_regular_file("amber.conf"))
-            cfg.load_workspace_defaults("amber.conf");
-        agent::apply_global_model(cfg, global);
-        cfg.apply_environment();
-        if (!opts.model.empty()) {
-            cfg.model = opts.model;
-            cfg.model_explicit = true;
-        }
-        if (opts.temperature >= 0)
-            cfg.temperature = opts.temperature;
-        if (!opts.thinking.empty())
-            cfg.thinking = opts.thinking;
-        if (opts.thinking_budget >= 0)
-            cfg.thinking_budget = opts.thinking_budget;
-        if (cfg.system_prompt_path.empty())
-            cfg.system_prompt_path = agent::resolve_data_path("prompts/system.md", nullptr);
-        if (cfg.tools_prompt_path.empty())
-            cfg.tools_prompt_path = agent::resolve_data_path("prompts/tools.md", nullptr);
         // Mirror the CLI (src/main.cpp): fill model/context from the server when
         // the user did not set them explicitly.
+        agent::Config cfg = resolve_live_config(opts);
         agent::apply_server_autodetect(cfg);
         return cfg;
     }
+    agent::Config cfg;
     apply_hermetic_defaults(cfg, s);
     cfg.system_prompt_path = agent::resolve_data_path("prompts/system.md", nullptr);
     cfg.tools_prompt_path = agent::resolve_data_path("prompts/tools.md", nullptr);
@@ -932,17 +908,8 @@ bool start_scenario_host(const Scenario& s, const RunOptions& opts, RunHost& hos
     }
     // The effective, non-secret host configuration. URL userinfo is stripped:
     // a credential in an endpoint must never reach a stored report.
-    if (meta.provider.empty())
-        meta.provider = host.cfg.provider_name;
-    if (meta.api_base.empty())
-        meta.api_base = redact_url_credentials(host.cfg.api_base);
-    if (meta.temperature.empty()) {
-        meta.temperature = [&]() {
-            std::ostringstream value;
-            value << host.cfg.temperature;
-            return value.str();
-        }();
-    }
+    if (!meta.config_recorded)
+        record_effective_config(meta, host.cfg);
     // MCP servers connect off the host thread; a scenario that calls one must
     // see the tool set before its first turn, so wait for the worker here.
     if (auto* mcp = agent::plugins::mcp_plugin_from(host.plugins))
@@ -1075,6 +1042,47 @@ bool scenario_is_runnable(const Scenario& s, const RunOptions& opts, ScenarioRep
 }
 
 } // namespace
+
+agent::Config resolve_live_config(const RunOptions& opts) {
+    // The configuration the user actually runs: the provider selected in the
+    // global config owns the endpoint and the key, and a repository's
+    // amber.conf is a base layer that cannot redirect that traffic.
+    agent::Config cfg;
+    const agent::GlobalConfig global = agent::apply_global_selection(cfg);
+    if (fs::is_regular_file("amber.conf"))
+        cfg.load_workspace_defaults("amber.conf");
+    agent::apply_global_model(cfg, global);
+    cfg.apply_environment();
+    if (!opts.model.empty()) {
+        cfg.model = opts.model;
+        cfg.model_explicit = true;
+    }
+    if (opts.temperature >= 0)
+        cfg.temperature = opts.temperature;
+    if (!opts.thinking.empty())
+        cfg.thinking = opts.thinking;
+    if (opts.thinking_budget >= 0)
+        cfg.thinking_budget = opts.thinking_budget;
+    if (cfg.system_prompt_path.empty())
+        cfg.system_prompt_path = agent::resolve_data_path("prompts/system.md", nullptr);
+    if (cfg.tools_prompt_path.empty())
+        cfg.tools_prompt_path = agent::resolve_data_path("prompts/tools.md", nullptr);
+    return cfg;
+}
+
+void record_effective_config(RunMeta& meta, const agent::Config& cfg) {
+    meta.provider = cfg.provider_name;
+    meta.model = cfg.model;
+    meta.reasoning = cfg.thinking;
+    meta.reasoning_effort = cfg.reasoning_effort;
+    meta.thinking_budget = cfg.thinking_budget;
+    meta.temperature_number = cfg.temperature;
+    std::ostringstream value;
+    value << cfg.temperature;
+    meta.temperature = value.str();
+    meta.api_base = redact_url_credentials(cfg.api_base);
+    meta.config_recorded = true;
+}
 
 bool scenario_runnable(const Scenario& s, const RunOptions& opts, std::string& reason) {
     if (s.hermetic_only && opts.live) {

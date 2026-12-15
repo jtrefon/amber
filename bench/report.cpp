@@ -2,6 +2,7 @@
 #include "bench/report.h"
 
 #include <cmath>
+#include <cstdlib>
 #include <filesystem>
 #include <iomanip>
 #include <limits>
@@ -502,9 +503,37 @@ agent::json build_provenance_json(const BuildProvenance& b) {
     return json_build(b);
 }
 
+agent::json effective_config_json(const RunMeta& meta) {
+    double temperature = 0.2;
+    if (meta.temperature_number >= 0) {
+        temperature = meta.temperature_number;
+    } else if (!meta.temperature.empty()) {
+        char* end = nullptr;
+        const double parsed = std::strtod(meta.temperature.c_str(), &end);
+        if (end != meta.temperature.c_str() && std::isfinite(parsed))
+            temperature = parsed;
+    }
+    agent::json budget =
+        meta.thinking_budget > 0 ? agent::json(meta.thinking_budget) : agent::json(nullptr);
+    agent::json parameters = {
+        {"temperature", temperature},
+        {"thinking", meta.reasoning.empty() ? "auto" : meta.reasoning},
+        {"thinking_budget", std::move(budget)},
+        {"reasoning_effort", meta.reasoning_effort.empty() ? "off" : meta.reasoning_effort},
+        {"task_policy", meta.task_policy},
+    };
+    return {
+        {"provider", meta.provider},
+        {"model", meta.model},
+        {"profile", meta.profile},
+        {"parameters", std::move(parameters)},
+    };
+}
+
 agent::json json_meta(const RunMeta& meta) {
     agent::json out = agent::json::object();
-    out["schema_version"] = meta.schema_version > 0 ? meta.schema_version : 3;
+    const int schema = meta.schema_version > 0 ? meta.schema_version : 3;
+    out["schema_version"] = schema;
     out["run_id"] = meta.run_id;
     out["mode"] = meta.mode;
     out["profile"] = meta.profile;
@@ -516,6 +545,8 @@ agent::json json_meta(const RunMeta& meta) {
     out["provider"] = meta.provider;
     out["api_base"] = public_endpoint(meta.api_base);
     out["temperature"] = meta.temperature;
+    if (schema >= 3)
+        out["effective_config"] = effective_config_json(meta);
     out["build"] = json_build(meta.build);
     agent::json plugs = agent::json::array();
     for (const auto& p : meta.plugins) {
@@ -1126,6 +1157,29 @@ void parse_build(const agent::json& j, BuildProvenance& b) {
     b.attestation = j.value("attestation", "none");
 }
 
+void parse_effective_config(const agent::json& j, RunMeta& meta) {
+    if (!j.is_object())
+        return;
+    meta.provider = j.value("provider", meta.provider);
+    meta.model = j.value("model", meta.model);
+    meta.profile = j.value("profile", meta.profile);
+    if (!j.contains("parameters") || !j["parameters"].is_object())
+        return;
+    const agent::json& p = j["parameters"];
+    if (p.contains("temperature") && p["temperature"].is_number())
+        meta.temperature_number = p["temperature"].get<double>();
+    if (p.contains("thinking") && p["thinking"].is_string())
+        meta.reasoning = p["thinking"].get<std::string>();
+    if (p.contains("thinking_budget")) {
+        if (p["thinking_budget"].is_number_integer())
+            meta.thinking_budget = p["thinking_budget"].get<int>();
+        else if (p["thinking_budget"].is_null())
+            meta.thinking_budget = -1;
+    }
+    meta.reasoning_effort = p.value("reasoning_effort", meta.reasoning_effort);
+    meta.task_policy = p.value("task_policy", meta.task_policy);
+}
+
 void parse_run_meta(const agent::json& j, RunMeta& meta) {
     // A re-render keeps its original schema: a legacy file must never be
     // upgraded into evidence a release gate could mistake for schema 3.
@@ -1141,6 +1195,8 @@ void parse_run_meta(const agent::json& j, RunMeta& meta) {
     meta.provider = j.value("provider", "");
     meta.api_base = j.value("api_base", "");
     meta.temperature = j.value("temperature", "");
+    if (j.contains("effective_config"))
+        parse_effective_config(j["effective_config"], meta);
     if (j.contains("build"))
         parse_build(j["build"], meta.build);
     if (j.contains("corpus") && j["corpus"].is_object())
