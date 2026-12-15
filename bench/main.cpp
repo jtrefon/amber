@@ -914,9 +914,23 @@ int cmd_manifest(const CliOptions& args) {
         return 1;
     }
     bench::RunMeta meta = build_run_meta(args, opts);
+    agent::Config cfg;
+    if (opts.live) {
+        cfg = bench::resolve_live_config(opts);
+    } else {
+        cfg.model = opts.model.empty() ? "fake" : opts.model;
+        if (opts.temperature >= 0)
+            cfg.temperature = opts.temperature;
+        if (!opts.thinking.empty())
+            cfg.thinking = opts.thinking;
+        if (opts.thinking_budget >= 0)
+            cfg.thinking_budget = opts.thinking_budget;
+    }
+    bench::record_effective_config(meta, cfg);
     agent::json manifest =
         bench::corpus_manifest(*selection, agent::kVersion, meta.build.binary_sha256);
     manifest["build"] = bench::build_provenance_json(meta.build);
+    manifest["effective_config"] = bench::effective_config_json(meta);
     if (!args.out_file.empty()) {
         std::ofstream out(args.out_file);
         out << manifest.dump(2) << "\n";
