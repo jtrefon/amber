@@ -19,6 +19,7 @@
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <iterator>
 #include <limits>
 #include <map>
 #include <optional>
@@ -1155,6 +1156,12 @@ void write_envelope(const fs::path& path, const nlohmann::json& payload) {
     std::ofstream(path) << body.dump();
 }
 
+nlohmann::json read_envelope_payload(const fs::path& path) {
+    std::ifstream in(path);
+    const std::string bytes((std::istreambuf_iterator<char>(in)), {});
+    return nlohmann::json::parse(bytes).at("payload");
+}
+
 nlohmann::json binding_payload(const std::string& research_id, const std::string& attempt_id,
                                const std::string& leg_id, std::uint32_t revision,
                                const std::string& task_id, const std::string& owner_id) {
@@ -1393,6 +1400,78 @@ TEST(research_attempt_ledger_settle_attempt_is_idempotent) {
     fs::remove_all(corrupt_root);
 }
 
+TEST(research_attempt_ledger_storage_and_result_payload_edges) {
+    const std::optional<ResearchSession> session = executing_fixture();
+    ASSERT_TRUE(session.has_value());
+
+    const fs::path blocked_root = host_root("ledger-dir-blocked");
+    fs::create_directories(blocked_root / "res-cache-prefill");
+    std::ofstream(blocked_root / "res-cache-prefill" / "attempts") << "file";
+    AttemptLedger blocked(blocked_root);
+    ASSERT_TRUE(blocked.reserve(*session, host_intent("leg-baseline", "attempt-1"), {}, 0).status ==
+                DomainStatus::Refused);
+    fs::remove_all(blocked_root);
+
+    const fs::path root = host_root("ledger-accounting");
+    const fs::path dir = root / "res-cache-prefill" / "attempts";
+    AttemptLedger ledger(root);
+    ASSERT_TRUE(ledger.reserve(*session, host_intent("leg-baseline", "attempt-1"), {}, 0).ok());
+    AttemptAccounting accounting;
+    accounting.task_id = "task_7";
+    accounting.retryable = false;
+    accounting.usage_known = true;
+    accounting.prompt_tokens = 11;
+    accounting.completion_tokens = 7;
+    accounting.artifact_path = "artifacts/result.txt";
+    accounting.reason = "stopped";
+    accounting.summary = "observed output";
+    ASSERT_TRUE(
+        ledger.settle_attempt("res-cache-prefill", "attempt-1", AttemptOutcome::Refused, accounting)
+            .ok());
+    ASSERT_TRUE(
+        ledger.settle_attempt("res-cache-prefill", "attempt-1", AttemptOutcome::Refused, accounting)
+            .ok());
+    const auto record = record_of(root, "attempt-1");
+    ASSERT_TRUE(record.has_value());
+    ASSERT_TRUE(record->outcome == AttemptOutcome::Refused);
+    ASSERT_FALSE(record->retryable);
+    ASSERT_TRUE(record->usage_known);
+    ASSERT_EQ(record->prompt_tokens, 11u);
+    ASSERT_EQ(record->completion_tokens, 7u);
+    ASSERT_EQ(record->artifact_path, std::string("artifacts/result.txt"));
+    ASSERT_EQ(record->reason, std::string("stopped"));
+    const nlohmann::json stored = read_envelope_payload(dir / "attempt-1.result.json");
+    ASSERT_EQ(stored["summary"], nlohmann::json("observed output"));
+    ASSERT_TRUE(stored["usage_known"].get<bool>());
+    ASSERT_EQ(stored["prompt_tokens"], nlohmann::json(11));
+    ASSERT_EQ(stored["completion_tokens"], nlohmann::json(7));
+    fs::remove_all(root);
+
+    const fs::path old_result_root = host_root("ledger-old-result");
+    AttemptLedger old_result(old_result_root);
+    ASSERT_TRUE(old_result.reserve(*session, host_intent("leg-baseline", "attempt-2"), {}, 0).ok());
+    write_envelope(old_result_root / "res-cache-prefill" / "attempts" / "attempt-2.result.json",
+                   {{"attempt_id", "attempt-2"}, {"succeeded", false}});
+    ASSERT_TRUE(
+        old_result.settle_attempt("res-cache-prefill", "attempt-2", AttemptOutcome::Failed, {})
+            .status == DomainStatus::Refused);
+    fs::remove_all(old_result_root);
+
+    const fs::path binding_root = host_root("ledger-binding-empty");
+    AttemptLedger binding(binding_root);
+    ASSERT_TRUE(binding.reserve(*session, host_intent("leg-baseline", "attempt-3"), {}, 0).ok());
+    const fs::path binding_path =
+        binding_root / "res-cache-prefill" / "attempts" / "attempt-3.binding.json";
+    write_envelope(binding_path, binding_payload("res-cache-prefill", "attempt-3", "leg-baseline",
+                                                 1, "task_7", "window-1"));
+    ASSERT_TRUE(binding.bind("res-cache-prefill", "attempt-3", "task_7", "window-1").ok());
+    write_envelope(binding_path, binding_payload("res-cache-prefill", "attempt-3", "leg-baseline",
+                                                 1, "", "window-1"));
+    ASSERT_TRUE(binding.bind("res-cache-prefill", "attempt-3", "task_7", "window-1").status ==
+                DomainStatus::Refused);
+    fs::remove_all(binding_root);
+}
+
 TEST(research_attempt_budget_uses_recorded_usage_or_keeps_reserve) {
     const fs::path root = host_root("budget-edges");
     const fs::path dir = root / "res-cache-prefill" / "attempts";
@@ -1441,13 +1520,20 @@ TEST(research_attempt_budget_uses_recorded_usage_or_keeps_reserve) {
                              {"completion_tokens", "many"}});
     // Missing result: the full reservation stays charged.
     write_pair("attempt-6", nullptr);
+    // usage_known false with counters present still keeps the reservation charge.
+    write_pair("attempt-0", {{"attempt_id", "attempt-0"},
+                             {"succeeded", false},
+                             {"outcome", "failed"},
+                             {"usage_known", false},
+                             {"prompt_tokens", 1},
+                             {"completion_tokens", 1}});
     ResearchCharter charter = coordinator_charter();
-    charter.limits.token_budget = 65;
+    charter.limits.token_budget = 75;
     charter.limits.max_concurrent_legs = 2;
     const std::optional<ResearchSession> session = executing_fixture(charter);
     ASSERT_TRUE(session.has_value());
     AttemptLedger ledger(root);
-    // Charges: 5 + 10 + 10 + 10 + 10 + 10 = 55; a 10-token reservation fits.
+    // Charges: 5 + 10 + 10 + 10 + 10 + 10 + 10 = 65; a 10-token reservation fits.
     AttemptIntent fits = host_intent("leg-candidate", "attempt-7", "window-1", 10);
     ASSERT_TRUE(ledger.reserve(*session, fits, {"leg-baseline"}, 0).ok());
     AttemptIntent over = host_intent("leg-candidate", "attempt-8", "window-1", 1);
@@ -1752,7 +1838,7 @@ TEST(research_host_launch_deduplicates_completed_legs) {
     const std::optional<ResearchSession> session = executing_fixture();
     ASSERT_TRUE(session.has_value());
     AttemptLedger ledger(root);
-    for (const std::string& attempt : {"attempt-1", "attempt-2"}) {
+    for (const char* attempt : {"attempt-1", "attempt-2"}) {
         ASSERT_TRUE(ledger.reserve(*session, host_intent("leg-baseline", attempt), {}, 0).ok());
         ASSERT_TRUE(ledger.settle(session->charter().id, attempt, true).ok());
     }
