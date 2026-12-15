@@ -93,15 +93,18 @@ struct JobCompletionRelay {
 };
 
 // Drain whatever the non-blocking pipe has. Returns false on EOF/error and true
-// while the stream is still open (including an idle EAGAIN).
-bool drain_stream(int fd, std::string& out, long& idle_ms) {
+// while the stream is still open (including an idle EAGAIN). `saw_output` is set
+// when at least one byte arrived, so the caller can reset its monotonic idle
+// clock instead of estimating elapsed time from nominal sleeps.
+bool drain_stream(int fd, std::string& out, bool& saw_output) {
+    saw_output = false;
     std::array<char, 4096> buf{};
     while (true) {
         const ssize_t n = read(fd, buf.data(), buf.size());
         if (n > 0) {
             if (out.size() < kMaxOutput)
                 out.append(buf.data(), static_cast<size_t>(n));
-            idle_ms = 0; // output arrived: reset the idle budget
+            saw_output = true;
             continue;
         }
         if (n == 0)
@@ -116,12 +119,13 @@ bool drain_stream(int fd, std::string& out, long& idle_ms) {
 // budget is inactivity only — but with no registry there is nobody to hand the
 // process back to, so silence is the one case that ends it here. EOF closes
 // the output stream, not the process: a command that closes its stdio still
-// races the same idle deadline. Hosts with a job service return control to the
-// agent instead (see run_via_jobs).
+// races the same idle deadline. The idle deadline is measured on the monotonic
+// clock so scheduler overshoot in a poll sleep cannot stretch the budget. Hosts
+// with a job service return control to the agent instead (see run_via_jobs).
 bool run_with_timeout(int fd, pid_t pid, int timeout_s, std::string& out, bool& child_done,
                       int& status) {
-    const long deadline_ms = timeout_s * 1000L;
-    long idle_ms = 0;
+    const auto idle_limit = std::chrono::seconds(timeout_s);
+    auto last_output = std::chrono::steady_clock::now();
     const int poll_ms = 50;
     const int flags = fcntl(fd, F_GETFL, 0);
     if (flags >= 0)
@@ -129,19 +133,22 @@ bool run_with_timeout(int fd, pid_t pid, int timeout_s, std::string& out, bool& 
 
     bool open = true;
     while (true) {
-        if (open)
-            open = drain_stream(fd, out, idle_ms);
+        if (open) {
+            bool saw_output = false;
+            open = drain_stream(fd, out, saw_output);
+            if (saw_output)
+                last_output = std::chrono::steady_clock::now();
+        }
         if (waitpid(pid, &status, WNOHANG) == pid) {
             child_done = true;
             kill_process_group(pid);
             return false;
         }
-        if (idle_ms >= deadline_ms) {
+        if (std::chrono::steady_clock::now() - last_output >= idle_limit) {
             kill_process_group(pid);
             return true;
         }
         usleep(poll_ms * 1000);
-        idle_ms += poll_ms;
     }
 }
 

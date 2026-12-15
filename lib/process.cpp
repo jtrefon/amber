@@ -3,6 +3,7 @@
 
 #include <fcntl.h>
 #include <cerrno>
+#include <chrono>
 #include <csignal>
 #include <cstring>
 #include <sys/wait.h>
@@ -207,7 +208,9 @@ void kill_process_group(pid_t pid) {
     // while same-group descendants are still alive.
     if (kill(-pid, SIGTERM) != 0 && errno == ESRCH)
         return;
-    for (int i = 0; i < kTermGraceSlices; ++i) {
+    const auto deadline = std::chrono::steady_clock::now() +
+                          std::chrono::milliseconds(kTermGraceSlices * kTermGraceSliceMs);
+    while (std::chrono::steady_clock::now() < deadline) {
         if (kill(-pid, 0) != 0 && errno == ESRCH)
             return; // the group is gone; nothing to escalate
         usleep(kTermGraceSliceMs * 1000);
