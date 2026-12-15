@@ -106,12 +106,20 @@ struct RunMeta {
     // profile/parameters are recorded; keys and URL credentials are not.
     std::string provider;
     std::string api_base;
-    std::string temperature; // canonical string, empty when default
+    std::string temperature;          // canonical string, empty when default
+    double temperature_number = -1.0; // observed numeric temperature; <0 falls back
+    std::string reasoning_effort;     // observed cfg.reasoning_effort
+    int thinking_budget = -1;         // observed soft cap; <= 0 means unset
+    bool config_recorded = false;     // runtime observation flag, not serialized
     // Candidate build and the corpus manifest that selected the run. The
     // manifest is embedded so a stored report names exactly what it measured.
     BuildProvenance build;
     agent::json corpus = agent::json::object();
 };
+
+// The effective non-secret run configuration a schema-3 report and a manifest
+// both carry: provider/model/profile plus the parameters the run observed.
+agent::json effective_config_json(const RunMeta& meta);
 
 struct ScenarioReport {
     // One user turn of a multi-turn scenario. The aggregate fields above stay

@@ -38,6 +38,11 @@ Run this in order. Every command must succeed before the next step.
 - [ ] `make upgrade-check UPGRADE_OLD=<0.8.9>/usr/local/bin/amber` passes on the
       release candidate; record the output and the 0.8.9 tarball name.
 - [ ] `make journey-matrix-release` is green: no `deferred:` cell remains.
+- [ ] The committed live artifact has its `corpus_manifest.json` generated from
+      the clean candidate (`make bench-expected-manifest VERSION=X.Y.Z
+      BENCH_PROFILE=<profile>`) beside it, and `make bench-release-check
+      VERSION=X.Y.Z` is green (or the first baseline was recorded through an
+      explicitly approved `initial_baseline` dispatch, which is a non-claim).
 - [ ] Every manual cell claimed for 0.9 in `docs/platform-support.md` has a
       recorded result in #698 (Terminal.app, iTerm2, GNU screen, plain ssh,
       WSL2 and any other named xterm-256color emulator); unrecorded cells are
