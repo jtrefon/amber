@@ -144,6 +144,20 @@ the watchdog and the merge train cancel superseded runs. Before debugging a red
 for the same branch and SHA (`gh run list --branch <branch> --limit 5`). Fix
 the newer run, not the cancelled one.
 
+### 5. A refreshed merge-train branch needs its `pull_request` run approved
+
+`update-branch` with `GITHUB_TOKEN` creates a `pull_request` CI run for the new
+head held at `action_required` (no jobs); a `workflow_dispatch` run finishes
+green but does not attach checks to the PR, so `statusCheckRollup` stays empty
+and the PR stays `BLOCKED`. The train's refresh step polls briefly for that
+`pull_request` run, approves it (`POST /actions/runs/{id}/approve`), and only
+falls back to `workflow_dispatch` with a warning annotation when no run appears
+or approval is refused. If a labelled PR is stuck `BLOCKED` with an
+`action_required` run, approving the run is the unblock; the re-arm step does
+that automatically, and dispatches only when no `pull_request` run exists and
+the head has zero check runs. Approval needs `actions: write`; a refusal is
+visible in the run's warning annotation, not silent.
+
 ## What is genuinely CI-only
 
 | Check | Why it cannot run locally | Closest local substitute |

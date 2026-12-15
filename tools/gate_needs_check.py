@@ -33,10 +33,11 @@ PULL_REQUEST_ONLY = "pull_request"
 # every skipped job look legitimately skipped -- the fail-open this table exists
 # to prevent. `merge_group` is the merge queue's synthetic ref: the queue runs
 # the whole suite there, so only the pull_request-only jobs may skip.
-# `workflow_dispatch` is a first-class event here because the merge train has to use
-# it: a branch update made with GITHUB_TOKEN creates no `synchronize` event, so the
-# refreshed head would never get a `ci-gate` and the PR would stay BLOCKED forever.
-# A dispatch run is held to the same jobs a push is.
+# `workflow_dispatch` is a first-class event here because the merge train falls back to
+# it when a refreshed head's pull_request run cannot be approved (and dispatches it on
+# main after a merge): a branch update made with GITHUB_TOKEN creates a pull_request
+# run held at action_required rather than a synchronize push. A dispatch run is held
+# to the same jobs a push is.
 ALL_EVENTS = gates_manifest.ALL_EVENTS
 
 # Dimensions and event scopes come from the one inventory. Keeping a second copy
