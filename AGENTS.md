@@ -368,13 +368,24 @@ driven by an OpenAI-compatible LLM API.
   when a CI run completes it lands at most one `CLEAN` PR carrying the
   `merge-train` label and updates the branches of the other labelled ones, so
   their gates re-run against the new `main` instead of waiting for somebody to
-  press "Update branch". The update is a `GITHUB_TOKEN` push, which starts no
-  workflow — so the train dispatches `ci.yml` on each refreshed branch, and
-  re-arms any labelled PR whose head has zero check runs (a refresh made by an
-  older train version). `workflow_dispatch` is therefore a first-class event in
-  `gate_needs_check.py`, held to the push job set; without that the refreshed
-  head has no `ci-gate` and the PR stays `BLOCKED` forever, which is exactly what
-  happened on 2026-10-27. The trigger is `workflow_run` completion, not a timer:
+  press "Update branch". The update is a `GITHUB_TOKEN` push: GitHub creates a
+  `pull_request` CI run for the refreshed head but holds it at `action_required`
+  (no jobs), while a `workflow_dispatch` run finishes green without attaching
+  checks to the PR or satisfying branch protection (seen on #829/#830 on
+  2026-12-14). The train resolves the new head SHA, polls briefly for that
+  `pull_request` run and approves it via `POST /actions/runs/{id}/approve` with
+  the existing `actions: write` token, so real PR-attached checks run; a
+  successful approval skips the redundant dispatch. If no run appears or approval
+  is refused (the approve endpoint is documented for fork-PR runs; `GITHUB_TOKEN`
+  permission is assumed from `actions: write`), it emits a warning annotation and
+  falls back to `gh workflow run ci.yml --ref <branch>`. The re-arm step approves
+  any `action_required` `pull_request` run for a labelled non-draft head, and
+  only dispatches when no such run exists and the head has zero check runs (a
+  refresh made by an older train version). `workflow_dispatch` remains a
+  first-class event in `gate_needs_check.py` for that fallback and the post-merge
+  validation, held to the push job set; without it a refreshed head with no
+  `ci-gate` stays `BLOCKED`, which is what happened on 2026-10-27. The trigger is
+  `workflow_run` completion, not a timer:
   the schedule is only a backstop: its runs arrive hours late, so nothing
   that needs to happen promptly may depend on them. It never touches an
   unlabelled PR, a draft, a `DIRTY` one, or one whose gates have not passed — a
