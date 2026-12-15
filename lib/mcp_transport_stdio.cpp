@@ -57,6 +57,26 @@ bool wait_group_gone(pid_t pid, int ms, bool& reaped) {
     }
 }
 
+bool wait_writable(int fd, std::chrono::steady_clock::time_point deadline) {
+    const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(
+                          deadline - std::chrono::steady_clock::now())
+                          .count();
+    if (left <= 0)
+        return false;
+    const int wait_ms = left > 100 ? 100 : static_cast<int>(left);
+    struct pollfd pfd {
+        fd, POLLOUT, 0
+    };
+    const int rc = poll(&pfd, 1, wait_ms);
+    return rc >= 0 || errno == EINTR;
+}
+
+McpTransportResult failure_result(McpTransportStatus status) {
+    McpTransportResult r;
+    r.status = status;
+    return r;
+}
+
 } // namespace
 
 StdioTransport::StdioTransport(std::string command, std::vector<std::string> args, std::string cwd,
@@ -117,31 +137,25 @@ McpTransportResult StdioTransport::request(int id, const std::string& method, co
         std::scoped_lock lk(mtx_);
         awaiting_.erase(id);
         pending_.erase(id);
-        McpTransportResult r;
-        r.status = McpTransportStatus::TransportError;
-        return r;
+        return failure_result(McpTransportStatus::TransportError);
     }
 
     std::unique_lock<std::mutex> lk(mtx_);
     const bool answered = wait_for_answer(id, lk);
     awaiting_.erase(id);
-    McpTransportResult r;
     if (!answered) {
         pending_.erase(id);
-        r.status =
-            closed_.load() ? McpTransportStatus::TransportError : McpTransportStatus::Timeout;
-        return r;
+        return failure_result(closed_.load() ? McpTransportStatus::TransportError
+                                             : McpTransportStatus::Timeout);
     }
     if (cancel_token_ && cancel_token_->is_requested()) {
         pending_.erase(id);
-        r.status = McpTransportStatus::Cancelled;
-        return r;
+        return failure_result(McpTransportStatus::Cancelled);
     }
     auto it = pending_.find(id);
-    if (it == pending_.end()) {
-        r.status = McpTransportStatus::TransportError;
-        return r;
-    }
+    if (it == pending_.end())
+        return failure_result(McpTransportStatus::TransportError);
+    McpTransportResult r;
     r.message = std::move(it->second);
     pending_.erase(it);
     return r;
@@ -322,17 +336,7 @@ bool StdioTransport::write_line(const std::string& line) {
             continue;
         if (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK)
             return false;
-        const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(
-                              deadline - std::chrono::steady_clock::now())
-                              .count();
-        if (left <= 0)
-            return false;
-        const int wait_ms = left > 100 ? 100 : static_cast<int>(left);
-        struct pollfd pfd {
-            fd, POLLOUT, 0
-        };
-        const int rc = poll(&pfd, 1, wait_ms);
-        if (rc < 0 && errno != EINTR)
+        if (!wait_writable(fd, deadline))
             return false;
     }
     return true;
