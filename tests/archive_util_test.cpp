@@ -1,4 +1,5 @@
 #include <arpa/inet.h>
+#include <fcntl.h>
 #include <netinet/in.h>
 #include <poll.h>
 #include <sys/socket.h>
@@ -103,6 +104,21 @@ TEST(archive_util_reads_a_local_file) {
     std::string err;
     ASSERT_EQ(agent::fetch_bytes(path, err), std::string("payload\n"));
     ASSERT_TRUE(err.empty());
+    fs::remove_all(root);
+}
+
+TEST(archive_util_rejects_an_oversized_local_file) {
+    const std::string root = unique_dir("oversized");
+    const std::string path = root + "/huge.tgz";
+    const int fd = ::open(path.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    ASSERT_TRUE(fd >= 0);
+    ASSERT_EQ(::ftruncate(fd, static_cast<off_t>(16LL * 1024 * 1024 + 1)), 0);
+    ::close(fd);
+
+    std::string err;
+    const std::string body = agent::fetch_bytes(path, err);
+    ASSERT_TRUE(body.empty());
+    ASSERT_TRUE(err.find("too large") != std::string::npos);
     fs::remove_all(root);
 }
 

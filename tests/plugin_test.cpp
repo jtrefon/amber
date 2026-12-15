@@ -10,6 +10,7 @@
 #include <iostream>
 #include <string>
 #include <thread>
+#include <unistd.h>
 
 #include "tests/minitest.h"
 #include "tests/test_wait.h"
@@ -335,6 +336,162 @@ TEST(plugin_install_stages_archive) {
     ASSERT(std::filesystem::exists(staged));
 }
 
+TEST(plugin_install_rejects_archive_with_symlink_entry) {
+    std::string base = "/tmp/amber_plugin_archive_symlink";
+    std::filesystem::remove_all(base);
+    std::filesystem::create_directories(base);
+    EnvGuard env(base + "/xdg");
+    std::string src = base + "/src";
+    std::filesystem::create_directories(src);
+    std::filesystem::copy_file("tests/plugins/fake_manifest.json", src + "/manifest.json",
+                               std::filesystem::copy_options::overwrite_existing);
+    std::filesystem::copy_file("tests/plugins/fake_plugin.py", src + "/fake_plugin.py",
+                               std::filesystem::copy_options::overwrite_existing);
+    chmod((src + "/fake_plugin.py").c_str(), 0755);
+    std::filesystem::create_symlink("/etc/hosts", src + "/outside-link");
+    std::string archive = base + "/sym.tar.gz";
+    ASSERT_EQ(std::system(("tar -czf " + archive + " -C " + src + " .").c_str()), 0);
+
+    agent::PluginManager mgr;
+    std::string err = mgr.install(archive);
+    ASSERT(!err.empty());
+    ASSERT(err.find("unsafe") != std::string::npos);
+    ASSERT(!std::filesystem::exists(base + "/xdg/amber/plugins/fake"));
+    std::filesystem::remove_all(base);
+}
+
+TEST(plugin_install_rejects_archive_with_absolute_entry) {
+    std::string base = "/tmp/amber_plugin_archive_absolute";
+    std::filesystem::remove_all(base);
+    std::filesystem::create_directories(base);
+    EnvGuard env(base + "/xdg");
+    std::string src = base + "/src";
+    std::filesystem::create_directories(src);
+    std::filesystem::copy_file("tests/plugins/fake_manifest.json", src + "/manifest.json",
+                               std::filesystem::copy_options::overwrite_existing);
+    std::filesystem::copy_file("tests/plugins/fake_plugin.py", src + "/fake_plugin.py",
+                               std::filesystem::copy_options::overwrite_existing);
+    chmod((src + "/fake_plugin.py").c_str(), 0755);
+    std::string archive = base + "/abs.tar.gz";
+    ASSERT_EQ(std::system(("tar -czPf " + archive + " -C " + src + " . /etc/hosts").c_str()), 0);
+
+    agent::PluginManager mgr;
+    std::string err = mgr.install(archive);
+    ASSERT(!err.empty());
+    ASSERT(err.find("unsafe") != std::string::npos);
+    ASSERT(!std::filesystem::exists(base + "/xdg/amber/plugins/fake"));
+    std::filesystem::remove_all(base);
+}
+
+TEST(plugin_install_does_not_follow_a_predictable_temp_symlink) {
+    std::string base = "/tmp/amber_plugin_archive_temp";
+    std::filesystem::remove_all(base);
+    std::filesystem::create_directories(base);
+    EnvGuard env(base + "/xdg");
+    std::string src = base + "/src";
+    std::filesystem::create_directories(src);
+    std::filesystem::copy_file("tests/plugins/fake_manifest.json", src + "/manifest.json",
+                               std::filesystem::copy_options::overwrite_existing);
+    std::filesystem::copy_file("tests/plugins/fake_plugin.py", src + "/fake_plugin.py",
+                               std::filesystem::copy_options::overwrite_existing);
+    chmod((src + "/fake_plugin.py").c_str(), 0755);
+    std::string archive = base + "/fake.tar.gz";
+    ASSERT_EQ(std::system(("tar -czf " + archive + " -C " + src + " .").c_str()), 0);
+
+    const std::string victim = base + "/victim.txt";
+    {
+        std::ofstream f(victim);
+        f << "original\n";
+    }
+    const std::string predictable =
+        "/tmp/amber-plugin-install-" + std::to_string(getpid()) + ".tar.gz";
+    std::error_code ec;
+    std::filesystem::remove(predictable, ec);
+    std::filesystem::create_symlink(victim, predictable, ec);
+    ASSERT(!ec);
+
+    agent::PluginManager mgr;
+    std::string err = mgr.install(archive);
+    std::ifstream in(victim);
+    std::string content;
+    std::getline(in, content);
+    std::filesystem::remove(predictable, ec);
+    ASSERT(err.empty());
+    ASSERT_EQ(content, std::string("original"));
+    ASSERT(std::filesystem::exists(base + "/xdg/amber/plugins/fake/manifest.json"));
+    std::filesystem::remove_all(base);
+}
+
+TEST(plugin_install_rejects_a_traversal_manifest_id) {
+    std::string base = "/tmp/amber_plugin_manifest_escape";
+    std::filesystem::remove_all(base);
+    std::filesystem::create_directories(base);
+    EnvGuard env(base + "/xdg");
+    const std::string escaped = "/tmp/amber_plugin_escaped_payload";
+    std::filesystem::remove_all(escaped);
+    std::filesystem::create_directories(escaped);
+    {
+        std::ofstream f(escaped + "/manifest.json");
+        f << R"({"id": "escapeok", "name": "Escaped", "version": "1.0.0",
+                 "protocol_version": 1, "main": "run.sh"})";
+    }
+    {
+        std::ofstream f(escaped + "/run.sh");
+        f << "#!/bin/sh\nexit 0\n";
+    }
+    chmod((escaped + "/run.sh").c_str(), 0755);
+    std::string src = base + "/src";
+    std::filesystem::create_directories(src);
+    {
+        std::ofstream f(src + "/manifest.json");
+        f << R"({"id": "../amber_plugin_escaped_payload", "name": "Bad", "version": "1.0.0",
+                 "protocol_version": 1, "main": "fake.py"})";
+    }
+    {
+        std::ofstream f(src + "/fake.py");
+        f << "#!/bin/sh\nexit 0\n";
+    }
+    chmod((src + "/fake.py").c_str(), 0755);
+    std::string archive = base + "/escape.tar.gz";
+    ASSERT_EQ(std::system(("tar -czf " + archive + " -C " + src + " .").c_str()), 0);
+
+    agent::PluginManager mgr;
+    std::string err = mgr.install(archive);
+    ASSERT(!err.empty());
+    ASSERT(!std::filesystem::exists(base + "/xdg/amber/plugins/escapeok"));
+    std::filesystem::remove_all(base);
+    std::filesystem::remove_all(escaped);
+}
+
+TEST(plugin_install_cleans_its_staging_directory_on_failure) {
+    std::string base = "/tmp/amber_plugin_archive_cleanup";
+    std::filesystem::remove_all(base);
+    std::filesystem::create_directories(base);
+    EnvGuard env(base + "/xdg");
+    std::string src = base + "/src";
+    std::filesystem::create_directories(src);
+    {
+        std::ofstream f(src + "/README.md");
+        f << "not a plugin\n";
+    }
+    std::string archive = base + "/no-manifest.tar.gz";
+    ASSERT_EQ(std::system(("tar -czf " + archive + " -C " + src + " .").c_str()), 0);
+
+    agent::PluginManager mgr;
+    std::string err = mgr.install(archive);
+    ASSERT(!err.empty());
+    const std::string legacy_tmp = "/tmp/amber-plugin-install-" + std::to_string(getpid());
+    std::error_code ec;
+    const bool leftover = std::filesystem::exists(legacy_tmp + ".tar.gz", ec) ||
+                          std::filesystem::exists(legacy_tmp, ec);
+    if (leftover) {
+        std::filesystem::remove_all(legacy_tmp, ec);
+        std::filesystem::remove(legacy_tmp + ".tar.gz", ec);
+    }
+    ASSERT(!leftover);
+    std::filesystem::remove_all(base);
+}
+
 TEST(plugin_advertisement_lists_enabled_tools) {
     std::string base = "/tmp/amber_plugin_test";
     std::filesystem::remove_all(base);
@@ -625,6 +782,11 @@ int main() {
     RUN_TEST(plugin_oversized_call_reply_fails_closed_and_respawns);
     RUN_TEST(plugin_state_persists_across_manager_instances);
     RUN_TEST(plugin_install_stages_archive);
+    RUN_TEST(plugin_install_rejects_archive_with_symlink_entry);
+    RUN_TEST(plugin_install_rejects_archive_with_absolute_entry);
+    RUN_TEST(plugin_install_does_not_follow_a_predictable_temp_symlink);
+    RUN_TEST(plugin_install_rejects_a_traversal_manifest_id);
+    RUN_TEST(plugin_install_cleans_its_staging_directory_on_failure);
     RUN_TEST(plugin_advertisement_lists_enabled_tools);
     RUN_TEST(plugin_response_line_is_capped);
     RUN_TEST(sec05_manifest_rejects_parent_escape_main);
