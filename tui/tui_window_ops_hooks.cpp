@@ -5,6 +5,8 @@
 #include "tui/tui.h"
 #include "tui/widgets.h"
 
+#include "plugins/research/research_plugin.h"
+
 #include <algorithm>
 
 namespace tui {
@@ -48,6 +50,9 @@ void TuiWindowOpsHooks::on_close() {
         }
     }
     cancel_owned_watches(tui_.plugin_runtime_, tui_.win().owner_id);
+    if (auto* research =
+            dynamic_cast<agent::plugins::ResearchPlugin*>(tui_.plugin_runtime_.find("research")))
+        research->close_owner(tui_.win().owner_id);
     // A completion already queued for this owner must not wake a window that
     // no longer exists; the watch producer is abandoned, not acked.
     tui_.task_runtime_->inbox.drop(tui_.win().owner_id);
