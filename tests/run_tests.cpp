@@ -2335,6 +2335,67 @@ TEST(workspace_rejects_symlink_escape) {
     ASSERT_FALSE(rr2.ok); // file does not exist yet — but confine must not reject the path
 }
 
+// A path string is not necessarily what POSIX opens: an embedded NUL ends the
+// C string at open()/stat(), while lexical normalization keeps scanning past
+// it. Confinement must reject the ambiguous input instead of accepting a path
+// whose check and open can disagree.
+TEST(sec_path_confinement_rejects_embedded_nul) {
+    const std::string root = "/tmp/amber_ws_nul";
+    run_cmd("rm -rf " + root + " && mkdir -p " + root);
+    agent::Workspace::set_root(root);
+    {
+        std::ofstream f(root + "/data.txt");
+        f << "data\n";
+    }
+    std::string nul = "data.txt";
+    nul.push_back('\0');
+    nul += "ignored";
+
+    std::string resolved, err;
+    ASSERT_FALSE(agent::Workspace::confine(nul, resolved, err));
+    ASSERT_TRUE(err.find("NUL") != std::string::npos);
+
+    auto rtool = agent::make_read_tool();
+    auto rr = rtool->execute({{"path", nul}});
+    ASSERT_FALSE(rr.ok);
+
+    auto wtool = agent::make_write_tool();
+    auto wr = wtool->execute({{"path", nul}, {"edits", {{{"old", ""}, {"new", "changed\n"}}}}});
+    ASSERT_FALSE(wr.ok);
+    std::ifstream in(root + "/data.txt");
+    std::string body;
+    std::getline(in, body);
+    ASSERT_EQ(body, std::string("data"));
+
+    agent::Workspace::set_root(".");
+    run_cmd("rm -rf " + root);
+}
+
+// A dangling symlink leaf is refused for writes as well as reads: opening it
+// would create the target wherever the link points.
+TEST(sec_path_confinement_refuses_dangling_symlink_leaf) {
+    const std::string root = "/tmp/amber_ws_dangling";
+    const std::string outside = "/tmp/amber_outside_dangling";
+    run_cmd("rm -rf " + root + " " + outside + " && mkdir -p " + root + " && mkdir -p " +
+            outside);
+    agent::Workspace::set_root(root);
+    std::error_code ec;
+    std::filesystem::create_symlink(outside + "/missing.txt", root + "/dangle", ec);
+    ASSERT_FALSE(static_cast<bool>(ec));
+
+    std::string resolved, err;
+    ASSERT_FALSE(agent::Workspace::confine("dangle", resolved, err));
+    ASSERT_TRUE(err.find("symlink") != std::string::npos);
+
+    auto wtool = agent::make_write_tool();
+    auto wr = wtool->execute({{"path", "dangle"}, {"edits", {{{"old", ""}, {"new", "x\n"}}}}});
+    ASSERT_FALSE(wr.ok);
+    ASSERT_FALSE(std::filesystem::exists(outside + "/missing.txt"));
+
+    agent::Workspace::set_root(".");
+    run_cmd("rm -rf " + root + " " + outside);
+}
+
 // ---------------------------------------------------------------------------
 // search backends
 // ---------------------------------------------------------------------------
