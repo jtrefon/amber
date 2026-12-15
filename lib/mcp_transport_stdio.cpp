@@ -178,9 +178,14 @@ void StdioTransport::shutdown() {
     // close twice — one teardown, everyone waits.
     std::call_once(shutdown_once_, [this]() {
         const bool was_closed = closed_.exchange(true);
-        const int in_fd = stdin_fd_.exchange(-1);
-        if (in_fd >= 0)
-            close(in_fd);
+        {
+            // A writer holds write_mtx_ until it observes closed_ and leaves
+            // the loop, so the fd is never closed under an active write.
+            std::scoped_lock lk(write_mtx_);
+            const int in_fd = stdin_fd_.exchange(-1);
+            if (in_fd >= 0)
+                close(in_fd);
+        }
         if (!was_closed) {
             {
                 std::scoped_lock lk(mtx_);
@@ -316,6 +321,7 @@ void StdioTransport::handle_line(const std::string& line) {
 }
 
 bool StdioTransport::write_line(const std::string& line) {
+    std::scoped_lock lk(write_mtx_);
     const int fd = stdin_fd_.load();
     if (closed_.load() || fd < 0)
         return false;
