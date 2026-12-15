@@ -36,13 +36,26 @@ Run this in order. Every command must succeed before the next step.
       date, reason) and the known unmeasured behaviours (#621). A stale or
       overdue entry fails: remove it, or record why it must stay.
 - [ ] `make upgrade-check UPGRADE_OLD=<0.8.9>/usr/local/bin/amber` passes on the
-      release candidate; record the output and the 0.8.9 tarball name.
+      release candidate, including the rollback phase (relaunch 0.8.9 on the
+      upgraded tree, then the candidate again); record the output and the 0.8.9
+      tarball name.
 - [ ] `make journey-matrix-release` is green: no `deferred:` cell remains.
 - [ ] Every manual cell claimed for 0.9 in `docs/platform-support.md` has a
       recorded result in #698 (Terminal.app, iTerm2, GNU screen, plain ssh,
       WSL2 and any other named xterm-256color emulator); unrecorded cells are
       named as unverified in the release notes.
 - [ ] `make docs`/website build and smoke if the site changed.
+
+### Compatibility and upgrade evidence (gated vs host-artifact-dependent)
+
+| Surface | Gated in CI / locally | Manual or host-artifact-dependent |
+|---|---|---|
+| Plugin API source compatibility | `make api-check` (`tools/api_snapshot.py` + `tests/api/public_consumer.cpp`); `tests/gates/test_api_snapshot.py` | Compiling a consumer against an installed package prefix is package-review evidence, not proven by the source-tree compile |
+| External plugin protocol v1 | `make test` (`plugin_protocol_test`, `plugin_test`, `plugin_runtime_test` tools-only tier assertion), `make fuzz-run` in CI (`plugin_protocol`) | A third-party plugin binary is outside this repository |
+| 0.8.9 -> 0.9.0 upgrade orchestration, fallbacks, diagnostics | `tests/gates/test_upgrade_check.py` with fake old/new executables and scratch XDG tree (`make gates-test`) | `make upgrade-check UPGRADE_OLD=<0.8.9>` needs the released 0.8.9 binary; record its output and tarball in the release issue |
+| Rollback after upgrade | Same hermetic fixture tests the 0.8.9 relaunch, state survival and candidate restart | Real 0.8.9 artifact rollback run is recorded per release; not assumed from the fixture |
+| Packages / rehearsal / publication | `make release-rehearsal` stages, packs twice, checks licenses and isolated run (non-publishing); package harness #755 | Publication, apt/dnf/Homebrew promotion, provenance verification and installs on each channel are release decisions |
+| Terminal / manual cells | `make tui-agent-e2e`, `make terminal-smoke` (tmux/screen), `make pty-matrix` per `docs/platform-support.md` | Terminal.app, iTerm2, plain ssh, WSL2, PuTTY and other emulators remain manual and unverified until recorded in #698; a pty run is not an emulator claim |
 
 ## 3. Tag
 
