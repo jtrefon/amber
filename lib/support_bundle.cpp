@@ -115,6 +115,10 @@ SanitizedField sanitize_field(const std::string& raw, const SupportBundleOptions
 }
 
 struct FieldSink {
+    FieldSink(nlohmann::json& object, std::string prefix, const SupportBundleOptions& options,
+              std::vector<std::string>& refused)
+        : object(object), prefix(std::move(prefix)), options(options), refused(refused) {}
+
     nlohmann::json& object;
     std::string prefix;
     const SupportBundleOptions& options;
