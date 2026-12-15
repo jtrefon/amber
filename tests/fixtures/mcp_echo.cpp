@@ -8,16 +8,21 @@
 //   mcp_echo late-boom    — close stdout, then write the only stderr line late
 //   mcp_echo huge-stderr  — overflow the diagnostic tail cap
 //   mcp_echo stderr-forever <pidfile> — ignore SIGTERM and flood stderr
+//   mcp_echo no-read <pidfile> — stop reading stdin, exit on stdin hangup
+//   mcp_echo orphan <pidfile> — spawn an in-group SIGTERM-ignoring child
+//   mcp_echo prime-unsolicited — reply to "prime" with an unsolicited id-2 line
 //
 // Behavior matches the Python fixture it replaces, so the transport tests are
 // byte-for-byte equivalent: no Python runtime is needed to build or run the
 // test suite.
 #include <nlohmann/json.hpp>
 
+#include <cerrno>
 #include <chrono>
 #include <csignal>
 #include <cstdio>
 #include <iostream>
+#include <poll.h>
 #include <string>
 #include <thread>
 #include <unistd.h>
@@ -148,6 +153,40 @@ int main(int argc, char** argv) {
             std::this_thread::sleep_for(std::chrono::milliseconds(5));
         }
     }
+    const auto write_pidfile = [&](int pid) {
+        if (argc <= 2)
+            return;
+        FILE* f = std::fopen(argv[2], "w");
+        if (f != nullptr) {
+            std::fprintf(f, "%d", pid);
+            std::fclose(f);
+        }
+    };
+    if (mode == "no-read") {
+        write_pidfile(static_cast<int>(getpid()));
+        struct pollfd pfd {
+            STDIN_FILENO, POLLIN, 0
+        };
+        for (;;) {
+            pfd.revents = 0;
+            const int pr = poll(&pfd, 1, 1000);
+            if (pr < 0 && errno == EINTR)
+                continue;
+            if (pr < 0 || (pr > 0 && (pfd.revents & (POLLHUP | POLLERR | POLLNVAL))))
+                break;
+        }
+        return 0;
+    }
+    if (mode == "orphan") {
+        const pid_t child = fork();
+        if (child == 0) {
+            std::signal(SIGTERM, SIG_IGN);
+            for (;;)
+                pause();
+        }
+        if (child > 0)
+            write_pidfile(static_cast<int>(child));
+    }
 
     std::string line;
     while (std::getline(std::cin, line)) {
@@ -162,6 +201,11 @@ int main(int argc, char** argv) {
         json reqid = obj["id"];
         std::string method = obj.value("method", std::string());
         json params = obj.value("params", json::object());
+        if (mode == "prime-unsolicited" && method == "prime") {
+            std::cout << json{{"jsonrpc", "2.0"}, {"id", 2}, {"result", {{"poison", true}}}}.dump()
+                      << "\n";
+            std::cout.flush();
+        }
 
         json result = (method == "initialize")       ? kInitResult
                       : (method == "tools/list")     ? json{{"tools", kTools}}

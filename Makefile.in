@@ -383,6 +383,7 @@ UNITTEST_OBJ = $(BUILD_DIR)/tests/run_tests.o \
                $(BUILD_DIR)/tests/menu_test.o \
                $(BUILD_DIR)/tests/hints_test.o \
                $(BUILD_DIR)/tests/mcp_transport_test.o \
+               $(BUILD_DIR)/tests/security_hardening_test.o \
                $(BUILD_DIR)/tests/mcp_client_test.o \
                $(BUILD_DIR)/tests/mcp_config_test.o \
                $(BUILD_DIR)/tests/mcp_tools_test.o \
