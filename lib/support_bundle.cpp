@@ -142,7 +142,7 @@ nlohmann::json collect_engine() {
 
 nlohmann::json collect_platform(const SupportBundleOptions& options,
                                 std::vector<std::string>& refused) {
-    struct utsname info{};
+    struct utsname info {};
     (void)::uname(&info);
     std::string terminal;
     if (const char* term = std::getenv("TERM"))
@@ -191,7 +191,7 @@ nlohmann::json collect_provider(const SupportBundleOptions& options,
 enum class PathKind { Missing, Regular, Directory, Other };
 
 PathKind path_kind(const std::string& path) {
-    struct stat st{};
+    struct stat st {};
     if (::lstat(path.c_str(), &st) != 0)
         return PathKind::Missing;
     if (S_ISREG(st.st_mode))
@@ -227,6 +227,13 @@ bool has_json_suffix(const std::string& name) {
            name.compare(name.size() - suffix.size(), suffix.size(), suffix) == 0;
 }
 
+std::string child_path(const std::string& dir, const std::string& name) {
+    std::string path = dir;
+    path += '/';
+    path += name;
+    return path;
+}
+
 struct BoundedCount {
     std::size_t count = 0;
     bool capped = false;
@@ -237,7 +244,7 @@ BoundedCount count_sessions(std::size_t limit) {
     const std::string dir = Workspace::state_dir() + "/sessions";
     const std::vector<std::string> names = scan_directory(dir, limit, out.capped);
     for (const std::string& name : names) {
-        if (path_kind(dir + "/" + name) != PathKind::Regular)
+        if (path_kind(child_path(dir, name)) != PathKind::Regular)
             continue;
         if (name == "index.json" || name == "workspace.json")
             continue;
@@ -319,7 +326,7 @@ PluginCounts count_plugins(const SupportBundleOptions& options, const std::strin
     const std::vector<std::string> names =
         scan_directory(plugins_dir, options.directory_scan_limit, out.capped);
     for (const std::string& name : names) {
-        const std::string dir = plugins_dir + "/" + name;
+        const std::string dir = child_path(plugins_dir, name);
         if (path_kind(dir) != PathKind::Directory)
             continue;
         const std::string conf = dir + "/plugin.conf";
@@ -401,27 +408,34 @@ TaskCounts count_tasks(const SupportBundleOptions& options) {
 nlohmann::json counters_json(const BoundedCount& sessions, const TaskCounts& tasks,
                              const PluginCounts& plugins) {
     nlohmann::json out = nlohmann::json::object();
-    out["sessions"] = {{"count", sessions.count}, {"capped", sessions.capped}};
-    out["tasks"] = {{"records", tasks.records},         {"window", tasks.window},
-                    {"truncated", tasks.truncated},     {"skipped", tasks.skipped},
-                    {"terminal", tasks.terminal},       {"active", tasks.active},
-                    {"undelivered", tasks.undelivered}, {"by_kind", tasks.by_kind},
-                    {"by_state", tasks.by_state}};
-    out["plugins"] = {{"configured", plugins.enabled + plugins.disabled},
-                      {"enabled", plugins.enabled},
-                      {"disabled", plugins.disabled},
-                      {"external_state_entries", plugins.external_state_entries},
-                      {"skipped", plugins.skipped},
-                      {"capped", plugins.capped}};
+    out["sessions"]["count"] = sessions.count;
+    out["sessions"]["capped"] = sessions.capped;
+    out["tasks"]["records"] = tasks.records;
+    out["tasks"]["window"] = tasks.window;
+    out["tasks"]["truncated"] = tasks.truncated;
+    out["tasks"]["skipped"] = tasks.skipped;
+    out["tasks"]["terminal"] = tasks.terminal;
+    out["tasks"]["active"] = tasks.active;
+    out["tasks"]["undelivered"] = tasks.undelivered;
+    out["tasks"]["by_kind"] = tasks.by_kind;
+    out["tasks"]["by_state"] = tasks.by_state;
+    out["plugins"]["configured"] = plugins.enabled + plugins.disabled;
+    out["plugins"]["enabled"] = plugins.enabled;
+    out["plugins"]["disabled"] = plugins.disabled;
+    out["plugins"]["external_state_entries"] = plugins.external_state_entries;
+    out["plugins"]["skipped"] = plugins.skipped;
+    out["plugins"]["capped"] = plugins.capped;
     return out;
 }
 
 nlohmann::json limits_json(const SupportBundleOptions& options) {
-    return {{"field_chars", options.field_chars},
-            {"task_record_window", options.task_window},
-            {"directory_entries", options.directory_scan_limit},
-            {"config_file_bytes", options.config_file_bytes},
-            {"bundle_bytes", options.bundle_bytes}};
+    nlohmann::json out = nlohmann::json::object();
+    out["field_chars"] = options.field_chars;
+    out["task_record_window"] = options.task_window;
+    out["directory_entries"] = options.directory_scan_limit;
+    out["config_file_bytes"] = options.config_file_bytes;
+    out["bundle_bytes"] = options.bundle_bytes;
+    return out;
 }
 
 nlohmann::json recovery_json() {
@@ -517,13 +531,17 @@ void append_counters(std::ostream& out, const nlohmann::json& counters) {
         << "- capped: " << plugins.at("capped").get<bool>() << "\n\n";
 }
 
+std::string format_refused_fields(const nlohmann::json& refused) {
+    if (refused.empty())
+        return "(none)";
+    return join_strings(refused.get<std::vector<std::string>>());
+}
+
 void append_redaction_limits(std::ostream& out, const nlohmann::json& document) {
     const auto& refused = document.at("redaction").at("refused_fields");
-    const std::string refused_text =
-        refused.empty() ? "(none)" : join_strings(refused.get<std::vector<std::string>>());
     out << "## Redaction\n\n"
         << "- policy: " << document.at("redaction").at("policy").get<std::string>() << "\n"
-        << "- refused_fields: " << refused_text << "\n"
+        << "- refused_fields: " << format_refused_fields(refused) << "\n"
         << "- credential_scan: sanitized-allowlist\n\n"
         << "## Limits\n\n";
     for (const auto& [key, value] : document.at("limits").items())
@@ -644,15 +662,15 @@ int run_support_bundle_cli(const std::vector<std::string>& args, std::ostream& o
         err << "error: cannot create private bundle directory " << target << "\n";
         return kIoError;
     }
-    const std::string json_path = target + "/support.json";
-    if (!write_private_file(json_path, bundle.json)) {
+    const std::string summary_path = target + "/SUMMARY.md";
+    if (!write_private_file(summary_path, bundle.summary)) {
         err << "error: cannot write support bundle in " << target << "\n";
         return kIoError;
     }
-    const std::string summary_path = target + "/SUMMARY.md";
-    if (!write_private_file(summary_path, bundle.summary)) {
+    const std::string json_path = target + "/support.json";
+    if (!write_private_file(json_path, bundle.json)) {
         std::error_code ignored;
-        std::filesystem::remove(json_path, ignored);
+        std::filesystem::remove(summary_path, ignored);
         err << "error: cannot write support bundle in " << target << "\n";
         return kIoError;
     }

@@ -15,8 +15,8 @@ namespace agent {
 struct SupportBundleOptions {
     std::size_t directory_scan_limit = 4096;
     std::size_t task_window = 200;
-    std::size_t config_file_bytes = 64 * 1024;
-    std::size_t bundle_bytes = 64 * 1024;
+    std::size_t config_file_bytes = std::size_t{64} * 1024;
+    std::size_t bundle_bytes = std::size_t{64} * 1024;
     std::size_t field_chars = 128;
 };
 
