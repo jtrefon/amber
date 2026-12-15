@@ -14,6 +14,10 @@
 #include "bench/report.h"
 #include "bench/scenario.h"
 
+namespace agent {
+struct Config;
+}
+
 namespace bench {
 
 struct RunOptions {
@@ -58,6 +62,16 @@ struct RunOptions {
 // and the effective policy must be structurally valid. Shared by the corpus
 // selection and the runner so the manifest describes exactly what runs.
 bool scenario_runnable(const Scenario& s, const RunOptions& opts, std::string& reason);
+
+// Resolve the live run configuration (global config, project defaults, env,
+// and CLI/profile overrides) without probing the endpoint. The run path adds
+// server auto-detection afterwards; the manifest path records this resolution
+// so a manifest cannot trigger network I/O.
+agent::Config resolve_live_config(const RunOptions& opts);
+
+// Record the observed, non-secret effective configuration on the run meta.
+// URL credentials are stripped when stored; keys are never copied.
+void record_effective_config(RunMeta& meta, const agent::Config& cfg);
 
 // Run one scenario to completion; returns a full report. `err` carries the
 // failure description when the scenario could not be executed at all.
