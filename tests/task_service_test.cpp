@@ -428,6 +428,49 @@ TEST(task_join_zero_deadline_samples_without_waiting) {
     ASSERT_TRUE(tasks.finish(id, agent::TaskState::Succeeded, {}));
 }
 
+// A waiter that observes the terminal record must also observe the durable
+// save and the completion event: the terminal state is not ready until both
+// have happened. Polling with a zero deadline used to catch the window between
+// the state write and persist/publish.
+TEST(task_service_wait_observes_durable_terminal_state) {
+    agent::test::XdgGuard xdg("task_wait_durable");
+    agent::TaskStore store(agent::Workspace::state_dir(), agent::cache_dir());
+    agent::EventBus bus;
+    agent::TaskService tasks(bus);
+    tasks.attach_store(&store);
+    std::atomic<bool> completed{false};
+    auto subscription = agent::Events(bus).subscribe<agent::TaskCompletedEvent>(
+        [&](const agent::TaskCompletedEvent&) { completed.store(true); });
+    bool saw_early = false;
+    for (int round = 0; round < 50 && !saw_early; ++round) {
+        completed.store(false);
+        const std::string id =
+            tasks.create(make_record(agent::TaskKind::Command, "w", "durable"));
+        ASSERT_TRUE(tasks.started(id, 1));
+        std::atomic<bool> go{false};
+        std::thread finisher([&] {
+            while (!go.load())
+                std::this_thread::yield();
+            tasks.finish(id, agent::TaskState::Succeeded, {});
+        });
+        go.store(true);
+        agent::CancellationToken token;
+        for (int spin = 0; spin < 500000; ++spin) {
+            const auto record = tasks.wait_for_terminal(id, 0, token);
+            if (record) {
+                const auto disk = store.load(id);
+                if (!completed.load() || !disk ||
+                    disk->state != agent::TaskState::Succeeded)
+                    saw_early = true;
+                break;
+            }
+            std::this_thread::yield();
+        }
+        finisher.join();
+    }
+    ASSERT_FALSE(saw_early);
+}
+
 TEST(task_join_cancellation_ends_the_wait) {
     agent::EventBus bus;
     agent::TaskService tasks(bus);
