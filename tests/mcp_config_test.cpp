@@ -325,8 +325,14 @@ TEST(mcp_config_token_redaction) {
     agent::ServerManager mgr(agent::load_mcp_servers());
     std::string snap_text;
     for (const auto& s : mgr.snapshot())
-        snap_text += s.name + s.type;
+        snap_text += s.name + s.type + s.error;
     ASSERT(snap_text.find("super-secret-token") == std::string::npos);
+    for (const auto& line : agent::mcp_list_lines(mgr))
+        ASSERT(line.find("super-secret-token") == std::string::npos);
+    std::string show_error;
+    for (const auto& line : agent::mcp_show_lines(mgr, "db", show_error))
+        ASSERT(line.find("super-secret-token") == std::string::npos);
+    ASSERT(show_error.find("super-secret-token") == std::string::npos);
 }
 
 // ---------------------------------------------------------------------------

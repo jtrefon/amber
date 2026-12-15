@@ -2176,6 +2176,65 @@ TEST(workspace_state_slug_is_stable_and_collision_free) {
     ASSERT(agent::workspace_state_slug(deep).size() < 80u);
 }
 
+// Two checkouts with the same basename still own separate state directories:
+// sessions, settings and policy written for one project do not appear in the
+// other, and legacy `.amber/` adoption is per project.
+TEST(workspace_projects_with_the_same_name_keep_state_separate) {
+    agent::test::XdgGuard xdg("project_isolation");
+    const std::string root_a = "/tmp/amber_isolation_alpha/same";
+    const std::string root_b = "/tmp/amber_isolation_beta/same";
+    run_cmd("rm -rf /tmp/amber_isolation_alpha /tmp/amber_isolation_beta && mkdir -p " +
+            root_a + "/.amber && mkdir -p " + root_b + "/.amber");
+    {
+        std::ofstream f(root_a + "/.amber/settings");
+        f << "model=alpha\n";
+    }
+    {
+        std::ofstream f(root_b + "/.amber/settings");
+        f << "model=beta\n";
+    }
+
+    agent::Workspace::set_root(root_a);
+    const std::string state_a = agent::Workspace::state_dir();
+    agent::Session session_a;
+    session_a.id = "only-alpha";
+    session_a.title = "alpha";
+    ASSERT_TRUE(agent::SessionStore().save(session_a));
+    agent::PolicyStore policy_a;
+    policy_a.set_rule("write", agent::PolicyLevel::AlwaysDeny);
+    policy_a.save(agent::Workspace::policy_path());
+
+    agent::Workspace::set_root(root_b);
+    const std::string state_b = agent::Workspace::state_dir();
+    ASSERT_TRUE(state_a != state_b);
+    agent::Session loaded;
+    ASSERT_FALSE(agent::SessionStore().load("only-alpha", loaded));
+    agent::Session session_b;
+    session_b.id = "only-beta";
+    session_b.title = "beta";
+    ASSERT_TRUE(agent::SessionStore().save(session_b));
+    ASSERT_FALSE(std::filesystem::exists(agent::Workspace::policy_path_for(root_b)));
+    {
+        std::ifstream in(agent::Workspace::settings_path_for(root_b));
+        std::string line;
+        std::getline(in, line);
+        ASSERT_EQ(line, std::string("model=beta"));
+    }
+
+    agent::Workspace::set_root(root_a);
+    ASSERT_TRUE(agent::SessionStore().load("only-alpha", loaded));
+    ASSERT_EQ(loaded.title, std::string("alpha"));
+    ASSERT_FALSE(agent::SessionStore().load("only-beta", loaded));
+    {
+        std::ifstream in(agent::Workspace::settings_path_for(root_a));
+        std::string line;
+        std::getline(in, line);
+        ASSERT_EQ(line, std::string("model=alpha"));
+    }
+    agent::Workspace::set_root(".");
+    run_cmd("rm -rf /tmp/amber_isolation_alpha /tmp/amber_isolation_beta");
+}
+
 // State lives under the XDG state root, keyed by the workspace -- never in the
 // project tree, so running amber in $HOME leaves no ~/.amber behind.
 TEST(workspace_state_dir_is_per_project_and_outside_the_tree) {
