@@ -12,6 +12,7 @@ namespace agent {
 // bytes come from a child process the harness does not control, so framing and
 // decoding are pure functions here: the manager moves bytes and polls the fd,
 // and the fuzz target drives this unit without a subprocess.
+inline constexpr int kPluginProtocolVersion = 1;
 inline constexpr std::size_t kPluginMaxLineBytes = std::size_t{64} * 1024;
 
 enum class PluginLineState { Ready, Incomplete, TooLarge };
