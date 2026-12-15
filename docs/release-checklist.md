@@ -54,7 +54,7 @@ Run this in order. Every command must succeed before the next step.
 | External plugin protocol v1 | `make test` (`plugin_protocol_test`, `plugin_test`, `plugin_runtime_test` tools-only tier assertion), `make fuzz-run` in CI (`plugin_protocol`) | A third-party plugin binary is outside this repository |
 | 0.8.9 -> 0.9.0 upgrade orchestration, fallbacks, diagnostics | `tests/gates/test_upgrade_check.py` with fake old/new executables and scratch XDG tree (`make gates-test`) | `make upgrade-check UPGRADE_OLD=<0.8.9>` needs the released 0.8.9 binary; record its output and tarball in the release issue |
 | Rollback after upgrade | Same hermetic fixture tests the 0.8.9 relaunch, state survival and candidate restart | Real 0.8.9 artifact rollback run is recorded per release; not assumed from the fixture |
-| Packages / rehearsal / publication | `make release-rehearsal` stages, packs twice, checks licenses and isolated run (non-publishing); package harness #755 | Publication, apt/dnf/Homebrew promotion, provenance verification and installs on each channel are release decisions |
+| Packages / rehearsal / publication | `tools/release_rehearsal.py` (manual dispatch `.github/workflows/rc-rehearsal.yml`) stages, packs twice, checks licenses and isolated run (non-publishing); package harness #755 | Publication, apt/dnf/Homebrew promotion, provenance verification and installs on each channel are release decisions |
 | Terminal / manual cells | `make tui-agent-e2e`, `make terminal-smoke` (tmux/screen), `make pty-matrix` per `docs/platform-support.md` | Terminal.app, iTerm2, plain ssh, WSL2, PuTTY and other emulators remain manual and unverified until recorded in #698; a pty run is not an emulator claim |
 
 ## 3. Tag
