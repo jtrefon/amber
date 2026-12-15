@@ -6,6 +6,7 @@
 #include <condition_variable>
 #include <map>
 #include <mutex>
+#include <set>
 #include <string>
 #include <thread>
 #include <vector>
@@ -54,7 +55,7 @@ private:
     int request_timeout_ms_;
     const CancellationToken* cancel_token_ = nullptr;
     pid_t pid_ = -1;
-    int stdin_fd_ = -1;
+    std::atomic<int> stdin_fd_{-1};
     int stdout_fd_ = -1;
     int stderr_fd_ = -1;
 
@@ -62,6 +63,7 @@ private:
     std::once_flag shutdown_once_; // single teardown across concurrent calls
     mutable std::mutex mtx_;
     std::condition_variable cv_;
+    std::set<int> awaiting_;
     std::map<int, McpMessage> pending_;
     std::string failure_;
     std::string stderr_tail_;

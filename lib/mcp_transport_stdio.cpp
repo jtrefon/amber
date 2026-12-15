@@ -2,8 +2,10 @@
 #include "agent/mcp_transport_stdio.h"
 #include "agent/process.h"
 
+#include <cerrno>
 #include <chrono>
 #include <csignal>
+#include <fcntl.h>
 #include <poll.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -21,17 +23,36 @@ constexpr int kEofGraceMs = 3000;
 constexpr int kSigtermGraceMs = 3000;
 constexpr int kSigkillGraceMs = 5000;
 
-bool reap(pid_t pid, int ms) {
+bool reap_once(pid_t pid, bool& reaped) {
+    if (reaped)
+        return true;
+    int st = 0;
+    const pid_t r = waitpid(pid, &st, WNOHANG);
+    if (r == pid || (r < 0 && errno == ECHILD))
+        reaped = true;
+    return reaped;
+}
+
+bool group_gone(pid_t pid) {
+    return kill(-pid, 0) != 0 && errno == ESRCH;
+}
+
+bool wait_reaped(pid_t pid, int ms, bool& reaped) {
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(ms);
     while (true) {
-        int st = 0;
-        pid_t r = waitpid(pid, &st, WNOHANG);
-        if (r == pid)
-            return true;
-        if (r < 0 && errno == ECHILD)
+        if (reap_once(pid, reaped) || std::chrono::steady_clock::now() >= deadline)
+            return reaped;
+        usleep(10 * 1000);
+    }
+}
+
+bool wait_group_gone(pid_t pid, int ms, bool& reaped) {
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(ms);
+    while (true) {
+        if (reap_once(pid, reaped) && group_gone(pid))
             return true;
         if (std::chrono::steady_clock::now() >= deadline)
-            return false;
+            return reaped && group_gone(pid);
         usleep(10 * 1000);
     }
 }
@@ -46,11 +67,20 @@ StdioTransport::StdioTransport(std::string command, std::vector<std::string> arg
       request_timeout_ms_(request_timeout_ms > 0 ? request_timeout_ms : 60000),
       cancel_token_(cancel_token) {
     std::string err;
-    pid_ = spawn_mcp_server(command_, args_, cwd_, stdin_fd_, stdout_fd_, stderr_fd_, err);
+    int stdin_fd = -1;
+    int stdout_fd = -1;
+    int stderr_fd = -1;
+    pid_ = spawn_mcp_server(command_, args_, cwd_, stdin_fd, stdout_fd, stderr_fd, err);
     if (pid_ <= 0) {
         failure_ = "mcp spawn failed: " + err;
         return;
     }
+    stdin_fd_.store(stdin_fd);
+    stdout_fd_ = stdout_fd;
+    stderr_fd_ = stderr_fd;
+    const int flags = fcntl(stdin_fd, F_GETFL, 0);
+    if (flags >= 0)
+        (void)fcntl(stdin_fd, F_SETFL, flags | O_NONBLOCK);
     // Writes to a dead child's stdin would otherwise kill us via SIGPIPE.
     std::signal(SIGPIPE, SIG_IGN);
     stdout_thread_ = std::thread(&StdioTransport::stdout_loop, this);
@@ -79,7 +109,14 @@ McpTransportResult StdioTransport::request(int id, const std::string& method, co
     req.id = id;
     req.method = method;
     req.params = params;
+    {
+        std::scoped_lock lk(mtx_);
+        awaiting_.insert(id);
+    }
     if (!write_line(mcp_encode_request(req))) {
+        std::scoped_lock lk(mtx_);
+        awaiting_.erase(id);
+        pending_.erase(id);
         McpTransportResult r;
         r.status = McpTransportStatus::TransportError;
         return r;
@@ -87,13 +124,16 @@ McpTransportResult StdioTransport::request(int id, const std::string& method, co
 
     std::unique_lock<std::mutex> lk(mtx_);
     const bool answered = wait_for_answer(id, lk);
+    awaiting_.erase(id);
     McpTransportResult r;
     if (!answered) {
+        pending_.erase(id);
         r.status =
             closed_.load() ? McpTransportStatus::TransportError : McpTransportStatus::Timeout;
         return r;
     }
     if (cancel_token_ && cancel_token_->is_requested()) {
+        pending_.erase(id);
         r.status = McpTransportStatus::Cancelled;
         return r;
     }
@@ -123,20 +163,18 @@ void StdioTransport::shutdown() {
     // Concurrent shutdown() calls (UI thread / agent thread) must not join or
     // close twice — one teardown, everyone waits.
     std::call_once(shutdown_once_, [this]() {
-        bool was_closed = closed_.exchange(true);
+        const bool was_closed = closed_.exchange(true);
+        const int in_fd = stdin_fd_.exchange(-1);
+        if (in_fd >= 0)
+            close(in_fd);
         if (!was_closed) {
             {
                 std::scoped_lock lk(mtx_);
                 failure_ = failure_.empty() ? "transport closed" : failure_;
             }
             cv_.notify_all();
-            if (pid_ > 0) {
-                if (stdin_fd_ >= 0) {
-                    close(stdin_fd_);
-                    stdin_fd_ = -1;
-                }
+            if (pid_ > 0)
                 terminate_child();
-            }
         }
         // The reader threads poll their fds and exit within one poll interval of
         // closed_; only AFTER they have joined is it safe to close stdout/stderr
@@ -251,8 +289,11 @@ void StdioTransport::handle_line(const std::string& line) {
     }
     if (msg->is_response()) {
         std::scoped_lock lk(mtx_);
-        if (msg->id.has_value() && msg->id->is_number_integer())
-            pending_[msg->id->get<int>()] = std::move(*msg);
+        if (msg->id.has_value() && msg->id->is_number_integer()) {
+            const int id = msg->id->get<int>();
+            if (awaiting_.count(id) > 0)
+                pending_[id] = std::move(*msg);
+        }
         cv_.notify_all();
         return;
     }
@@ -261,19 +302,38 @@ void StdioTransport::handle_line(const std::string& line) {
 }
 
 bool StdioTransport::write_line(const std::string& line) {
-    if (closed_.load() || stdin_fd_ < 0)
+    const int fd = stdin_fd_.load();
+    if (closed_.load() || fd < 0)
         return false;
     std::string out = line;
     out += "\n";
     size_t off = 0;
+    const auto deadline =
+        std::chrono::steady_clock::now() + std::chrono::milliseconds(request_timeout_ms_);
     while (off < out.size()) {
-        ssize_t n = write(stdin_fd_, out.data() + off, out.size() - off);
-        if (n < 0) {
-            if (errno == EINTR)
-                continue;
+        if (closed_.load() || (cancel_token_ && cancel_token_->is_requested()))
             return false;
+        const ssize_t n = write(fd, out.data() + off, out.size() - off);
+        if (n > 0) {
+            off += static_cast<size_t>(n);
+            continue;
         }
-        off += static_cast<size_t>(n);
+        if (n < 0 && errno == EINTR)
+            continue;
+        if (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK)
+            return false;
+        const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(
+                              deadline - std::chrono::steady_clock::now())
+                              .count();
+        if (left <= 0)
+            return false;
+        const int wait_ms = left > 100 ? 100 : static_cast<int>(left);
+        struct pollfd pfd {
+            fd, POLLOUT, 0
+        };
+        const int rc = poll(&pfd, 1, wait_ms);
+        if (rc < 0 && errno != EINTR)
+            return false;
     }
     return true;
 }
@@ -281,13 +341,14 @@ bool StdioTransport::write_line(const std::string& line) {
 void StdioTransport::terminate_child() const {
     if (pid_ <= 0)
         return;
-    if (reap(pid_, kEofGraceMs))
+    bool reaped = false;
+    if (wait_reaped(pid_, kEofGraceMs, reaped) && group_gone(pid_))
         return;
     kill(-pid_, SIGTERM);
-    if (reap(pid_, kSigtermGraceMs))
+    if (wait_group_gone(pid_, kSigtermGraceMs, reaped))
         return;
     kill(-pid_, SIGKILL);
-    reap(pid_, kSigkillGraceMs);
+    (void)wait_group_gone(pid_, kSigkillGraceMs, reaped);
 }
 
 void StdioTransport::fail(const std::string& reason) {
