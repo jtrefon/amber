@@ -51,6 +51,14 @@ evidence and residual risks. These boundaries apply to the existing runtime;
 future research workflows require additional independently enforced execution
 and evaluation controls.
 
+For diagnostics, `amber-cli --support-bundle <dir>` writes a local redacted
+bundle (version/build and platform basics, non-secret provider identity,
+bounded aggregate counters and recovery guidance) into a new or empty private
+directory. It contains no API keys, tokens, headers, URLs, environment dumps,
+prompts, completions, transcripts, logs, raw configs or state files, and it
+never uploads anything. Review it before sharing; see
+[support-bundle.md](docs/spec/security/support-bundle.md).
+
 ## Supported versions
 
 The latest 1.x release receives security fixes. Pre-1.0 releases are supported
