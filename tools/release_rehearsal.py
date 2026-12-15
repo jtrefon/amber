@@ -27,7 +27,8 @@ import subprocess
 import sys
 from pathlib import Path
 
-from release_check import PLAIN_VERSION, digest_file, read_formula
+from release_check import PLAIN_VERSION, digest_file
+from release_metadata import metadata_problems
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -36,13 +37,33 @@ FORBIDDEN_FLAGS = ("--publish", "--tag", "--sign", "--push", "--create-release",
 COMMIT = re.compile(r"^[0-9a-f]{40}$")
 ARCH_TOKEN = {"arm64": "arm64", "x86_64": "x86-64"}
 LICENSES = ("LICENSE", "NOTICE", "THIRD_PARTY_LICENSES")
-LIMITS = (
-    "macOS bsdtar has no GNU --mtime; mtimes come from the stage, so only the "
-    "double pack of one stage is byte-compared. Cross-checkout byte identity "
-    "is not claimed.",
-    "A locally built tarball is not the immutable published release asset.",
-    "A SHA-256 match is an integrity check, not signature or provenance verification.",
-)
+PLATFORM_COVERAGE = {
+    ("Darwin", "arm64"):
+        "rehearsal covers darwin-arm64 only; linux-x86_64 and apt/rpm package "
+        "channels are not qualified by this run",
+    ("Linux", "x86_64"):
+        "rehearsal covers linux-x86_64 only; darwin-arm64 and Homebrew promotion "
+        "are not qualified by this run",
+}
+
+
+def platform_limits(system):
+    """The reproducibility limits that apply to this host platform."""
+    limits = [
+        "A locally built tarball is not the immutable published release asset.",
+        "A SHA-256 match is an integrity check, not signature or provenance verification.",
+        "A rehearsal covers only the host platform; other OS/architecture artifacts "
+        "and distribution channels require their own recorded evidence.",
+    ]
+    if system == "Darwin":
+        limits.insert(0, "macOS bsdtar has no GNU --mtime; mtimes come from the stage, "
+                         "so only the double pack of one stage is byte-compared. "
+                         "Cross-checkout byte identity is not claimed.")
+    else:
+        limits.insert(0, "The Linux pack pins name order, mtime, owner and gzip "
+                         "timestamp; only the double pack of one stage is "
+                         "byte-compared. Cross-checkout byte identity is not promised.")
+    return limits
 
 
 def derive_version(root):
@@ -108,21 +129,18 @@ def license_problems(stage_root):
     return [f"staged license missing: {name}" for name in missing]
 
 
-def readiness_blockers(root, version):
+def readiness_blockers(root, version, system=None, machine=None):
     """Known reasons this candidate is not ready to be released.
 
     These are reported, never folded into the package rehearsal verdict. The
     rehearsal can pass while readiness is explicitly not assessed.
     """
-    blockers = []
-    try:
-        formula = read_formula(root)
-    except ValueError as bad:
-        blockers.append(f"Homebrew formula unusable: {bad}")
-    else:
-        if formula.version != version:
-            blockers.append(f"Homebrew formula pins {formula.version}, candidate is {version}")
+    blockers = metadata_problems(root, expected=version)
     blockers.append("strict live release qualification not assessed; historical evidence is insufficient")
+    if system is not None and machine is not None:
+        coverage = PLATFORM_COVERAGE.get((system, machine))
+        if coverage:
+            blockers.append(coverage)
     evidence = Path(root, "bench", "results", "releases", version)
     if not evidence.is_dir() or not any(evidence.iterdir()):
         blockers.append(f"no live benchmark evidence for {version} (NOT MEASURED)")
@@ -148,8 +166,14 @@ def make_manifest(commit, version, system, machine, blockers, checks):
             "status": "not_assessed",
             "blockers": blockers,
         },
-        "reproducibility_limits": list(LIMITS),
+        "reproducibility_limits": platform_limits(system),
     }
+
+
+def version_reported(output, version):
+    """Whether --version output contains the exact version token."""
+    tokens = output.replace("(", " ").replace(")", " ").split()
+    return version in tokens
 
 
 def run(cmd, cwd, env, log):
@@ -221,9 +245,10 @@ def rehearsal(args):
     if pack(out / "stage", a, args.system, epoch, env) or pack(out / "stage", b, args.system, epoch, env):
         problems.append("archive packing failed")
         return checks, problems
-    if subprocess.run(["cmp", str(a), str(b)], capture_output=True).returncode:
+    same = subprocess.run(["cmp", str(a), str(b)], capture_output=True).returncode == 0
+    checks["double_pack"] = "identical" if same else "differs"
+    if not same:
         problems.append("double pack is not byte-identical")
-    checks["double_pack"] = "identical" if not problems else "differs"
     (out / name).write_bytes(a.read_bytes())
     a.unlink()
     b.unlink()
@@ -245,7 +270,7 @@ def rehearsal(args):
     version_out = subprocess.run([str(binary), "--version"], env=isolated_env,
                                  capture_output=True, text=True)
     checks["embedded_version"] = version_out.stdout.strip()
-    if args.version not in checks["embedded_version"]:
+    if not version_reported(checks["embedded_version"], args.version):
         problems.append("staged binary does not report the candidate version")
 
     if subprocess.run(["tar", "-xzf", str(out / name), "-C", str(out / "extract")],
@@ -259,7 +284,7 @@ def rehearsal(args):
             ran = subprocess.run([str(extracted), "--version"], cwd=out / "empty",
                                  env=isolated_env, capture_output=True, text=True)
             checks["isolated_run"] = ran.stdout.strip()
-            if args.version not in checks["isolated_run"]:
+            if not version_reported(checks["isolated_run"], args.version):
                 problems.append("isolated binary does not report the candidate version")
     return checks, problems
 
@@ -279,11 +304,6 @@ def main(argv=None):
     ap.add_argument("--skip-tests", action="store_true", help="skip the test leg")
     args = ap.parse_args(argv)
 
-    try:
-        args.version = derive_version(args.root)
-    except (OSError, ValueError) as bad:
-        print(f"rehearsal: cannot derive version: {bad}", file=sys.stderr)
-        return 2
     if not COMMIT.match(args.commit or ""):
         print(f"rehearsal: --commit must be a 40-digit SHA: '{args.commit}'", file=sys.stderr)
         return 2
@@ -301,6 +321,11 @@ def main(argv=None):
               file=sys.stderr)
         return 2
 
+    try:
+        args.version = derive_version(args.root)
+    except (OSError, ValueError) as bad:
+        print(f"rehearsal: cannot derive version: {bad}", file=sys.stderr)
+        return 2
     args.system, args.machine = platform.system(), platform.machine()
     try:
         platform_asset(args.version, args.system, args.machine)
@@ -308,7 +333,7 @@ def main(argv=None):
         print(f"rehearsal: {bad}", file=sys.stderr)
         return 2
 
-    blockers = readiness_blockers(args.root, args.version)
+    blockers = readiness_blockers(args.root, args.version, args.system, args.machine)
     checks, problems = rehearsal(args)
     checks["compiler"] = subprocess.run([os.environ.get("CXX", "c++"), "--version"],
                                         capture_output=True, text=True).stdout.splitlines()[0]
