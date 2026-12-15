@@ -6480,6 +6480,30 @@ TEST(sec01_input_redirect_outside) {
     agent::Workspace::set_root(".");
 }
 
+// Command and process substitutions execute even when they ride inside double
+// quotes or a leading VAR=value assignment. They are the same escape as a
+// bare `$(...)` and must route to approval, while single-quoted text stays
+// inert data.
+TEST(sec01_quoted_and_assignment_substitutions_are_destructive) {
+    agent::Workspace::set_root("/tmp/amber_cls_ws");
+    const char* destructive[] = {
+        "echo \"$(touch pwned)\"",
+        "echo \"`touch pwned`\"",
+        "VAR=$(touch pwned) echo hi",
+        "VAR=\"$(touch pwned)\" echo hi",
+        "cat <(touch pwned)",
+        "echo >(touch pwned)",
+    };
+    for (const char* cmd : destructive)
+        ASSERT(agent::classify_shell(cmd, "/tmp/amber_cls_ws").effect ==
+               agent::ShellEffect::Destructive);
+    ASSERT(agent::classify_shell("echo '$(touch pwned)'", "/tmp/amber_cls_ws").effect ==
+           agent::ShellEffect::ReadOnly);
+    ASSERT(agent::classify_shell("echo '`touch pwned`'", "/tmp/amber_cls_ws").effect ==
+           agent::ShellEffect::ReadOnly);
+    agent::Workspace::set_root(".");
+}
+
 // ---------------------------------------------------------------------------
 // Characterisation tables for the classifier. It drives the approval gate, so
 // the split into helpers must not move a single verdict: every row below was
