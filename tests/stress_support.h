@@ -66,9 +66,9 @@ bool evaluate_host_guard(const HostFacts& facts, const HostPolicy& policy, std::
 bool validate_ceilings(const Ceilings& ceilings, const HostPolicy& policy, std::string* error);
 LatencyStats summarize_latencies(const std::vector<double>& samples_ms);
 std::vector<Check> evaluate_ceilings(const ResourceSample& baseline,
-                                     const ResourceSample& final_sample,
-                                     const ResourceSample& peak, const Ceilings& ceilings,
-                                     const LatencyStats& latency, double elapsed_seconds);
+                                     const ResourceSample& final_sample, const ResourceSample& peak,
+                                     const Ceilings& ceilings, const LatencyStats& latency,
+                                     double elapsed_seconds);
 bool verdict_passed(const std::vector<Check>& checks);
 
 long current_rss_kb();

@@ -160,8 +160,7 @@ TEST(stress_ceilings_flag_fd_and_thread_leaks) {
     agent::stress::Ceilings ceilings;
 
     auto final_fd = sample(61000, 65000, 40, 1, 0); // +28 fds
-    auto checks =
-        agent::stress::evaluate_ceilings(base, final_fd, final_fd, ceilings, latency, 1);
+    auto checks = agent::stress::evaluate_ceilings(base, final_fd, final_fd, ceilings, latency, 1);
     const auto* fd_growth = find_check(checks, "fd_growth");
     ASSERT_TRUE(fd_growth != nullptr);
     ASSERT_FALSE(fd_growth->ok);
@@ -190,8 +189,7 @@ TEST(stress_ceilings_flag_latency_duration_scratch_and_missing_samples) {
     latency.p50_ms = 5;
     latency.p99_ms = 2500; // over 2000 ms p99 ceiling
     latency.max_ms = 3000;
-    auto checks =
-        agent::stress::evaluate_ceilings(base, final_sample, base, ceilings, latency, 1);
+    auto checks = agent::stress::evaluate_ceilings(base, final_sample, base, ceilings, latency, 1);
     ASSERT_FALSE(find_check(checks, "latency_p99")->ok);
     ASSERT_TRUE(find_check(checks, "latency_max")->ok);
 
@@ -285,9 +283,9 @@ TEST(stress_ceilings_validate_bounds_and_refuse_unbounded_values) {
 TEST(stress_latency_summary_orders_and_bounds_samples) {
     const auto stats = agent::stress::summarize_latencies({4.0, 1.0, 3.0, 2.0, 100.0});
     ASSERT_EQ(stats.count, 5u);
-    ASSERT(std::fabs(stats.p50_ms - 3.0) < 0.0001);
-    ASSERT(std::fabs(stats.p99_ms - 100.0) < 0.0001);
-    ASSERT(std::fabs(stats.max_ms - 100.0) < 0.0001);
+    ASSERT_EQ(stats.p50_ms, 3.0);
+    ASSERT_EQ(stats.p99_ms, 100.0);
+    ASSERT_EQ(stats.max_ms, 100.0);
 
     const auto empty = agent::stress::summarize_latencies({});
     ASSERT_EQ(empty.count, 0u);

@@ -92,7 +92,7 @@ std::string trimmed(std::string text) {
 }
 
 mode_t mode_of(const std::string& path) {
-    struct stat st {};
+    struct stat st = {};
     if (::stat(path.c_str(), &st) != 0)
         return 0;
     return st.st_mode & 0777;
@@ -104,8 +104,7 @@ double elapsed_seconds(std::chrono::steady_clock::time_point since) {
         .count();
 }
 
-void update_peak(agent::stress::ResourceSample& peak,
-                 const agent::stress::ResourceSample& sample) {
+void update_peak(agent::stress::ResourceSample& peak, const agent::stress::ResourceSample& sample) {
     if (sample.rss_kb > peak.rss_kb)
         peak.rss_kb = sample.rss_kb;
     if (sample.peak_rss_kb > peak.peak_rss_kb)
@@ -260,8 +259,7 @@ public:
             cv_.notify_all();
             return true;
         }
-        return cv_.wait_for(lock, std::chrono::seconds(10),
-                            [&] { return arrived_ >= target_; });
+        return cv_.wait_for(lock, std::chrono::seconds(10), [&] { return arrived_ >= target_; });
     }
 
 private:
@@ -462,8 +460,7 @@ public:
     agent::ServerInfo probe_server() const override { return {}; }
 
     agent::Message chat(const std::vector<agent::Message>&,
-                        const std::vector<std::shared_ptr<agent::Tool>>&,
-                        agent::Stats*) override {
+                        const std::vector<std::shared_ptr<agent::Tool>>&, agent::Stats*) override {
         gate_->signal_one();
         while (!token_.is_requested())
             std::this_thread::sleep_for(1ms);
@@ -584,7 +581,8 @@ private:
         int chunks = 0;
         bool saw_done = false;
         auto decoder = agent::make_dialect("openai")->make_decoder(
-            out, [&](const agent::StreamChunk& chunk) {
+            out,
+            [&](const agent::StreamChunk& chunk) {
                 if (chunk.done)
                     saw_done = true;
                 else if (!chunk.delta.empty())
@@ -676,10 +674,10 @@ public:
 
     std::string step(int iteration) override {
         ScopedEnv env(scratch_, "provider");
-        const agent::Profile alpha = make_profile("alpha", "alpha-provider",
-                                                  "http://127.0.0.1:9/alpha/v1", "alpha-model");
-        const agent::Profile beta = make_profile("beta", "beta-provider",
-                                                 "http://127.0.0.1:9/beta/v1", "beta-model");
+        const agent::Profile alpha =
+            make_profile("alpha", "alpha-provider", "http://127.0.0.1:9/alpha/v1", "alpha-model");
+        const agent::Profile beta =
+            make_profile("beta", "beta-provider", "http://127.0.0.1:9/beta/v1", "beta-model");
         require(agent::save_profile(alpha), "cannot save alpha profile");
         require(agent::save_profile(beta), "cannot save beta profile");
 
@@ -708,8 +706,8 @@ public:
             agent::Config resolved = cfg;
             agent::apply_profile(resolved, *loaded);
             agent.set_provider(resolved, resolved.model);
-            const std::string expected = loaded->provider_name + "|" + loaded->model + "|" +
-                                         loaded->api_base;
+            const std::string expected =
+                loaded->provider_name + "|" + loaded->model + "|" + loaded->api_base;
             const std::size_t before = agent.context().get_all().size();
             reply = agent.run("turn " + std::to_string(turn) + "-" + std::to_string(iteration));
             require(reply == expected, "provider switch reply mismatch");
@@ -717,8 +715,7 @@ public:
                     "provider switch lost conversation history");
             const auto snapshot = agent.config_snapshot();
             require(snapshot->provider_name == loaded->provider_name &&
-                        snapshot->model == loaded->model &&
-                        snapshot->api_base == loaded->api_base,
+                        snapshot->model == loaded->model && snapshot->api_base == loaded->api_base,
                     "provider snapshot does not match the switch");
             const auto entries = log->snapshot();
             require(!entries.empty(), "fake client recorded no request");
@@ -757,8 +754,8 @@ public:
     }
 
 private:
-    std::vector<std::string> spawn_blocked(agent::SubAgentExecutor& executor, agent::TaskService& tasks,
-                                           agent::ToolRegistry& registry,
+    std::vector<std::string> spawn_blocked(agent::SubAgentExecutor& executor,
+                                           agent::TaskService& tasks, agent::ToolRegistry& registry,
                                            std::shared_ptr<StartGate> gate) {
         executor.set_tasks(&tasks);
         executor.set_parallel(true);
@@ -844,7 +841,8 @@ public:
             agent::EventBus bus;
             agent::TaskService tasks(bus);
             tasks.attach_store(&store);
-            running_id = tasks.create(task_record("restart", "running-" + std::to_string(iteration)));
+            running_id =
+                tasks.create(task_record("restart", "running-" + std::to_string(iteration)));
             require(!running_id.empty(), "could not create running task");
             require(tasks.started(running_id, 100), "could not start running task");
             require(tasks.progress(running_id, "working"), "could not progress running task");
@@ -1099,8 +1097,7 @@ public:
         require(run_git({"init", "-q"}) == 0, "git init failed");
         require(run_git({"config", "user.email", "stress@example.com"}) == 0,
                 "git config email failed");
-        require(run_git({"config", "user.name", "Stress Harness"}) == 0,
-                "git config name failed");
+        require(run_git({"config", "user.name", "Stress Harness"}) == 0, "git config name failed");
         write_text(project_ + "/a.txt", "base\n");
         write_text(project_ + "/staged.txt", "base\n");
         require(run_git({"add", "-A"}) == 0, "git add failed");
@@ -1126,9 +1123,8 @@ public:
         const auto after = service_->after_turn("stress turn " + std::to_string(iteration));
         require(after.ok() && after.kind == agent::CheckpointChangeKind::Created,
                 "after_turn failed: " + after.error);
-        const fs::path lock =
-            fs::path(agent::Workspace::state_dir_for(project_)) / "checkpoints" /
-            (session_ + ".index.lock");
+        const fs::path lock = fs::path(agent::Workspace::state_dir_for(project_)) / "checkpoints" /
+                              (session_ + ".index.lock");
         if (iteration % 3 == 0)
             write_text(lock.string(), "stale");
         const auto rolled = service_->rollback("0");
@@ -1420,8 +1416,7 @@ bool write_json_report(const std::string& path, bool passed, const Options& opti
                        const agent::stress::ResourceSample& peak,
                        const agent::stress::LatencyStats& latency,
                        const std::vector<agent::stress::Check>& checks,
-                       const std::vector<std::string>& failures,
-                       std::string& error) {
+                       const std::vector<std::string>& failures, std::string& error) {
     json doc;
     doc["tool"] = "resilience_stress";
     doc["verdict"] = passed ? "pass" : "fail";
@@ -1474,14 +1469,17 @@ void print_report(const Options& options, int steps_completed, double elapsed,
                   const std::vector<std::string>& failures,
                   const std::map<std::string, int>& failure_counts) {
     std::cout << "resilience_stress: " << (passed ? "PASS" : "FAIL") << "\n"
-              << "  steps: requested=" << options.ceilings.steps
-              << " completed=" << steps_completed << " workers=" << options.ceilings.workers
-              << " elapsed=" << elapsed << "s\n";
+              << "  steps: requested=" << options.ceilings.steps << " completed=" << steps_completed
+              << " workers=" << options.ceilings.workers << " elapsed=" << elapsed << "s\n";
     std::cout << "  scenarios:\n";
-    const std::vector<std::string> names = {"concurrent_sessions_workers", "streaming_cancel",
-                                            "provider_switch",              "cancellation_shutdown",
-                                            "restart_recovery",             "interrupted_writes",
-                                            "stale_messages",               "checkpoint_rollback",
+    const std::vector<std::string> names = {"concurrent_sessions_workers",
+                                            "streaming_cancel",
+                                            "provider_switch",
+                                            "cancellation_shutdown",
+                                            "restart_recovery",
+                                            "interrupted_writes",
+                                            "stale_messages",
+                                            "checkpoint_rollback",
                                             "migration"};
     for (const auto& name : names) {
         const auto it = failure_counts.find(name);
@@ -1602,7 +1600,8 @@ int main(int argc, char** argv) {
             if (elapsed_seconds(run_start) > options.ceilings.max_seconds) {
                 stopped_early = true;
                 if (failures.size() < 100)
-                    failures.push_back("duration ceiling reached; remaining scenario steps skipped");
+                    failures.push_back(
+                        "duration ceiling reached; remaining scenario steps skipped");
                 break;
             }
         }
@@ -1614,8 +1613,8 @@ int main(int argc, char** argv) {
     if (final_sample.peak_rss_kb > peak.peak_rss_kb)
         peak.peak_rss_kb = final_sample.peak_rss_kb;
     const auto latency = agent::stress::summarize_latencies(latencies);
-    auto checks = agent::stress::evaluate_ceilings(baseline, final_sample, peak,
-                                                   options.ceilings, latency, elapsed);
+    auto checks = agent::stress::evaluate_ceilings(baseline, final_sample, peak, options.ceilings,
+                                                   latency, elapsed);
     bool passed = failures.empty() && agent::stress::verdict_passed(checks);
     ::alarm(0);
     print_report(options, steps_completed, elapsed, baseline, final_sample, peak, latency, checks,

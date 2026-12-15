@@ -92,20 +92,19 @@ std::vector<Check> evaluate_resource_checks(const ResourceSample& baseline,
     const long rss_limit = ceilings.max_rss_mib * 1024;
     const long growth_limit = ceilings.max_rss_growth_mib * 1024;
     const std::string rss_limit_text = format_kib(rss_limit);
-    const bool samples_present = baseline.rss_kb >= 0 && baseline.peak_rss_kb >= 0 &&
-                                 baseline.fd_count >= 0 && baseline.thread_count >= 0 &&
-                                 final_sample.rss_kb >= 0 && final_sample.peak_rss_kb >= 0 &&
-                                 final_sample.fd_count >= 0 && final_sample.thread_count >= 0 &&
-                                 peak.rss_kb >= 0 && peak.peak_rss_kb >= 0 &&
-                                 peak.fd_count >= 0 && peak.thread_count >= 0;
-    checks.push_back(make_check("samples", samples_present, samples_present ? "all present" : "unavailable",
+    const bool samples_present =
+        baseline.rss_kb >= 0 && baseline.peak_rss_kb >= 0 && baseline.fd_count >= 0 &&
+        baseline.thread_count >= 0 && final_sample.rss_kb >= 0 && final_sample.peak_rss_kb >= 0 &&
+        final_sample.fd_count >= 0 && final_sample.thread_count >= 0 && peak.rss_kb >= 0 &&
+        peak.peak_rss_kb >= 0 && peak.fd_count >= 0 && peak.thread_count >= 0;
+    checks.push_back(make_check("samples", samples_present,
+                                samples_present ? "all present" : "unavailable",
                                 "all required samples present"));
 
     const bool peak_rss_known =
         final_sample.peak_rss_kb >= 0 && peak.peak_rss_kb >= 0 && peak.rss_kb >= 0;
-    const long peak_rss = peak_rss_known
-                              ? std::max({final_sample.peak_rss_kb, peak.peak_rss_kb, peak.rss_kb})
-                              : -1;
+    const long peak_rss =
+        peak_rss_known ? std::max({final_sample.peak_rss_kb, peak.peak_rss_kb, peak.rss_kb}) : -1;
     checks.push_back(make_check("peak_rss", peak_rss_known && peak_rss <= rss_limit,
                                 format_actual_value(peak_rss), "<= " + rss_limit_text));
 
@@ -114,7 +113,8 @@ std::vector<Check> evaluate_resource_checks(const ResourceSample& baseline,
     checks.push_back(make_check("rss_growth", rss_growth_known && rss_growth <= growth_limit,
                                 format_actual_value(rss_growth), "<= " + format_kib(growth_limit)));
 
-    const bool fd_known = final_sample.fd_count >= 0 && baseline.fd_count >= 0 && peak.fd_count >= 0;
+    const bool fd_known =
+        final_sample.fd_count >= 0 && baseline.fd_count >= 0 && peak.fd_count >= 0;
     const long fd_growth = (final_sample.fd_count >= 0 && baseline.fd_count >= 0)
                                ? final_sample.fd_count - baseline.fd_count
                                : -1;
@@ -128,20 +128,21 @@ std::vector<Check> evaluate_resource_checks(const ResourceSample& baseline,
                                 format_actual_value(peak.fd_count),
                                 "<= " + std::to_string(ceilings.max_fds)));
 
-    const bool thread_known = final_sample.thread_count >= 0 && baseline.thread_count >= 0 &&
-                              peak.thread_count >= 0;
+    const bool thread_known =
+        final_sample.thread_count >= 0 && baseline.thread_count >= 0 && peak.thread_count >= 0;
     const long thread_growth = (final_sample.thread_count >= 0 && baseline.thread_count >= 0)
                                    ? final_sample.thread_count - baseline.thread_count
                                    : -1;
-    checks.push_back(make_check("threads", thread_known && final_sample.thread_count <= ceilings.max_threads,
+    checks.push_back(make_check("threads",
+                                thread_known && final_sample.thread_count <= ceilings.max_threads,
                                 format_actual_value(final_sample.thread_count),
                                 "<= " + std::to_string(ceilings.max_threads)));
-    checks.push_back(make_check("thread_growth", thread_known && thread_growth <= ceilings.max_thread_growth,
-                                format_actual_value(thread_growth),
-                                "<= " + std::to_string(ceilings.max_thread_growth)));
-    checks.push_back(make_check("peak_threads", thread_known && peak.thread_count <= ceilings.max_threads,
-                                format_actual_value(peak.thread_count),
-                                "<= " + std::to_string(ceilings.max_threads)));
+    checks.push_back(make_check(
+        "thread_growth", thread_known && thread_growth <= ceilings.max_thread_growth,
+        format_actual_value(thread_growth), "<= " + std::to_string(ceilings.max_thread_growth)));
+    checks.push_back(make_check(
+        "peak_threads", thread_known && peak.thread_count <= ceilings.max_threads,
+        format_actual_value(peak.thread_count), "<= " + std::to_string(ceilings.max_threads)));
     return checks;
 }
 
@@ -150,20 +151,22 @@ std::vector<Check> evaluate_pathology_checks(const ResourceSample& final_sample,
                                              const LatencyStats& latency, double elapsed_seconds) {
     std::vector<Check> checks;
     const bool latency_known = latency.count > 0;
-    checks.push_back(make_check("latency_p99", latency_known && latency.p99_ms <= ceilings.max_latency_p99_ms,
-                                latency_known ? format_number(latency.p99_ms) + " ms" : "no samples",
-                                "<= " + format_number(ceilings.max_latency_p99_ms) + " ms"));
-    checks.push_back(make_check("latency_max", latency_known && latency.max_ms <= ceilings.max_latency_ms,
-                                latency_known ? format_number(latency.max_ms) + " ms" : "no samples",
-                                "<= " + format_number(ceilings.max_latency_ms) + " ms"));
-    checks.push_back(make_check("duration", elapsed_seconds >= 0.0 && elapsed_seconds <= ceilings.max_seconds,
-                                format_number(elapsed_seconds) + " s",
-                                "<= " + format_number(ceilings.max_seconds) + " s"));
+    checks.push_back(
+        make_check("latency_p99", latency_known && latency.p99_ms <= ceilings.max_latency_p99_ms,
+                   latency_known ? format_number(latency.p99_ms) + " ms" : "no samples",
+                   "<= " + format_number(ceilings.max_latency_p99_ms) + " ms"));
+    checks.push_back(
+        make_check("latency_max", latency_known && latency.max_ms <= ceilings.max_latency_ms,
+                   latency_known ? format_number(latency.max_ms) + " ms" : "no samples",
+                   "<= " + format_number(ceilings.max_latency_ms) + " ms"));
+    checks.push_back(make_check(
+        "duration", elapsed_seconds >= 0.0 && elapsed_seconds <= ceilings.max_seconds,
+        format_number(elapsed_seconds) + " s", "<= " + format_number(ceilings.max_seconds) + " s"));
     const std::uintmax_t scratch_limit =
         static_cast<std::uintmax_t>(ceilings.max_scratch_mib) * 1024ull * 1024ull;
     const std::uintmax_t scratch_peak = std::max(final_sample.scratch_bytes, peak.scratch_bytes);
-    checks.push_back(make_check("scratch_bytes", scratch_peak <= scratch_limit, format_mib(scratch_peak),
-                                "<= " + format_mib(scratch_limit)));
+    checks.push_back(make_check("scratch_bytes", scratch_peak <= scratch_limit,
+                                format_mib(scratch_peak), "<= " + format_mib(scratch_limit)));
     return checks;
 }
 
@@ -189,7 +192,7 @@ long current_rss_kb() {
 }
 
 long peak_rss_kb() {
-    struct rusage ru {};
+    struct rusage ru = {};
     if (getrusage(RUSAGE_SELF, &ru) != 0)
         return -1;
     return maxrss_kb(ru);
@@ -197,7 +200,7 @@ long peak_rss_kb() {
 
 long current_threads() {
 #ifdef __APPLE__
-    struct proc_taskinfo info {};
+    struct proc_taskinfo info = {};
     const int got = proc_pidinfo(getpid(), PROC_PIDTASKINFO, 0, &info, sizeof(info));
     if (got != static_cast<int>(sizeof(info)))
         return -1;
@@ -303,7 +306,7 @@ HostFacts sample_host_facts(const std::string& scratch_dir) {
     HostFacts facts;
     facts.memory_headroom_pct = memory_headroom_pct();
     facts.memory_known = facts.memory_headroom_pct >= 0.0;
-    struct statvfs stat {};
+    struct statvfs stat = {};
     if (statvfs(scratch_dir.c_str(), &stat) == 0) {
         facts.disk_known = true;
         facts.disk_free_bytes =
@@ -383,9 +386,9 @@ LatencyStats summarize_latencies(const std::vector<double>& samples_ms) {
 }
 
 std::vector<Check> evaluate_ceilings(const ResourceSample& baseline,
-                                     const ResourceSample& final_sample,
-                                     const ResourceSample& peak, const Ceilings& ceilings,
-                                     const LatencyStats& latency, double elapsed_seconds) {
+                                     const ResourceSample& final_sample, const ResourceSample& peak,
+                                     const Ceilings& ceilings, const LatencyStats& latency,
+                                     double elapsed_seconds) {
     std::vector<Check> checks = evaluate_resource_checks(baseline, final_sample, peak, ceilings);
     std::vector<Check> pathology =
         evaluate_pathology_checks(final_sample, peak, ceilings, latency, elapsed_seconds);

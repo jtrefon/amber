@@ -444,8 +444,7 @@ TEST(task_service_wait_observes_durable_terminal_state) {
     bool saw_early = false;
     for (int round = 0; round < 50 && !saw_early; ++round) {
         completed.store(false);
-        const std::string id =
-            tasks.create(make_record(agent::TaskKind::Command, "w", "durable"));
+        const std::string id = tasks.create(make_record(agent::TaskKind::Command, "w", "durable"));
         ASSERT_TRUE(tasks.started(id, 1));
         std::atomic<bool> go{false};
         std::thread finisher([&] {
@@ -459,8 +458,7 @@ TEST(task_service_wait_observes_durable_terminal_state) {
             const auto record = tasks.wait_for_terminal(id, 0, token);
             if (record) {
                 const auto disk = store.load(id);
-                if (!completed.load() || !disk ||
-                    disk->state != agent::TaskState::Succeeded)
+                if (!completed.load() || !disk || disk->state != agent::TaskState::Succeeded)
                     saw_early = true;
                 break;
             }
