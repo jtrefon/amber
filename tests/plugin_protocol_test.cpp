@@ -104,12 +104,39 @@ TEST(plugin_initialize_rejects_a_missing_result) {
     ASSERT(!agent::plugin_decode_initialize("not json").ok);
 }
 
+TEST(plugin_initialize_rejects_a_non_object_result) {
+    const PluginInitReply reply = agent::plugin_decode_initialize("{\"result\":[]}");
+    ASSERT(!reply.ok);
+    ASSERT_EQ(reply.error, std::string("initialize rejected"));
+}
+
 TEST(plugin_initialize_adopts_a_typed_boolean) {
     // The protocol prefers real booleans, but a plugin that spells it "true" or
     // 1 must not be rejected for it; read_bool already sets that contract.
     ASSERT(agent::plugin_decode_initialize("{\"result\":{\"ok\":\"true\"}}").ok);
     ASSERT(agent::plugin_decode_initialize("{\"result\":{\"ok\":1}}").ok);
     ASSERT(!agent::plugin_decode_initialize("{\"result\":{\"ok\":\"no\"}}").ok);
+}
+
+TEST(plugin_initialize_accepts_the_v1_handshake_shape) {
+    const PluginInitReply reply = agent::plugin_decode_initialize(
+        "{\"id\":1,\"result\":{\"protocol_version\":1,\"ok\":true}}");
+    ASSERT(reply.ok);
+    ASSERT_EQ(reply.error, std::string(""));
+}
+
+TEST(plugin_initialize_rejects_a_protocol_version_mismatch) {
+    const PluginInitReply reply = agent::plugin_decode_initialize(
+        "{\"id\":1,\"result\":{\"protocol_version\":2,\"ok\":true}}");
+    ASSERT(!reply.ok);
+    ASSERT_EQ(reply.error, std::string("protocol version 2 unsupported (harness speaks 1)"));
+}
+
+TEST(plugin_initialize_rejects_an_unreadable_protocol_version) {
+    const PluginInitReply reply = agent::plugin_decode_initialize(
+        "{\"id\":1,\"result\":{\"protocol_version\":\"v1\",\"ok\":true}}");
+    ASSERT(!reply.ok);
+    ASSERT(reply.error.find("protocol version") != std::string::npos);
 }
 
 // ---------------------------------------------------------------------------

@@ -1,11 +1,18 @@
 #!/usr/bin/env python3
-"""Exercise a real 0.8.9 -> 0.9.0 installed-tree upgrade.
+"""Exercise a real 0.8.9 -> 0.9.0 installed-tree upgrade and rollback.
 
 This is a release check, not a unit test: it drives the real TUI binaries on a
 pty, a loopback OpenAI endpoint and a scratch XDG tree. The old binary creates
 the 0.8.9 state (config, a saved session, a disabled plugin); the new binary
 reads it, migrates the connection to a profile, applies a project profile pin,
-creates a checkpoint and proves the 0.9 state survives a restart.
+creates a checkpoint and proves the 0.9 state survives a restart. The rollback
+phase then relaunches the 0.8.9 binary on the upgraded tree, proves the 0.9
+profiles/pin/plugin/checkpoint state survives that downgrade, and relaunches
+the candidate once more to prove forward compatibility.
+
+The orchestration contract is covered hermetically in
+`tests/gates/test_upgrade_check.py` with fake old/new executables; this script
+is the real-artifact check that downloads nothing and names the exact builds.
 
 Usage:
   python3 tools/upgrade_check.py --old /path/to/0.8.9/usr/local/bin/amber \
@@ -35,10 +42,33 @@ from pathlib import Path
 
 ANSI = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07]*(?:\x07|\x1b\\)|\([A-Z0-9]|[=>])")
 EXIT_READY = "[amber] exit-ready"
+OLD_VERSION = "0.8.9"
+NEW_VERSION = "0.9.0"
+PROMPT_MARKERS = ("UPGRADE-ROLLBACK", "UPGRADE-CHECKPOINT", "UPGRADE-OLD", "UPGRADE-NEW")
+DONE_MARKERS = {
+    "UPGRADE-OLD": "UPGRADE-OLD-DONE",
+    "UPGRADE-CHECKPOINT": "UPGRADE-CHECKPOINT-DONE",
+    "UPGRADE-ROLLBACK": "UPGRADE-ROLLBACK-DONE",
+}
 
 
 def text_of(raw):
     return ANSI.sub("", raw.decode("utf-8", "replace")).replace("\r", "")
+
+
+def prompt_marker(messages):
+    """The upgrade marker on the newest user turn, ignoring session history."""
+    for message in reversed(messages):
+        if not isinstance(message, dict) or message.get("role") != "user":
+            continue
+        content = message.get("content")
+        if not isinstance(content, str):
+            content = json.dumps(content)
+        for marker in PROMPT_MARKERS:
+            if marker in content:
+                return marker
+        return ""
+    return ""
 
 
 class Endpoint:
@@ -93,32 +123,34 @@ class Endpoint:
     def answer(request):
         try:
             messages = json.loads(request).get("messages", [])
-            tool_result = bool(messages) and messages[-1].get("role") == "tool"
-        except (ValueError, AttributeError):
-            tool_result = '"role": "tool"' in request
-        if tool_result:
-            done = ("UPGRADE-CHECKPOINT-DONE" if "UPGRADE-CHECKPOINT" in request
-                    else "UPGRADE-OLD-DONE")
+        except (ValueError, AttributeError, TypeError):
+            messages = []
+        marker = prompt_marker(messages)
+        last = messages[-1] if messages and isinstance(messages[-1], dict) else {}
+        if last.get("role") == "tool":
+            done = DONE_MARKERS.get(marker, "UPGRADE-OLD-DONE")
             return completion({"role": "assistant", "content": done}, "stop")
-        if "UPGRADE-CHECKPOINT" in request:
-            return completion({"role": "assistant", "content": None, "tool_calls": [{
-                "id": "call-checkpoint", "type": "function",
-                "function": {"name": "write", "arguments": json.dumps({
-                    "path": "note.txt",
-                    "edits": [{"old": "two", "new": "three"}],
-                })},
-            }]}, "tool_calls")
-        if "UPGRADE-NEW" in request:
+        edits = {
+            "UPGRADE-ROLLBACK": ("call-rollback", "three", "four"),
+            "UPGRADE-CHECKPOINT": ("call-checkpoint", "two", "three"),
+            "UPGRADE-OLD": ("call-old", "one", "two"),
+        }
+        if marker in edits:
+            call_id, old, new = edits[marker]
+            return write_reply(call_id, old, new)
+        if marker == "UPGRADE-NEW":
             return completion({"role": "assistant", "content": "UPGRADE-CONTEXT-CARRIED"}, "stop")
-        if "UPGRADE-OLD" in request:
-            return completion({"role": "assistant", "content": None, "tool_calls": [{
-                "id": "call-old", "type": "function",
-                "function": {"name": "write", "arguments": json.dumps({
-                    "path": "note.txt",
-                    "edits": [{"old": "one", "new": "two"}],
-                })},
-            }]}, "tool_calls")
         return completion({"role": "assistant", "content": "UPGRADE-UNEXPECTED"}, "stop")
+
+
+def write_reply(call_id, old, new):
+    return completion({"role": "assistant", "content": None, "tool_calls": [{
+        "id": call_id, "type": "function",
+        "function": {"name": "write", "arguments": json.dumps({
+            "path": "note.txt",
+            "edits": [{"old": old, "new": new}],
+        })},
+    }]}, "tool_calls")
 
 
 def completion(message, finish_reason):
@@ -143,6 +175,7 @@ class TuiRun:
         self.raw = bytearray()
         self.fd = -1
         self.pid = -1
+        self.eof = False
 
     def _pump(self, seconds):
         deadline = time.time() + seconds
@@ -153,8 +186,10 @@ class TuiRun:
             try:
                 chunk = os.read(self.fd, 65536)
             except OSError:
+                self.eof = True
                 return False
             if not chunk:
+                self.eof = True
                 return False
             self.raw.extend(chunk)
         return True
@@ -167,6 +202,8 @@ class TuiRun:
         while time.time() < deadline:
             if marker in self._text():
                 return True
+            if self.eof:
+                return False
             self._pump(0.1)
         return False
 
@@ -250,9 +287,53 @@ class Check:
         if not condition:
             self.failures.append(name)
 
+    def fail(self, name, detail=""):
+        self.ok(name, False, detail)
+
 
 def read(path):
     return Path(path).read_text(encoding="utf-8")
+
+
+def git(root, *args):
+    return subprocess.run(["git", "-C", str(root), *args],
+                          capture_output=True, text=True)
+
+
+def init_fixture_repo(root):
+    if git(root, "init", "-q").returncode != 0:
+        return False
+    identity = ("-c", "user.name=upgrade", "-c", "user.email=upgrade@example.invalid")
+    if git(root, *identity, "add", "note.txt").returncode != 0:
+        return False
+    return git(root, *identity, "commit", "-q", "-m", "initial").returncode == 0
+
+
+def checkpoint_refs(root):
+    return git(root, "for-each-ref", "--format=%(refname)", "refs/amber/checkpoints").stdout
+
+
+def binary_problem(path, version, label):
+    if not os.path.isfile(path):
+        return f"not a file: {path}"
+    if not os.access(path, os.X_OK):
+        return f"not executable: {path}"
+    try:
+        result = subprocess.run([path, "--version"], capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.SubprocessError) as error:
+        return f"cannot run {label} binary {path}: {error}"
+    if version not in result.stdout:
+        detail = result.stdout.strip() or result.stderr.strip() or "no output"
+        return f"{label} binary {path} reports '{detail}', expected {version}"
+    return ""
+
+
+def preflight_problem(old, new):
+    for path, version, label in ((old, OLD_VERSION, "old"), (new, NEW_VERSION, "new")):
+        problem = binary_problem(path, version, label)
+        if problem:
+            return f"{label}: {problem}"
+    return ""
 
 
 def main(argv=None):
@@ -264,10 +345,10 @@ def main(argv=None):
 
     old = os.path.abspath(args.old)
     new = os.path.abspath(args.new)
-    for path in (old, new):
-        if not os.path.isfile(path):
-            print(f"upgrade-check: not a file: {path}", file=sys.stderr)
-            return 2
+    problem = preflight_problem(old, new)
+    if problem:
+        print(f"upgrade-check: {problem}", file=sys.stderr)
+        return 2
 
     scratch = Path(tempfile.mkdtemp(prefix="amber-upgrade-"))
     root = scratch / "project"
@@ -293,18 +374,12 @@ def main(argv=None):
     )
     for name in ("AMBER_API_BASE", "AMBER_API_KEY", "AMBER_MODEL", "AMBER_STREAM"):
         env.pop(name, None)
-    subprocess_ok = os.system(f"git -C '{root}' init -q") == 0
-    subprocess_ok = subprocess_ok and os.system(
-        f"git -C '{root}' -c user.name=upgrade -c user.email=upgrade@example.invalid "
-        "add note.txt && "
-        f"git -C '{root}' -c user.name=upgrade -c user.email=upgrade@example.invalid "
-        "commit -q -m initial"
-    ) == 0
-    if not subprocess_ok:
+    if not init_fixture_repo(root):
         print("upgrade-check: git fixture failed", file=sys.stderr)
+        shutil.rmtree(scratch, ignore_errors=True)
         return 2
     head_before = read(root / ".git/HEAD").strip()
-    commit_before = os.popen(f"git -C '{root}' rev-parse HEAD").read().strip()
+    commit_before = git(root, "rev-parse", "HEAD").stdout.strip()
 
     endpoint = Endpoint()
     (config / "amber").mkdir(parents=True)
@@ -319,8 +394,9 @@ def main(argv=None):
         "stream=0\n"
     )
     check = Check()
+    aborted = ""
     old_version = subprocess.run([old, "--version"], capture_output=True, text=True).stdout
-    check.ok("the old binary reports 0.8.9", "0.8.9" in old_version, old_version.strip())
+    check.ok("the old binary reports 0.8.9", OLD_VERSION in old_version, old_version.strip())
     try:
         print("0.8.9")
         old_text = TuiRun(old, str(root), env, [
@@ -354,8 +430,11 @@ def main(argv=None):
             check.ok("the profile file is private",
                      stat.S_IMODE(default_profile.stat().st_mode) == 0o600)
         profiles_dir = config / "amber/profiles"
-        check.ok("the profiles directory is private",
-                 stat.S_IMODE(profiles_dir.stat().st_mode) == 0o700)
+        profiles_private = (profiles_dir.is_dir()
+                            and stat.S_IMODE(profiles_dir.stat().st_mode) == 0o700)
+        check.ok("the profiles directory is private", profiles_private,
+                 "" if profiles_private else "missing or wrong mode")
+        profiles_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
 
         # A second profile and a project pin. The pin changes the model, so the
         # next request proves it applied before the turn.
@@ -368,6 +447,7 @@ def main(argv=None):
             "api_key": "sk-prof-1234",
             "model": "profile-model",
         }, indent=2) + "\n")
+        (profiles_dir / "upgrade.json").chmod(0o600)
         (root / ".amber/profile").write_text("upgrade\n")
 
         print("0.9.0 profile pin + checkpoint")
@@ -384,13 +464,10 @@ def main(argv=None):
         check.ok("the masked profile key is shown", "sk-...1234" in checkpoint_text)
         check.ok("the checkpoint turn completed", "UPGRADE-CHECKPOINT-DONE" in checkpoint_text)
         check.ok("the checkpoint history lists a turn", "turn 1" in checkpoint_text)
-        refs = os.popen(
-            f"git -C '{root}' for-each-ref --format='%(refname)' refs/amber/checkpoints"
-        ).read()
-        check.ok("the checkpoint ref exists", "refs/amber/checkpoints/" in refs)
+        check.ok("the checkpoint ref exists", "refs/amber/checkpoints/" in checkpoint_refs(root))
         check.ok("the user HEAD did not move", read(root / ".git/HEAD").strip() == head_before)
         check.ok("the user commit did not move",
-                 os.popen(f"git -C '{root}' rev-parse HEAD").read().strip() == commit_before)
+                 git(root, "rev-parse", "HEAD").stdout.strip() == commit_before)
 
         print("0.9.0 restart (session + checkpoint + plugin state)")
         restart_text = TuiRun(new, str(root), env, [
@@ -400,9 +477,56 @@ def main(argv=None):
         check.ok("the checkpoint survives a restart", "turn 1" in restart_text)
         check.ok("the old plugin state survives", "off" in restart_text)
         check.ok("the checkpoint ref still exists",
-                 "refs/amber/checkpoints/" in os.popen(
-                     f"git -C '{root}' for-each-ref --format='%(refname)' "
-                     "refs/amber/checkpoints").read())
+                 "refs/amber/checkpoints/" in checkpoint_refs(root))
+
+        default_before = default_profile.read_bytes() if default_profile.exists() else None
+        upgrade_profile = profiles_dir / "upgrade.json"
+        upgrade_before = upgrade_profile.read_bytes() if upgrade_profile.exists() else None
+        pin_path = root / ".amber/profile"
+        pin_before = pin_path.read_bytes() if pin_path.exists() else None
+        plugin_before = plugin_state.read_bytes() if plugin_state.exists() else None
+
+        print("0.8.9 rollback (relaunch old binary on the upgraded tree)")
+        rollback_text = TuiRun(old, str(root), env, [
+            ("Change note.txt from three to four. UPGRADE-ROLLBACK\r",
+             "UPGRADE-ROLLBACK-DONE", 45),
+        ], "0.8.9 rollback").run()
+        check.ok("the 0.8.9 rollback turn completed", "UPGRADE-ROLLBACK-DONE" in rollback_text)
+        check.ok("the rollback turn changed the workspace", read(root / "note.txt") == "four\n")
+        check.ok("profiles/default.json survived the rollback",
+                 default_profile.exists()
+                 and default_profile.read_bytes() == default_before)
+        check.ok("the second profile survived the rollback",
+                 upgrade_profile.exists() and upgrade_profile.read_bytes() == upgrade_before)
+        check.ok("the profiles directory stayed private",
+                 profiles_dir.is_dir()
+                 and stat.S_IMODE(profiles_dir.stat().st_mode) == 0o700)
+        check.ok("the project profile pin survived the rollback",
+                 pin_path.exists() and pin_path.read_bytes() == pin_before)
+        check.ok("the old plugin state survived the rollback",
+                 plugin_state.exists() and plugin_state.read_bytes() == plugin_before)
+        check.ok("the checkpoint ref survived the rollback",
+                 "refs/amber/checkpoints/" in checkpoint_refs(root))
+        check.ok("the user HEAD did not move during rollback",
+                 read(root / ".git/HEAD").strip() == head_before)
+        check.ok("the user commit did not move during rollback",
+                 git(root, "rev-parse", "HEAD").stdout.strip() == commit_before)
+
+        print("0.9.0 restart after rollback")
+        after_rollback_text = TuiRun(new, str(root), env, [
+            ("/get model\r", "profile-model", 15),
+            ("/session history\r", "checkpoints (newest first", 15),
+            ("/get plugin info clock\r", "clock", 15),
+        ], "0.9.0 after rollback").run()
+        check.ok("the 0.9.0 candidate restarted after rollback",
+                 bool(after_rollback_text))
+        check.ok("the profile pin still applies after rollback",
+                 "profile-model" in after_rollback_text)
+        check.ok("the checkpoint is still listed after rollback",
+                 "turn 1" in after_rollback_text)
+        check.ok("the old plugin state is still off after rollback",
+                 "off" in after_rollback_text)
+        check.ok("the workspace stayed at the rollback edit", read(root / "note.txt") == "four\n")
 
         print("0.9.0 missing-config fallback")
         (config / "amber/config").rename(config / "amber/config.old")
@@ -417,6 +541,9 @@ def main(argv=None):
         legacy_text = TuiRun(new, str(root), env, [], "0.9.0 legacy config").run()
         check.ok("a legacy value warns and falls back",
                  "not a number; using default" in legacy_text)
+    except RuntimeError as error:
+        aborted = str(error)
+        check.fail("the upgrade check aborted")
     finally:
         endpoint.close()
         if args.keep or check.failures:
@@ -424,6 +551,8 @@ def main(argv=None):
         else:
             shutil.rmtree(scratch, ignore_errors=True)
 
+    if aborted:
+        print(f"upgrade-check: abort detail: {aborted}", file=sys.stderr)
     if check.failures:
         print(f"\nupgrade-check: FAILED ({len(check.failures)} check(s))")
         return 1
