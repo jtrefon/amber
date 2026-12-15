@@ -5,19 +5,28 @@ Run this in order. Every command must succeed before the next step.
 ## 1. The release commit
 
 - [ ] `version.txt` is stamped with the release version (`X.Y.Z`).
-- [ ] `debian/changelog` and both `rpm/*.spec` versions are either updated or
-      left to the CI stamp; verify the CI stamp still matches `version.txt`.
+- [ ] Committed version metadata agrees with `version.txt`:
+      `python3 tools/release_metadata.py --expected X.Y.Z` checks
+      `debian/changelog`, both `rpm/*.spec`, `packaging/arch/PKGBUILD`, the
+      `homebrew/amber.rb` version and the website's `version.txt` derivation.
+      The package workflows still stamp the copied source changelog/spec from
+      the tag at build time, but the committed tree must agree before a tag is
+      cut. A stale literal is a readiness blocker and fails closed; it is not
+      rewritten by the gate. Do not bump these tracked values merely to make
+      the check pass before the version/scope decision and stamp commit.
 - [ ] `homebrew/amber.rb` has the release version. Its sha256 comes from the
       immutable artifact described in §4 and is populated only in a proposed
       formula copy that has been reviewed before promotion. The tracked formula
       and checksum stay untouched until a release decision is approved.
-- [ ] `python3 tools/release_check.py --tag vX.Y.Z --check-formula` passes. This
-      is the **pre-tag version-only** gate: it requires `version.txt`, the tag
-      and the formula's version metadata to agree, and rejects a missing or
-      malformed formula. It verifies no digest, because the artifact that digest
-      describes does not exist until the tag has been built. A stale candidate
-      is expected to fail this gate until the release decision is made; report
-      that failure rather than changing the tracked formula to make it pass.
+- [ ] `python3 tools/release_check.py --tag vX.Y.Z --check-formula` and
+      `python3 tools/release_metadata.py --expected X.Y.Z` pass (both are run
+      by `make release-check TAG=vX.Y.Z`). This is the **pre-tag version-only**
+      gate: it requires `version.txt`, the tag and the committed metadata to
+      agree, and rejects a missing or malformed source. It verifies no digest,
+      because the artifact that digest describes does not exist until the tag
+      has been built. A stale candidate is expected to fail this gate until the
+      release decision is made; report that failure rather than changing the
+      tracked metadata to make it pass.
 - [ ] `SECURITY.md`, `docs/UPGRADING.md` and `docs/release-checklist.md` are in
       the tree.
 
@@ -132,8 +141,11 @@ host, pushes a tap, creates a tag or signs anything with production credentials.
 `tools/release_rehearsal.py --root <checkout> --out <scratch> --commit <sha>`
 performs the whole sequence and writes `rehearsal-manifest.json` labelled
 `REHEARSAL / NON-RELEASE`. `.github/workflows/rc-rehearsal.yml` offers the same
-sequence as a manual-only, read-only CI job that uploads artifacts as CI
-artefacts. It is not dispatched before controller review.
+sequence as a manual-only, read-only CI matrix on the two supported release
+runners (`macos-latest` = `darwin-arm64`, `ubuntu-24.04` = `linux-x86_64`),
+with isolated per-platform artifacts uploaded as CI artefacts. It installs
+dependencies from trusted `main` before detaching to the candidate, and is not
+dispatched before controller review.
 
 - [ ] Pin an exact commit SHA; the rehearsal fails closed when HEAD resolves to
       another ref or when a publish/sign/tag flag is supplied.
@@ -149,15 +161,17 @@ artefacts. It is not dispatched before controller review.
       byte-identical on macOS; only the double pack of one stage is compared.
 
 A green rehearsal does **not** make the candidate releasable. The manifest
-keeps `release_readiness.status` at `not_assessed` and lists blockers such as a
-stale Homebrew formula version and missing live benchmark evidence. Those must
-be resolved and signed off separately (§1-§3 and §4 above); the package gate
-never silently promotes itself into a release decision.
+keeps `release_readiness.status` at `not_assessed` and lists blockers such as
+each stale packaging/formula/website metadata source, the platforms and package
+channels this host run did not cover, and missing live benchmark evidence.
+Those must be resolved and signed off separately (§1-§3 and §4 above); the
+package gate never silently promotes itself into a release decision.
 
 ## 5. Website and announcement
 
-- [ ] The website version reads the tagged `version.txt` and the build/smoke
-      jobs are green.
+- [ ] The website version reads the tagged `version.txt`, the build/smoke jobs
+      are green, and `tools/release_metadata.py` confirms the website source
+      still derives its version from `version.txt`.
 - [ ] Beta copy is replaced with the 1.0 status.
 - [ ] Release notes list breaking changes, the plugin tier status, the
       coverage/floors actually measured and the flake state at the release
