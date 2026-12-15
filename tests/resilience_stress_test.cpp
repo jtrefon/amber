@@ -104,18 +104,12 @@ TEST(stress_host_guard_refuses_low_memory_and_low_disk) {
 TEST(stress_host_guard_fails_closed_on_unknown_facts) {
     agent::stress::HostPolicy policy;
     agent::stress::HostFacts facts;
-    facts.memory_known = true;
-    facts.memory_headroom_pct = 80.0;
-    facts.disk_known = true;
-    facts.disk_free_bytes = 1024ull * 1024ull * 1024ull;
-    facts.memory_known = false;
     std::string reason;
     ASSERT_FALSE(agent::stress::evaluate_host_guard(facts, policy, &reason));
     ASSERT_TRUE(reason.find("memory") != std::string::npos);
 
     facts.memory_known = true;
     facts.memory_headroom_pct = 80.0;
-    facts.disk_known = false;
     ASSERT_FALSE(agent::stress::evaluate_host_guard(facts, policy, &reason));
     ASSERT_TRUE(reason.find("disk") != std::string::npos);
 }

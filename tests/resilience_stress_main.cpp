@@ -147,8 +147,7 @@ struct SavedVar {
 
 class ScopedEnv {
 public:
-    ScopedEnv(const std::string& scratch, const std::string& name) {
-        root_ = scratch + "/" + name;
+    ScopedEnv(const std::string& scratch, const std::string& name) : root_(scratch + "/" + name) {
         std::error_code ec;
         fs::create_directories(root_ + "/project", ec);
         fs::create_directories(root_ + "/xdg-config", ec);
@@ -1088,8 +1087,8 @@ private:
 
 class CheckpointScenario : public Scenario {
 public:
-    explicit CheckpointScenario(const std::string& scratch) : scratch_(scratch) {
-        root_ = scratch + "/checkpoint";
+    explicit CheckpointScenario(const std::string& scratch)
+        : scratch_(scratch), root_(scratch + "/checkpoint") {
         std::error_code ec;
         fs::remove_all(root_, ec);
         ScopedEnv env(scratch, "checkpoint");
