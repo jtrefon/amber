@@ -61,6 +61,7 @@ private:
     void bind_command_handlers(CommandSpec& spec);
     research::ResearchCommands* commands();
     void refresh();
+    void shutdown_impl();
     std::vector<std::string> panel_lines() const;
 
     std::unique_ptr<research::ResearchService> service_;

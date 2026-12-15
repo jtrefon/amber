@@ -351,6 +351,8 @@ std::string ResearchCommands::launch(const std::string& arg, agent::HostAdmissio
     const StoredResearch stored = service_.load(current_);
     if (!stored.result.ok())
         return "error: " + stored.result.reason;
+    if (!stored.session.has_value())
+        return "error: the session snapshot is missing";
     const HostLaunchReport report =
         host_->launch(*stored.session, tokens[0], tokens[1], context, port);
     if (!report.result.ok())

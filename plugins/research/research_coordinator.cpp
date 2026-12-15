@@ -345,8 +345,7 @@ bool leg_nonretryable(const fs::path& root, std::string_view research_id, std::s
         const auto result = payload_of(dir / (attempt_id_of(file.name) + ".result.json"));
         if (!result)
             return false;
-        return result->value("succeeded", false) == false &&
-               result->value("retryable", true) == false;
+        return !result->value("succeeded", false) && !result->value("retryable", true);
     });
 }
 

@@ -11,7 +11,7 @@ namespace {
 namespace fs = std::filesystem;
 
 const char* const kFixtureStrategy = "fixture";
-constexpr std::size_t kContextCap = 12 * 1024;
+constexpr std::size_t kContextCap = std::size_t{12} * 1024;
 
 const ResearchLeg* find_leg(const ResearchPlan& plan, std::string_view id) {
     for (const ResearchLeg& leg : plan.legs)
@@ -252,26 +252,41 @@ DomainResult stop_owner_in(const fs::path& root, const std::string& research_id,
     return DomainResult::accepted();
 }
 
-DomainResult validate_launch(const ResearchSession& session, const std::string& leg_id,
-                             const HostLaunchContext& context, const agent::HostAdmissionPort* port,
-                             const ResearchLeg*& leg) {
-    if (!port)
-        return DomainResult::unavailable("host admission is unavailable");
-    if (context.owner_closed)
-        return DomainResult::refused("research owner is closed");
-    if (context.owner_id.empty() || context.project_root.empty())
-        return DomainResult::invalid("research launch needs an owner and project root");
-    if (!context.worktree.empty() && context.worktree != context.project_root)
-        return DomainResult::refused("research worktree isolation is unsupported");
+const ResearchLeg* validate_launch(const ResearchSession& session, const std::string& leg_id,
+                                   const HostLaunchContext& context,
+                                   const agent::HostAdmissionPort* port, DomainResult& error) {
+    if (!port) {
+        error = DomainResult::unavailable("host admission is unavailable");
+        return nullptr;
+    }
+    if (context.owner_closed) {
+        error = DomainResult::refused("research owner is closed");
+        return nullptr;
+    }
+    if (context.owner_id.empty() || context.project_root.empty()) {
+        error = DomainResult::invalid("research launch needs an owner and project root");
+        return nullptr;
+    }
+    if (!context.worktree.empty() && context.worktree != context.project_root) {
+        error = DomainResult::refused("research worktree isolation is unsupported");
+        return nullptr;
+    }
     const std::optional<ResearchPlan>& plan = session.plan();
-    if (!plan)
-        return DomainResult::refused("research is not executing");
-    leg = find_leg(*plan, leg_id);
-    if (!leg)
-        return DomainResult::invalid("research leg is not in the plan");
-    if (leg->strategy != kFixtureStrategy)
-        return DomainResult::refused("research strategy is unsupported for host launch");
-    return DomainResult::accepted();
+    if (!plan) {
+        error = DomainResult::refused("research is not executing");
+        return nullptr;
+    }
+    const ResearchLeg* leg = find_leg(*plan, leg_id);
+    if (!leg) {
+        error = DomainResult::invalid("research leg is not in the plan");
+        return nullptr;
+    }
+    if (leg->strategy != kFixtureStrategy) {
+        error = DomainResult::refused("research strategy is unsupported for host launch");
+        return nullptr;
+    }
+    error = DomainResult::accepted();
+    return leg;
 }
 
 AttemptIntent launch_intent(const ResearchSession& session, const std::string& leg_id,
@@ -344,10 +359,10 @@ HostLaunchReport ResearchHostEngine::launch(const ResearchSession& session,
                                             agent::HostAdmissionPort* port) const {
     HostLaunchReport report;
     report.attempt_id = attempt_id;
-    const ResearchLeg* leg = nullptr;
-    const DomainResult checked = validate_launch(session, leg_id, context, port, leg);
-    if (!checked.ok()) {
-        report.result = checked;
+    DomainResult validation;
+    const ResearchLeg* leg = validate_launch(session, leg_id, context, port, validation);
+    if (!leg) {
+        report.result = validation;
         return report;
     }
     AttemptLedger ledger(root_);
@@ -379,11 +394,11 @@ DomainResult ResearchHostEngine::reconcile_all(agent::HostAdmissionPort* port) c
     for (const std::string& research_id : open_research_ids()) {
         AttemptLedger ledger(root_);
         const StoredResearch stored = store.load(research_id);
-        if (!stored.session) {
+        if (stored.session.has_value()) {
+            const std::uint32_t revision = stored.session->charter().revision;
             for (const AttemptReservation& reservation : ledger.open(research_id)) {
-                const DomainResult result =
-                    settle_unknown(ledger, research_id, reservation.intent.attempt_id, {},
-                                   "research session snapshot is unavailable");
+                const DomainResult result = reconcile_one(root_, research_id, revision,
+                                                          reservation.intent.attempt_id, port);
                 if (!result.ok())
                     return result;
             }
@@ -391,8 +406,8 @@ DomainResult ResearchHostEngine::reconcile_all(agent::HostAdmissionPort* port) c
         }
         for (const AttemptReservation& reservation : ledger.open(research_id)) {
             const DomainResult result =
-                reconcile_one(root_, research_id, stored.session->charter().revision,
-                              reservation.intent.attempt_id, port);
+                settle_unknown(ledger, research_id, reservation.intent.attempt_id, {},
+                               "research session snapshot is unavailable");
             if (!result.ok())
                 return result;
         }

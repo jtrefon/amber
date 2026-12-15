@@ -37,7 +37,7 @@ ResearchPlugin::ResearchPlugin(std::filesystem::path root, agent::HostAdmissionP
     : root_(std::move(root)), host_override_(host) {}
 
 ResearchPlugin::~ResearchPlugin() {
-    shutdown();
+    shutdown_impl();
 }
 
 std::filesystem::path ResearchPlugin::effective_root() const {
@@ -123,6 +123,10 @@ bool ResearchPlugin::initialize(const agent::PluginContext& ctx) {
 }
 
 void ResearchPlugin::shutdown() {
+    shutdown_impl();
+}
+
+void ResearchPlugin::shutdown_impl() {
     admission_open_ = false;
     stop_host_work();
     commands_.reset();
