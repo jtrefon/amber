@@ -18,9 +18,18 @@ PluginLineState plugin_take_line(std::string& buffer, std::string& line) {
 
 PluginInitReply plugin_decode_initialize(const std::string& line) {
     const nlohmann::json resp = nlohmann::json::parse(line, nullptr, false);
-    if (resp.is_discarded() || !resp.is_object() || !resp.contains("result") ||
-        !read_bool(resp["result"], "ok", false))
+    if (resp.is_discarded() || !resp.is_object() || !resp.contains("result"))
         return {false, "initialize rejected"};
+    const nlohmann::json& result = resp["result"];
+    if (!read_bool(result, "ok", false))
+        return {false, "initialize rejected"};
+    if (result.contains("protocol_version")) {
+        const long long version = read_int(result, "protocol_version", 0);
+        if (version != kPluginProtocolVersion)
+            return {false, "protocol version " + std::to_string(version) +
+                               " unsupported (harness speaks " +
+                               std::to_string(kPluginProtocolVersion) + ")"};
+    }
     return {true, ""};
 }
 
