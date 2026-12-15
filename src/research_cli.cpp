@@ -52,6 +52,8 @@ int exit_code(const DomainResult& result) {
         return kRefused;
     case DomainStatus::Stale:
         return kStale;
+    case DomainStatus::Unavailable:
+        return kUnavailable;
     case DomainStatus::Ok:
         break;
     }

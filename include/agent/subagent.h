@@ -20,6 +20,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <set>
 #include <string>
 #include <thread>
@@ -49,6 +50,9 @@ struct SpawnRequest {
     std::string label;
     int max_turns = 0;
     TaskOwner owner;
+    // Optional upper bound on the child's AgentMode. A host admission port
+    // uses Write so a Yolo host config cannot bypass inherited approvals.
+    std::optional<AgentMode> mode_ceiling;
 };
 
 class SubAgentExecutor {

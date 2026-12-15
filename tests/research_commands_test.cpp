@@ -263,6 +263,20 @@ TEST(research_commands_report_load_failures_for_each_verb) {
     ASSERT_TRUE(commands.status("").find("awaiting approval") != std::string::npos);
 }
 
+TEST(research_commands_launch_and_reconcile_need_a_host) {
+    TempRoot temp;
+    ResearchService service(temp.root);
+    ResearchCommands commands(service);
+    ASSERT_TRUE(commands.reconcile("", nullptr).rfind("error:", 0) == 0);
+    ASSERT_TRUE(commands.start(temp.write("charter.json", charter_document()).string())
+                    .find("awaiting approval") != std::string::npos);
+    ASSERT_TRUE(commands.launch("", nullptr, HostLaunchContext{}).rfind("error:", 0) == 0);
+    ASSERT_TRUE(commands.launch("leg-baseline attempt-1", nullptr, HostLaunchContext{})
+                    .find("unavailable") != std::string::npos);
+    ASSERT_TRUE(commands.reconcile("a b", nullptr).rfind("error:", 0) == 0);
+    ASSERT_TRUE(commands.reconcile("", nullptr).find("unavailable") != std::string::npos);
+}
+
 TEST(research_commands_export_refuses_an_existing_status_file) {
     TempRoot temp;
     ResearchService service(temp.root);

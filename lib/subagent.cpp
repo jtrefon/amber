@@ -46,6 +46,18 @@ const char* approval_result(Approval approval) {
     return allowed ? "allowed" : "denied";
 }
 
+int mode_rank(AgentMode mode) noexcept {
+    switch (mode) {
+    case AgentMode::Read:
+        return 0;
+    case AgentMode::Write:
+        return 1;
+    case AgentMode::Yolo:
+        return 2;
+    }
+    return 0;
+}
+
 std::string compose_prompt(const SpawnRequest& request) {
     return "## Task\n\n" + request.goal + "\n\n## Context\n\n" + request.context +
            "\n\n## Report\n\n" + request.expect;
@@ -432,6 +444,9 @@ std::string SubAgentExecutor::execute_child(const Work& work, const Cancellation
                                             std::string& err, std::string* transcript) {
     Config sub_cfg = sub_config();
     sub_cfg.cancel_token = token;
+    if (work.request.mode_ceiling.has_value() &&
+        mode_rank(sub_cfg.mode) > mode_rank(*work.request.mode_ceiling))
+        sub_cfg.mode = *work.request.mode_ceiling;
     if (work.request.max_turns > 0)
         sub_cfg.max_tool_iterations = work.request.max_turns;
     const AgentHooks sub_hooks = progress_hooks(work.task_id);

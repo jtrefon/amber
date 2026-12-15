@@ -26,6 +26,13 @@ ToolRole parse_tool_role(const std::string& name) {
 }
 
 void ToolRegistry::register_tool(std::unique_ptr<Tool> tool, std::string owner, ToolMeta meta) {
+    register_shared_tool(std::shared_ptr<Tool>(std::move(tool)), std::move(owner), std::move(meta));
+}
+
+void ToolRegistry::register_shared_tool(std::shared_ptr<Tool> tool, std::string owner,
+                                        ToolMeta meta) {
+    if (!tool)
+        return;
     std::scoped_lock lk(mtx_);
     // Idempotent by name: re-registration (a second Agent, a skills
     // re-discovery) replaces the earlier instance instead of duplicating
@@ -33,7 +40,7 @@ void ToolRegistry::register_tool(std::unique_ptr<Tool> tool, std::string owner, 
     // servers ("Tool names must be unique"). The replacement takes over the
     // registration entirely, owner included, so a plugin whose name was
     // superseded owns nothing it did not put there.
-    std::shared_ptr<Tool> owned(std::move(tool));
+    std::shared_ptr<Tool> owned = std::move(tool);
     const std::string name = owned->name();
     for (auto& entry : tools_) {
         if (entry.tool->name() == name) {
