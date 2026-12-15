@@ -2997,6 +2997,9 @@ TEST(runtime_external_plugin_uses_owner_scoped_lazy_tools) {
     const auto status = runtime.status("fake");
     ASSERT(!status.contributions.empty());
     ASSERT(status.contributions[0].kind == CapabilityKind::ToolSource);
+    // The manifest carries a completion subtree, but the external tier is
+    // tools-only at 1.0: no command namespace is mounted.
+    ASSERT_EQ(runtime.commands().size(), 0u);
 
     ASSERT(runtime.set_state("fake", false));
     ASSERT(f.tools.find("plugin_fake_echo") == nullptr);
