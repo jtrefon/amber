@@ -1465,7 +1465,7 @@ $(BUILD_DIR)/completions_test: $(COMP_TEST_OBJ) $(BUILD_DIR)/tui/command_line.o 
 $(BUILD_DIR)/plugin_test: $(PLUGIN_TEST_OBJ) $(BUILD_DIR)/$(CORE_LIB) $(BUILD_DIR)/$(TOOLS_LIB)
 	$(CXX) $(CXXFLAGS) $(LD_WERROR) $(LDFLAGS) -o $@ $(PLUGIN_TEST_OBJ) $(CORE_AND_TOOLS) $(DUP_LIB_FLAG) $(CURL_LIBS)
 
-$(BUILD_DIR)/bench_test: $(BENCH_TEST_OBJ) $(BENCH_OBJS) $(BUILD_DIR)/$(CLI_BIN) $(BUILD_DIR)/$(PLUGIN_LIB) $(BUILD_DIR)/$(CORE_LIB) $(BUILD_DIR)/$(TOOLS_LIB)
+$(BUILD_DIR)/bench_test: $(BENCH_TEST_OBJ) $(BENCH_OBJS) $(BUILD_DIR)/$(CLI_BIN) $(BUILD_DIR)/$(BENCH_BIN) $(BUILD_DIR)/$(PLUGIN_LIB) $(BUILD_DIR)/$(CORE_LIB) $(BUILD_DIR)/$(TOOLS_LIB)
 	$(CXX) $(CXXFLAGS) $(LD_WERROR) $(LDFLAGS) -o $@ $(BENCH_TEST_OBJ) $(BENCH_OBJS) $(FULL_LIBS) $(DUP_LIB_FLAG) $(CURL_LIBS)
 
 bench: $(BUILD_DIR)/$(BENCH_BIN) $(MCP_FIXTURES)
@@ -1615,7 +1615,8 @@ bench-release-check:
 		--version "$(VERSION)" \
 		$(if $(BENCH_RESULTS_DIR),--results-dir "$(BENCH_RESULTS_DIR)") \
 		$(if $(BENCH_PREVIOUS_DIR),--previous-dir "$(BENCH_PREVIOUS_DIR)") \
-		$(if $(CHANGED_PATHS),--changed-paths-file "$(CHANGED_PATHS)")
+		$(if $(CHANGED_PATHS),--changed-paths-file "$(CHANGED_PATHS)") \
+		$(if $(BENCH_INITIAL_BASELINE),--initial-baseline)
 
 # Release qualification: generate the expected corpus manifest from the
 # trusted candidate binary, beside the artifact it will judge. The endpoint is
@@ -1625,8 +1626,7 @@ bench-expected-manifest:
 	@test -n "$(BENCH_PROFILE)" || { echo "bench-expected-manifest: set BENCH_PROFILE"; exit 2; }
 	@python3 $(SRC_DIR)/tools/bench_expected_manifest.py --binary "$(BUILD_DIR)/$(BENCH_BIN)" \
 		--version "$(VERSION)" --profile "$(BENCH_PROFILE)" \
-		--out "$(if $(BENCH_RESULTS_DIR),$(BENCH_RESULTS_DIR),$(SRC_DIR)/bench/results/releases/$(VERSION))/corpus_manifest.json" \
-		$(if $(BENCH_INITIAL_BASELINE),--initial-baseline)
+		--out "$(if $(BENCH_RESULTS_DIR),$(BENCH_RESULTS_DIR),$(SRC_DIR)/bench/results/releases/$(VERSION))/corpus_manifest.json"
 
 # Render the committed hermetic report for the website. Run after the version
 # stamp and before the release commit, so the page reads the same data the
