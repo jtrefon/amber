@@ -2530,12 +2530,21 @@ TEST(sec03_semantic_index_skips_symlink_escape) {
 TEST(sec03_search_tool_clamps_max) {
     // SearchTool must clamp max to a reasonable upper bound so a model
     // cannot request an unbounded result set.
-    agent::Workspace::set_root("/tmp");
+    const std::string dir = "/tmp/amber_sec03_max";
+    run_cmd("rm -rf " + dir + " && mkdir -p " + dir);
+    {
+        std::ofstream f(dir + "/many.txt");
+        for (int i = 0; i < 1200; ++i)
+            f << "needle " << i << "\n";
+    }
+    agent::Workspace::set_root(dir);
     auto tool = agent::make_search_tool(agent::builtin_search_backend_provider());
-    // A huge max must not crash or produce an unbounded query.
-    auto r = tool->execute({{"pattern", "x"}, {"max", 999999999}});
-    ASSERT_TRUE(r.ok); // it runs, just clamped
-    run_cmd("rm -rf /tmp/amber_sec03_sym /tmp/amber_sec03_outside");
+    // A huge max must not crash or return more than the hard ceiling.
+    auto r = tool->execute({{"pattern", "needle"}, {"max", 999999999}});
+    ASSERT_TRUE(r.ok);
+    ASSERT_EQ(r.meta.value("hits", 0L), 1000L);
+    agent::Workspace::set_root(".");
+    run_cmd("rm -rf " + dir + " /tmp/amber_sec03_sym /tmp/amber_sec03_outside");
 }
 
 TEST(search_tool_mode_switch) {
