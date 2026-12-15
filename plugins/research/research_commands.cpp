@@ -107,7 +107,8 @@ DomainResult parse_proposal_json(std::string_view bytes, ResearchProposal& propo
     return validate_charter(proposal.charter);
 }
 
-ResearchCommands::ResearchCommands(ResearchService& service) : service_(service) {}
+ResearchCommands::ResearchCommands(ResearchService& service, ResearchHostEngine* host)
+    : service_(service), host_(host) {}
 
 std::string ResearchCommands::resolve_id(const std::string& arg) const {
     return arg.empty() ? current_ : arg;
@@ -338,6 +339,44 @@ std::string ResearchCommands::export_session(const std::string& arg) {
     if (!exported.ok())
         return "error: " + exported.reason;
     return "exported " + current_ + " to " + tokens[0];
+}
+
+std::string ResearchCommands::launch(const std::string& arg, agent::HostAdmissionPort* port,
+                                     const HostLaunchContext& context) {
+    const std::vector<std::string> tokens = split(arg);
+    if (tokens.size() != 2 || current_.empty())
+        return "error: usage: /research launch <leg> <attempt>";
+    if (!host_ || !port)
+        return "error: host admission is unavailable";
+    const StoredResearch stored = service_.load(current_);
+    if (!stored.result.ok())
+        return "error: " + stored.result.reason;
+    if (!stored.session.has_value())
+        return "error: the session snapshot is missing";
+    const HostLaunchReport report =
+        host_->launch(*stored.session, tokens[0], tokens[1], context, port);
+    if (!report.result.ok())
+        return "error: " + report.result.reason;
+    return "launched " + tokens[0] + " " + tokens[1] + " as task " + report.task_id;
+}
+
+std::string ResearchCommands::reconcile(const std::string& arg, agent::HostAdmissionPort* port) {
+    const std::vector<std::string> tokens = split(arg);
+    if (tokens.size() > 1)
+        return "error: usage: /research reconcile [id]";
+    const std::string id = tokens.empty() ? current_ : tokens[0];
+    if (id.empty())
+        return "error: no research session; pass an id";
+    if (!host_ || !port)
+        return "error: host admission is unavailable";
+    const StoredResearch stored = service_.load(id);
+    if (!stored.result.ok())
+        return "error: " + stored.result.reason;
+    const DomainResult reconciled = host_->reconcile_all(port);
+    if (!reconciled.ok())
+        return "error: " + reconciled.reason;
+    remember(id);
+    return "reconciled " + id + " open attempts";
 }
 
 ResearchView ResearchCommands::current_view(std::size_t finding_limit) const {

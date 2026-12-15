@@ -69,6 +69,11 @@ public:
     // plugin's tool; the host may take a name back. This is the 1.0 no-shadow
     // policy; a per-name shadow stack is post-1.0.
     void register_tool(std::unique_ptr<Tool> tool, std::string owner = {}, ToolMeta meta = {});
+    // Register a shared lease instead of a unique tool. Host admission builds
+    // a restricted registry from tools the host already owns; the lease keeps
+    // those tools alive for the worker while the host registry may change.
+    void register_shared_tool(std::shared_ptr<Tool> tool, std::string owner = {},
+                              ToolMeta meta = {});
     // Shared lease: the caller keeps the tool alive across a concurrent
     // unregister/replacement (dispatch holds the lease through execute()).
     std::shared_ptr<Tool> find(const std::string& name) const;

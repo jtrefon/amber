@@ -159,6 +159,7 @@ CORE_OBJS = $(BUILD_DIR)/lib/config.o \
             $(BUILD_DIR)/lib/event_bus.o \
             $(BUILD_DIR)/lib/plugin_capability.o \
             $(BUILD_DIR)/lib/extensions.o \
+            $(BUILD_DIR)/lib/host_admission.o \
             $(BUILD_DIR)/lib/plugin_runtime.o \
             $(BUILD_DIR)/lib/plugin_external_adapter.o \
             $(BUILD_DIR)/lib/core_segments.o \
@@ -240,6 +241,7 @@ PLUGIN_OBJS = $(BUILD_DIR)/plugins/bundled.o \
               $(BUILD_DIR)/plugins/research/research_view.o \
               $(BUILD_DIR)/plugins/research/research_consultation.o \
               $(BUILD_DIR)/plugins/research/research_service.o \
+              $(BUILD_DIR)/plugins/research/research_host.o \
               $(BUILD_DIR)/plugins/research/research_commands.o \
               $(BUILD_DIR)/plugins/research/research_plugin.o
 

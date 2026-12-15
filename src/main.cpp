@@ -10,6 +10,7 @@
 #include <agent/compressor.h>
 #include <agent/context_shape.h>
 #include <agent/global_config.h>
+#include <agent/host_admission.h>
 #include <agent/profiles.h>
 #include <agent/providers.h>
 #include <agent/experience.h>
@@ -587,6 +588,9 @@ struct CliHost {
     agent::JobService jobs;
     agent::TodoStore todos;
     agent::ShapeQueue shapes;
+    // Declared before the executor so the executor joins its workers before
+    // the restricted admission registries are released.
+    agent::HostAdmission admission;
     agent::SubAgentExecutor subagents;
     agent::PluginManager plugins;
     agent::HostServices host_services;
@@ -603,8 +607,8 @@ struct CliHost {
 
     CliHost(agent::Config& cfg, bool tty)
         : plugin_runtime(registry, cfg, workspace), tasks(plugin_runtime.events()),
-          host_services{&jobs, &todos, &subagents, &cfg.cancel_token, &shapes, &tasks}, cli_ui(tty),
-          comp_cfg(agent::load_compression_config(cfg)),
+          host_services{&jobs, &todos, &subagents, &cfg.cancel_token, &shapes, &tasks, &admission},
+          cli_ui(tty), comp_cfg(agent::load_compression_config(cfg)),
           gate(agent::make_compression_gate(comp_cfg)), compressor(agent::make_compressor()),
           exp_cfg(agent::load_experience_config(cfg)), mem_store(agent::make_memory_store(exp_cfg)),
           retriever(mem_store ? std::make_unique<agent::MemoryRetriever>(*mem_store, exp_cfg)
@@ -616,6 +620,7 @@ struct CliHost {
         subagents.set_max(cfg.subagent_max);
         subagents.set_tasks(&tasks);
         subagents.set_artifact_root(agent::task_artifacts_dir(agent::cache_dir()));
+        admission.attach(tasks, subagents, registry);
     }
 };
 
