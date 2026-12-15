@@ -201,6 +201,23 @@ std::string read_file(const std::string& path) {
     return ss.str();
 }
 
+bool write_archive_file(const std::string& path, const std::string& bytes) {
+    std::ofstream f(path, std::ios::binary);
+    if (!f)
+        return false;
+    f.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+    return static_cast<bool>(f);
+}
+
+bool copy_plugin_tree(const std::string& dir, const std::string& id) {
+    const std::string dest = user_plugin_dir() + "/" + id;
+    std::error_code ec;
+    std::filesystem::remove_all(dest, ec);
+    std::filesystem::create_directories(dest, ec);
+    std::filesystem::copy(dir, dest, std::filesystem::copy_options::recursive, ec);
+    return !ec;
+}
+
 } // namespace
 
 // ---------------------------------------------------------------------------
@@ -897,40 +914,27 @@ std::string PluginManager::install(const std::string& source) {
     if (!tmp.ok())
         return "cannot create temp directory";
     const std::string tgz = tmp.path() + "/plugin.tar.gz";
-    {
-        std::ofstream f(tgz, std::ios::binary);
-        if (!f)
-            return "cannot stage archive";
-        f.write(archive.data(), static_cast<std::streamsize>(archive.size()));
-        if (!f)
-            return "cannot stage archive";
-    }
+    if (!write_archive_file(tgz, archive))
+        return "cannot stage archive";
     if (const std::string unsafe = validate_tar_gz(tgz); !unsafe.empty())
         return unsafe;
-    std::string list = list_tar_gz(tgz);
-    if (list.find("manifest.json") == std::string::npos)
+    if (list_tar_gz(tgz).find("manifest.json") == std::string::npos)
         return "archive does not contain manifest.json";
     if (!unpack_tar_gz(tgz, tmp.path()).empty())
         return "cannot unpack archive";
 
     // Manifest may live at the archive root or in a single top-level dir.
-    std::string dir = tmp.path();
     PluginManifest m;
-    std::string perr;
-    if (!parse_manifest(dir, m, perr)) {
+    std::string dir = tmp.path();
+    if (!parse_manifest(dir, m, err)) {
         if (!is_plugin_id(m.id))
-            return perr;
+            return err;
         dir = tmp.path() + "/" + m.id;
     }
-    if (!parse_manifest(dir, m, perr))
-        return perr;
-    std::string dest = user_plugin_dir() + "/" + m.id;
-    std::error_code ec;
-    std::filesystem::remove_all(dest, ec);
-    std::filesystem::create_directories(dest, ec);
-    std::filesystem::copy(dir, dest, std::filesystem::copy_options::recursive, ec);
-    if (ec)
-        return "cannot stage plugin: " + ec.message();
+    if (!parse_manifest(dir, m, err))
+        return err;
+    if (!copy_plugin_tree(dir, m.id))
+        return "cannot stage plugin";
     return "";
 }
 

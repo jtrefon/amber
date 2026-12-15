@@ -65,59 +65,40 @@ std::string too_large_error(std::size_t limit) {
     return "archive is too large (limit " + std::to_string(limit) + " bytes)";
 }
 
-bool has_unsafe_segments(const std::string& raw) {
-    if (raw.empty() || raw[0] == '/' || raw.find('\\') != std::string::npos)
-        return true;
-    std::string name = raw;
-    while (name.size() >= 2 && name[0] == '.' && name[1] == '/')
-        name.erase(0, 2);
-    if (name.empty() || name == ".")
-        return false;
-    size_t start = 0;
-    while (start <= name.size()) {
-        const size_t end = name.find('/', start);
-        const std::string segment =
-            name.substr(start, end == std::string::npos ? std::string::npos : end - start);
-        if (segment == "..")
-            return true;
-        if (end == std::string::npos)
-            break;
-        start = end + 1;
-    }
-    return false;
+bool is_http_source(const std::string& source) {
+    return source.rfind("http://", 0) == 0 || source.rfind("https://", 0) == 0;
 }
 
-} // namespace
-
-std::string fetch_bytes_limited(const std::string& source, std::string& err,
-                                std::size_t max_bytes) {
-    if (source.rfind("http://", 0) != 0 && source.rfind("https://", 0) != 0) {
-        std::error_code ec;
-        if (!std::filesystem::is_regular_file(source, ec)) {
-            err = "cannot read file: " + source;
-            return "";
-        }
-        const auto size = std::filesystem::file_size(source, ec);
-        if (ec) {
-            err = "cannot read file: " + source;
-            return "";
-        }
-        if (size > max_bytes) {
-            err = too_large_error(max_bytes);
-            return "";
-        }
-        std::ifstream f(source, std::ios::binary);
-        if (!f) {
-            err = "cannot read file: " + source;
-            return "";
-        }
-        std::string body((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
-        if (body.size() > max_bytes) {
-            err = too_large_error(max_bytes);
-            return "";
-        }
-        return body;
+std::string read_local_bytes(const std::string& source, std::string& err, std::size_t max_bytes) {
+    std::error_code ec;
+    if (!std::filesystem::is_regular_file(source, ec)) {
+        err = "cannot read file: " + source;
+        return "";
     }
+    const auto size = std::filesystem::file_size(source, ec);
+    if (ec) {
+        err = "cannot read file: " + source;
+        return "";
+    }
+    if (size > max_bytes) {
+        err = too_large_error(max_bytes);
+        return "";
+    }
+    std::ifstream f(source, std::ios::binary);
+    if (!f) {
+        err = "cannot read file: " + source;
+        return "";
+    }
+    std::string body((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+    if (body.size() > max_bytes) {
+        err = too_large_error(max_bytes);
+        return "";
+    }
+    return body;
+}
+
+std::string download_http_bytes(const std::string& source, std::string& err,
+                                std::size_t max_bytes) {
     DownloadBuffer buf;
     buf.limit = max_bytes;
     CURL* c = curl_easy_init();
@@ -148,6 +129,37 @@ std::string fetch_bytes_limited(const std::string& source, std::string& err,
         return "";
     }
     return buf.body;
+}
+
+bool has_unsafe_segments(const std::string& raw) {
+    if (raw.empty() || raw[0] == '/' || raw.find('\\') != std::string::npos)
+        return true;
+    std::string name = raw;
+    while (name.size() >= 2 && name[0] == '.' && name[1] == '/')
+        name.erase(0, 2);
+    if (name.empty() || name == ".")
+        return false;
+    size_t start = 0;
+    while (start <= name.size()) {
+        const size_t end = name.find('/', start);
+        const std::string segment =
+            name.substr(start, end == std::string::npos ? std::string::npos : end - start);
+        if (segment == "..")
+            return true;
+        if (end == std::string::npos)
+            break;
+        start = end + 1;
+    }
+    return false;
+}
+
+} // namespace
+
+std::string fetch_bytes_limited(const std::string& source, std::string& err,
+                                std::size_t max_bytes) {
+    if (is_http_source(source))
+        return download_http_bytes(source, err, max_bytes);
+    return read_local_bytes(source, err, max_bytes);
 }
 
 std::string fetch_bytes(const std::string& source, std::string& err) {
