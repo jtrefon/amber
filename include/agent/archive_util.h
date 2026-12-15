@@ -7,7 +7,7 @@
 
 namespace agent {
 
-constexpr std::size_t kMaxArchiveBytes = 16 * 1024 * 1024;
+constexpr std::size_t kMaxArchiveBytes = std::size_t{16} * 1024 * 1024;
 
 // Fetch bytes from an http(s) URL (via libcurl) or read a local file, bounded
 // by kMaxArchiveBytes. Returns "" with `err` set on failure.
