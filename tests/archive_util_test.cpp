@@ -189,9 +189,10 @@ TEST(archive_util_validates_tar_entries_before_unpack) {
     ASSERT_TRUE(sym_err.find("unsafe") != std::string::npos);
 
     const std::string abs_archive = root + "/abs.tar.gz";
-    ASSERT_EQ(std::system(("tar -czPf \"" + abs_archive + "\" -C \"" + src + "\" a.txt /etc/hosts")
-                              .c_str()),
-              0);
+    ASSERT_EQ(
+        std::system(
+            ("tar -czPf \"" + abs_archive + "\" -C \"" + src + "\" a.txt /etc/hosts").c_str()),
+        0);
     const std::string abs_err = agent::validate_tar_gz(abs_archive);
     ASSERT_TRUE(abs_err.find("unsafe") != std::string::npos);
 
@@ -201,10 +202,10 @@ TEST(archive_util_validates_tar_entries_before_unpack) {
 #else
     const char* transform = "--transform='s,^,../,'";
 #endif
-    ASSERT_EQ(std::system(("tar -czf \"" + trav_archive + "\" -C \"" + src + "\" " + transform +
-                           " a.txt")
-                              .c_str()),
-              0);
+    ASSERT_EQ(
+        std::system(("tar -czf \"" + trav_archive + "\" -C \"" + src + "\" " + transform + " a.txt")
+                        .c_str()),
+        0);
     const std::string trav_err = agent::validate_tar_gz(trav_archive);
     ASSERT_TRUE(trav_err.find("unsafe") != std::string::npos);
 

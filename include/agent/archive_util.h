@@ -15,8 +15,7 @@ std::string fetch_bytes(const std::string& source, std::string& err);
 
 // Same as fetch_bytes with an explicit byte ceiling. Exposed so callers and
 // tests can exercise small bounds without constructing large payloads.
-std::string fetch_bytes_limited(const std::string& source, std::string& err,
-                                std::size_t max_bytes);
+std::string fetch_bytes_limited(const std::string& source, std::string& err, std::size_t max_bytes);
 
 // List the entries of a tar.gz archive (one per line), "" on failure.
 // Used to validate archive contents before extraction.

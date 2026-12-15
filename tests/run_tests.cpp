@@ -2183,8 +2183,8 @@ TEST(workspace_projects_with_the_same_name_keep_state_separate) {
     agent::test::XdgGuard xdg("project_isolation");
     const std::string root_a = "/tmp/amber_isolation_alpha/same";
     const std::string root_b = "/tmp/amber_isolation_beta/same";
-    run_cmd("rm -rf /tmp/amber_isolation_alpha /tmp/amber_isolation_beta && mkdir -p " +
-            root_a + "/.amber && mkdir -p " + root_b + "/.amber");
+    run_cmd("rm -rf /tmp/amber_isolation_alpha /tmp/amber_isolation_beta && mkdir -p " + root_a +
+            "/.amber && mkdir -p " + root_b + "/.amber");
     {
         std::ofstream f(root_a + "/.amber/settings");
         f << "model=alpha\n";
@@ -2435,8 +2435,7 @@ TEST(sec_path_confinement_rejects_embedded_nul) {
 TEST(sec_path_confinement_refuses_dangling_symlink_leaf) {
     const std::string root = "/tmp/amber_ws_dangling";
     const std::string outside = "/tmp/amber_outside_dangling";
-    run_cmd("rm -rf " + root + " " + outside + " && mkdir -p " + root + " && mkdir -p " +
-            outside);
+    run_cmd("rm -rf " + root + " " + outside + " && mkdir -p " + root + " && mkdir -p " + outside);
     agent::Workspace::set_root(root);
     std::error_code ec;
     std::filesystem::create_symlink(outside + "/missing.txt", root + "/dangle", ec);
@@ -6546,12 +6545,8 @@ TEST(sec01_input_redirect_outside) {
 TEST(sec01_quoted_and_assignment_substitutions_are_destructive) {
     agent::Workspace::set_root("/tmp/amber_cls_ws");
     const char* destructive[] = {
-        "echo \"$(touch pwned)\"",
-        "echo \"`touch pwned`\"",
-        "VAR=$(touch pwned) echo hi",
-        "VAR=\"$(touch pwned)\" echo hi",
-        "cat <(touch pwned)",
-        "echo >(touch pwned)",
+        "echo \"$(touch pwned)\"",        "echo \"`touch pwned`\"", "VAR=$(touch pwned) echo hi",
+        "VAR=\"$(touch pwned)\" echo hi", "cat <(touch pwned)",     "echo >(touch pwned)",
     };
     for (const char* cmd : destructive)
         ASSERT(agent::classify_shell(cmd, "/tmp/amber_cls_ws").effect ==

@@ -168,8 +168,7 @@ std::string validate_tar_gz(const std::string& archive_path) {
         if (has_unsafe_segments(name))
             return "archive contains an unsafe entry path: " + name;
     }
-    const std::string verbose =
-        run_capture("tar -tvzf " + shell_quote(archive_path) + " 2>&1");
+    const std::string verbose = run_capture("tar -tvzf " + shell_quote(archive_path) + " 2>&1");
     std::istringstream verbose_in(verbose);
     std::string line;
     while (std::getline(verbose_in, line)) {

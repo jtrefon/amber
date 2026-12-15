@@ -179,8 +179,7 @@ std::string pack_skill_name(const std::string& listing) {
 // Stage the archive into a private temp dir and unpack it. On success `name`
 // describes the staged pack and the error is empty; the caller owns `tmp` and
 // removes it.
-std::string stage_skill_pack(const std::string& bytes, const std::string& tmp,
-                             std::string& name) {
+std::string stage_skill_pack(const std::string& bytes, const std::string& tmp, std::string& name) {
     const std::string tgz = tmp + "/pack.tar.gz";
     {
         std::ofstream f(tgz, std::ios::binary);
@@ -226,8 +225,8 @@ std::string install_skill_pack(const std::string& source, const std::string& des
     std::filesystem::create_directories(dest_root, ec);
     const std::string dest = dest_root + "/" + name;
     std::filesystem::remove_all(dest, ec);
-    std::filesystem::copy(tmp.path() + "/" + name, dest,
-                          std::filesystem::copy_options::recursive, ec);
+    std::filesystem::copy(tmp.path() + "/" + name, dest, std::filesystem::copy_options::recursive,
+                          ec);
     if (ec)
         return "cannot stage skill: " + ec.message();
     return "";
