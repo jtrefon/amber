@@ -13,8 +13,10 @@
 #include <optional>
 #include <string>
 
+using agent::plugins::research::AttemptAccounting;
 using agent::plugins::research::AttemptIntent;
 using agent::plugins::research::AttemptLedger;
+using agent::plugins::research::AttemptOutcome;
 using agent::plugins::research::AttemptScan;
 using agent::plugins::research::build_view;
 using agent::plugins::research::ClaimStance;
@@ -191,6 +193,40 @@ TEST(research_view_keeps_dependents_pending_after_a_retryable_failure) {
     AttemptLedger ledger(root);
     ASSERT_TRUE(ledger.reserve(session, view_intent("leg-baseline", "attempt-1", 10), {}, 0).ok());
     ASSERT_TRUE(ledger.settle(session.charter().id, "attempt-1", false).ok());
+    const ResearchView view = build_view(session, ledger, EvidenceLedger(root));
+    ASSERT_TRUE(leg_is(view, "leg-baseline", LegState::Failed));
+    ASSERT_TRUE(leg_is(view, "leg-candidate", LegState::Pending));
+    fs::remove_all(root);
+}
+
+TEST(research_view_blocks_dependents_after_a_nonretryable_failure) {
+    const fs::path root = view_root("nonretryable");
+    const ResearchSession session = executing_session();
+    AttemptLedger ledger(root);
+    ASSERT_TRUE(ledger.reserve(session, view_intent("leg-baseline", "attempt-1", 10), {}, 0).ok());
+    AttemptAccounting accounting;
+    accounting.retryable = false;
+    accounting.reason = "cap";
+    ASSERT_TRUE(
+        ledger
+            .settle_attempt(session.charter().id, "attempt-1", AttemptOutcome::Refused, accounting)
+            .ok());
+    const ResearchView view = build_view(session, ledger, EvidenceLedger(root));
+    ASSERT_TRUE(leg_is(view, "leg-baseline", LegState::Failed));
+    ASSERT_TRUE(leg_is(view, "leg-candidate", LegState::Blocked));
+    fs::remove_all(root);
+}
+
+TEST(research_view_keeps_a_retryable_leg_open_for_retry) {
+    const fs::path root = view_root("retryable-single");
+    const ResearchSession session = executing_session();
+    AttemptLedger ledger(root);
+    ASSERT_TRUE(ledger.reserve(session, view_intent("leg-baseline", "attempt-1", 10), {}, 0).ok());
+    AttemptAccounting accounting;
+    accounting.retryable = true;
+    ASSERT_TRUE(
+        ledger.settle_attempt(session.charter().id, "attempt-1", AttemptOutcome::Failed, accounting)
+            .ok());
     const ResearchView view = build_view(session, ledger, EvidenceLedger(root));
     ASSERT_TRUE(leg_is(view, "leg-baseline", LegState::Failed));
     ASSERT_TRUE(leg_is(view, "leg-candidate", LegState::Pending));

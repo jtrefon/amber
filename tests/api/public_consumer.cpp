@@ -83,6 +83,19 @@ public:
     (void)result.ok;
     agent::ExtensionItem item;
     (void)item.name;
+
+    agent::HostWorkRequest request;
+    request.correlation_id = "sample:attempt";
+    agent::HostAdmissionResult admission;
+    admission.accepted = false;
+    agent::HostWorkSnapshot snapshot;
+    (void)snapshot.terminal();
+    agent::HostCancelOutcome cancel = agent::HostCancelOutcome::Unknown;
+    (void)request;
+    (void)admission;
+    (void)cancel;
+    agent::HostAdmissionPort* port = nullptr;
+    (void)port;
 }
 
 } // namespace

@@ -9,6 +9,7 @@
 #include "agent/profiles.h"
 #include "agent/context_shape.h"
 #include "agent/global_config.h"
+#include "agent/host_admission.h"
 #include "agent/plugin_runtime.h"
 #include "agent/task.h"
 #include "agent/task_store.h"
@@ -245,6 +246,9 @@ struct TuiHost {
     agent::JobService jobs;
     agent::TodoStore todos;
     agent::ShapeQueue shapes;
+    // Declared before the executor so the executor joins its workers before
+    // the restricted admission registries are released.
+    agent::HostAdmission admission;
     agent::SubAgentExecutor subagents;
     agent::PluginManager plugins;
     agent::HostServices host_services;
@@ -252,12 +256,13 @@ struct TuiHost {
     explicit TuiHost(agent::Config& cfg)
         : plugin_runtime(registry, cfg, workspace), tasks(plugin_runtime.events()),
           task_store(agent::Workspace::state_dir(), agent::cache_dir()),
-          host_services{&jobs, &todos, &subagents, &cfg.cancel_token, &shapes, &tasks} {
+          host_services{&jobs, &todos, &subagents, &cfg.cancel_token, &shapes, &tasks, &admission} {
         subagents.set_config(cfg);
         subagents.set_parallel(cfg.subagent_parallel);
         subagents.set_max(cfg.subagent_max);
         subagents.set_tasks(&tasks);
         subagents.set_artifact_root(agent::task_artifacts_dir(agent::cache_dir()));
+        admission.attach(tasks, subagents, registry);
         plugins.discover();
         // The v2 runtime: bundled plugins register here, their state comes from
         // ~/.config/amber/plugins/<id>/plugin.conf, and activation installs what

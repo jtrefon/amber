@@ -243,6 +243,10 @@ DomainResult DomainResult::stale(std::string reason) {
     return DomainResult{DomainStatus::Stale, std::move(reason)};
 }
 
+DomainResult DomainResult::unavailable(std::string reason) {
+    return DomainResult{DomainStatus::Unavailable, std::move(reason)};
+}
+
 bool operator==(const ResourceLimits& lhs, const ResourceLimits& rhs) noexcept {
     return std::tie(lhs.max_legs, lhs.max_concurrent_legs, lhs.wall_seconds, lhs.token_budget,
                     lhs.storage_bytes) == std::tie(rhs.max_legs, rhs.max_concurrent_legs,
