@@ -28,17 +28,29 @@ project, a loopback endpoint and a real git repository. It asserts:
 - the checkpoint turn creates a ref under `refs/amber/checkpoints`, the history
   survives a restart, and the user's HEAD/branch do not move;
 - the 0.8.9 plugin state survives;
+- the rollback phase relaunches the 0.8.9 binary on the upgraded tree: it
+  completes a turn, and the migrated profiles (file mode 0600, directory 0700),
+  `.amber/profile` pin, plugin state, checkpoint ref and user HEAD/commit
+  survive;
+- the candidate then restarts on the rolled-back tree and still applies the
+  profile pin, lists the checkpoint and keeps the plugin off;
 - a missing config falls back with `info: wrote default config`, and a bad
   legacy value warns (`config: ... using default`) instead of crashing.
 
 The 0.9.0 package/Homebrew upgrade itself is P4: it uses the same state, and
 `amber-cli update` selects the system package manager. The check uses the
 previous release tarball and the candidate build because the 0.9.0 package does
-not exist before the tag.
+not exist before the tag. Its orchestration, including the rollback phase, is
+pinned hermetically by `tests/gates/test_upgrade_check.py` with fake old/new
+executables and a scratch XDG tree (`make gates-test`); that test does not
+replace the real-artifact run.
 
 Observed 2026-11-23 on macOS arm64 with
-`amber-0.8.9-darwin-arm64.tar.gz` and the current `main`: all checks passed
-(the script prints each).
+`amber-0.8.9-darwin-arm64.tar.gz` and the current `main`: all upgrade-phase
+checks passed (the script prints each). That run predates the rollback phase;
+the rollback phase has been exercised hermetically but not yet against the
+released 0.8.9 artifact, so that cell is unverified until recorded in the
+release issue.
 
 ## Packages
 
@@ -91,3 +103,11 @@ Observed 2026-11-23 on macOS arm64 with
 A 1.0 install can be replaced by the previous 0.8 package with the package
 manager's normal downgrade path. Plugin state files survive; a plugin id or
 state path removed in 1.0 is not automatically migrated back.
+
+`make upgrade-check` exercises the rollback path deterministically against the
+two named binaries: after 0.9 migrates and creates a checkpoint, it relaunches
+0.8.9 on the same tree and asserts that the profiles, project pin, plugin state,
+checkpoint ref and git HEAD/commit survive, then relaunches the candidate and
+asserts the pin, checkpoint and plugin state still work. The hermetic test
+`tests/gates/test_upgrade_check.py` pins the same sequence with fake binaries
+in CI; the real 0.8.9 artifact run belongs to the release checklist.
