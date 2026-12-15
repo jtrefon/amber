@@ -152,6 +152,7 @@ TEST(archive_util_lists_and_unpacks_paths_with_spaces_and_quotes) {
 
     const std::string create = "tar -czf \"" + archive + "\" -C \"" + root + "\" a.txt";
     ASSERT_EQ(std::system(create.c_str()), 0);
+    ASSERT_EQ(agent::validate_tar_gz(archive), std::string(""));
 
     const std::string listing = agent::list_tar_gz(archive);
     ASSERT(listing.find("a.txt") != std::string::npos);
@@ -162,5 +163,53 @@ TEST(archive_util_lists_and_unpacks_paths_with_spaces_and_quotes) {
     std::string body;
     std::getline(in, body);
     ASSERT_EQ(body, std::string("payload"));
+    fs::remove_all(root);
+}
+
+TEST(archive_util_rejects_an_oversized_http_body) {
+    OneShotReply ok(200, std::string(64, 'x'));
+    ASSERT_TRUE(ok.start());
+    std::string err;
+    const std::string body = agent::fetch_bytes_limited(ok.url(), err, 16);
+    ASSERT_TRUE(body.empty());
+    ASSERT_TRUE(err.find("too large") != std::string::npos);
+}
+
+TEST(archive_util_validates_tar_entries_before_unpack) {
+    const std::string root = unique_dir("unsafe");
+    const std::string src = root + "/src";
+    fs::create_directories(src);
+    write_text(src + "/a.txt", "payload\n");
+
+    const std::string symlink_archive = root + "/sym.tar.gz";
+    ASSERT_EQ(::symlink("/etc/hosts", (src + "/link").c_str()), 0);
+    ASSERT_EQ(std::system(("tar -czf \"" + symlink_archive + "\" -C \"" + src + "\" .").c_str()),
+              0);
+    const std::string sym_err = agent::validate_tar_gz(symlink_archive);
+    ASSERT_TRUE(sym_err.find("unsafe") != std::string::npos);
+
+    const std::string abs_archive = root + "/abs.tar.gz";
+    ASSERT_EQ(std::system(("tar -czPf \"" + abs_archive + "\" -C \"" + src + "\" a.txt /etc/hosts")
+                              .c_str()),
+              0);
+    const std::string abs_err = agent::validate_tar_gz(abs_archive);
+    ASSERT_TRUE(abs_err.find("unsafe") != std::string::npos);
+
+    const std::string trav_archive = root + "/trav.tar.gz";
+#ifdef __APPLE__
+    const char* transform = "-s ',^,../,'";
+#else
+    const char* transform = "--transform='s,^,../,'";
+#endif
+    ASSERT_EQ(std::system(("tar -czf \"" + trav_archive + "\" -C \"" + src + "\" " + transform +
+                           " a.txt")
+                              .c_str()),
+              0);
+    const std::string trav_err = agent::validate_tar_gz(trav_archive);
+    ASSERT_TRUE(trav_err.find("unsafe") != std::string::npos);
+
+    const std::string bad_archive = root + "/bad.tar.gz";
+    write_text(bad_archive, "not a tar.gz\n");
+    ASSERT_TRUE(!agent::validate_tar_gz(bad_archive).empty());
     fs::remove_all(root);
 }

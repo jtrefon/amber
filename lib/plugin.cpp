@@ -893,39 +893,44 @@ std::string PluginManager::install(const std::string& source) {
     if (archive.empty())
         return err;
 
-    std::string tmp = std::string("/tmp/amber-plugin-install-") + std::to_string(getpid());
-    std::string tgz = tmp + ".tar.gz";
-    std::error_code ec;
-    std::filesystem::remove_all(tmp, ec);
-    std::filesystem::create_directories(tmp, ec);
+    ScopedTempDir tmp("amber-plugin-install-");
+    if (!tmp.ok())
+        return "cannot create temp directory";
+    const std::string tgz = tmp.path() + "/plugin.tar.gz";
     {
         std::ofstream f(tgz, std::ios::binary);
-        f << archive;
+        if (!f)
+            return "cannot stage archive";
+        f.write(archive.data(), static_cast<std::streamsize>(archive.size()));
+        if (!f)
+            return "cannot stage archive";
     }
+    if (const std::string unsafe = validate_tar_gz(tgz); !unsafe.empty())
+        return unsafe;
     std::string list = list_tar_gz(tgz);
     if (list.find("manifest.json") == std::string::npos)
         return "archive does not contain manifest.json";
-    if (!unpack_tar_gz(tgz, tmp).empty())
+    if (!unpack_tar_gz(tgz, tmp.path()).empty())
         return "cannot unpack archive";
 
     // Manifest may live at the archive root or in a single top-level dir.
-    std::string dir = tmp;
+    std::string dir = tmp.path();
     PluginManifest m;
     std::string perr;
-    if (!parse_manifest(dir, m, perr))
-        dir = tmp + "/" + m.id;
+    if (!parse_manifest(dir, m, perr)) {
+        if (!is_plugin_id(m.id))
+            return perr;
+        dir = tmp.path() + "/" + m.id;
+    }
     if (!parse_manifest(dir, m, perr))
         return perr;
     std::string dest = user_plugin_dir() + "/" + m.id;
+    std::error_code ec;
     std::filesystem::remove_all(dest, ec);
-    std::error_code ec2;
-    std::filesystem::create_directories(dest, ec2);
-    std::error_code ec3;
-    std::filesystem::copy(dir, dest, std::filesystem::copy_options::recursive, ec3);
-    if (ec3)
-        return "cannot stage plugin: " + ec3.message();
-    std::filesystem::remove_all(tmp, ec);
-    std::filesystem::remove(tgz, ec);
+    std::filesystem::create_directories(dest, ec);
+    std::filesystem::copy(dir, dest, std::filesystem::copy_options::recursive, ec);
+    if (ec)
+        return "cannot stage plugin: " + ec.message();
     return "";
 }
 
