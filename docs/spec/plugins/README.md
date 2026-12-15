@@ -99,8 +99,9 @@ plugin. All messages carry `id` (except notifications).
 ```
 
 Response: `{"id": 1, "result": {"protocol_version": 1, "ok": true}}`.
-A `protocol_version` mismatch, or `"ok": false`, marks the plugin
-`incompatible`/failed and unregisters it.
+A `protocol_version` mismatch, or `"ok": false`, fails the handshake; the tool
+call that triggered it returns the error. A reply that omits `protocol_version`
+is accepted for older v1 plugins; any value that is present must equal `1`.
 
 ### 3.2 tool.call
 

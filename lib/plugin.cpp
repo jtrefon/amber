@@ -36,7 +36,7 @@ namespace agent {
 
 namespace {
 
-constexpr int kProtocolVersion = 1;
+constexpr int kProtocolVersion = kPluginProtocolVersion;
 constexpr int kCallTimeoutSec = 60;
 // I/O waits in slices so a cancelled call notices teardown promptly instead of
 // sleeping through the whole call deadline.
