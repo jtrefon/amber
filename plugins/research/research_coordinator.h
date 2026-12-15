@@ -24,6 +24,43 @@ struct AttemptIntent {
     std::string attempt_id;
     std::uint32_t charter_revision = 0;
     std::uint64_t token_reserve = 0;
+    std::string owner_id = {};
+};
+
+enum class AttemptOutcome : std::uint8_t {
+    Succeeded,
+    Failed,
+    Cancelled,
+    TimedOut,
+    Interrupted,
+    Unknown,
+    Refused,
+};
+
+const char* attempt_outcome_name(AttemptOutcome outcome) noexcept;
+bool parse_attempt_outcome(std::string_view name, AttemptOutcome& out) noexcept;
+
+// The durable link an admission writes after the host returns a task id, and
+// the accounting recorded with a settled outcome. Missing usage is never
+// treated as zero for budget release.
+struct AttemptBinding {
+    std::string research_id;
+    std::string attempt_id;
+    std::string leg_id;
+    std::uint32_t charter_revision = 0;
+    std::string task_id;
+    std::string owner_id;
+};
+
+struct AttemptAccounting {
+    std::string task_id;
+    bool usage_known = false;
+    std::uint64_t prompt_tokens = 0;
+    std::uint64_t completion_tokens = 0;
+    bool retryable = true;
+    std::string artifact_path;
+    std::string reason;
+    std::string summary;
 };
 
 enum class MeasurementClass {
@@ -65,10 +102,19 @@ struct AttemptReservation {
 struct AttemptRecord {
     std::string attempt_id;
     std::string leg_id;
+    std::string owner_id;
     std::uint32_t charter_revision = 0;
     std::uint64_t token_reserve = 0;
     bool settled = false;
     bool succeeded = false;
+    AttemptOutcome outcome = AttemptOutcome::Failed;
+    bool retryable = true;
+    std::string task_id;
+    bool usage_known = false;
+    std::uint64_t prompt_tokens = 0;
+    std::uint64_t completion_tokens = 0;
+    std::string artifact_path;
+    std::string reason;
 };
 
 // A full, deterministic read of one research record's attempts, ordered by
@@ -93,6 +139,18 @@ public:
                          std::optional<std::uint64_t> elapsed_seconds) const;
     DomainResult settle(std::string_view research_id, std::string_view attempt_id,
                         bool succeeded) const;
+    // Write the durable task binding once, after host admission returned a
+    // task id. Repeating the identical binding is idempotent.
+    DomainResult bind(std::string_view research_id, std::string_view attempt_id,
+                      std::string_view task_id, std::string_view owner_id) const;
+    std::optional<AttemptBinding> binding(std::string_view research_id,
+                                          std::string_view attempt_id) const;
+    std::optional<AttemptReservation> reservation(std::string_view research_id,
+                                                  std::string_view attempt_id) const;
+    // Record a rich outcome (cancelled/unknown/interrupted/refused...), its
+    // accounting and its artifact pointer. An identical repeat is idempotent.
+    DomainResult settle_attempt(std::string_view research_id, std::string_view attempt_id,
+                                AttemptOutcome outcome, const AttemptAccounting& accounting) const;
     // An attempt with no result stays open. Reconcile reports that gap and
     // does not write a result or start another attempt.
     DomainResult reconcile(std::string_view research_id, std::string_view attempt_id) const;

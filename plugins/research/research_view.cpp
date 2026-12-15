@@ -11,6 +11,7 @@ namespace {
 struct LegFacts {
     bool succeeded = false;
     bool open = false;
+    bool nonretryable = false;
     std::string open_attempt_id;
     std::uint32_t attempts = 0;
     std::uint32_t failures = 0;
@@ -28,6 +29,8 @@ std::map<std::string, LegFacts> collect_facts(const AttemptScan& scan) {
             leg.succeeded = true;
         } else {
             ++leg.failures;
+            if (!record.retryable)
+                leg.nonretryable = true;
         }
     }
     return facts;
@@ -84,9 +87,9 @@ LegView make_leg(const std::string& id, const std::map<std::string, const Resear
     if (leg_facts.open)
         leg.open_attempt_id = leg_facts.open_attempt_id;
     const DependencyFlags dependencies = evaluate_dependencies(leg.depends_on, states, exhausted);
-    // A leg refused at the cap can never succeed afterwards, so a count at the
-    // cap is terminal even if an earlier attempt had succeeded.
-    if (leg_facts.failures >= kMaxAttemptsPerLeg)
+    // A leg refused at the cap or refused nonretryably cannot be retried, so
+    // its dependents are blocked rather than left waiting.
+    if (leg_facts.failures >= kMaxAttemptsPerLeg || leg_facts.nonretryable)
         exhausted.insert(id);
     leg.state = state_of(leg_facts, dependencies);
     return leg;
