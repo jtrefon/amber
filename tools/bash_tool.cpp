@@ -92,22 +92,12 @@ struct JobCompletionRelay {
     }
 };
 
-// Parent-side read loop for hosts without a job service: copy pipe output until
-// EOF or the child exits, and kill the group after `timeout_s` of NO output.
-// There is no wall-clock budget (an emitting command is never cut off), and the
-// budget is inactivity only — but with no registry there is nobody to hand the
-// process back to, so silence is the one case that ends it here. Hosts with a
-// job service return control to the agent instead (see run_via_jobs).
-bool run_with_timeout(int fd, pid_t pid, int timeout_s, std::string& out, bool& child_done) {
-    const long deadline_ms = timeout_s * 1000L;
-    long idle_ms = 0;
-    const int poll_ms = 50;
-    int flags = fcntl(fd, F_GETFL, 0);
-    fcntl(fd, F_SETFL, flags | O_NONBLOCK);
-
+// Drain whatever the non-blocking pipe has. Returns false on EOF/error and true
+// while the stream is still open (including an idle EAGAIN).
+bool drain_stream(int fd, std::string& out, long& idle_ms) {
     std::array<char, 4096> buf{};
     while (true) {
-        ssize_t n = read(fd, buf.data(), buf.size());
+        const ssize_t n = read(fd, buf.data(), buf.size());
         if (n > 0) {
             if (out.size() < kMaxOutput)
                 out.append(buf.data(), static_cast<size_t>(n));
@@ -115,14 +105,36 @@ bool run_with_timeout(int fd, pid_t pid, int timeout_s, std::string& out, bool& 
             continue;
         }
         if (n == 0)
-            break; // EOF: child closed the pipe
-        if (errno != EAGAIN && errno != EWOULDBLOCK)
-            break;
+            return false;
+        return errno == EAGAIN || errno == EWOULDBLOCK;
+    }
+}
 
-        int status = 0;
+// Parent-side read loop for hosts without a job service: copy pipe output until
+// EOF or the child exits, and kill the group after `timeout_s` of NO output.
+// There is no wall-clock budget (an emitting command is never cut off), and the
+// budget is inactivity only — but with no registry there is nobody to hand the
+// process back to, so silence is the one case that ends it here. EOF closes
+// the output stream, not the process: a command that closes its stdio still
+// races the same idle deadline. Hosts with a job service return control to the
+// agent instead (see run_via_jobs).
+bool run_with_timeout(int fd, pid_t pid, int timeout_s, std::string& out, bool& child_done,
+                      int& status) {
+    const long deadline_ms = timeout_s * 1000L;
+    long idle_ms = 0;
+    const int poll_ms = 50;
+    const int flags = fcntl(fd, F_GETFL, 0);
+    if (flags >= 0)
+        fcntl(fd, F_SETFL, flags | O_NONBLOCK);
+
+    bool open = true;
+    while (true) {
+        if (open)
+            open = drain_stream(fd, out, idle_ms);
         if (waitpid(pid, &status, WNOHANG) == pid) {
             child_done = true;
-            break;
+            kill_process_group(pid);
+            return false;
         }
         if (idle_ms >= deadline_ms) {
             kill_process_group(pid);
@@ -131,7 +143,6 @@ bool run_with_timeout(int fd, pid_t pid, int timeout_s, std::string& out, bool& 
         usleep(poll_ms * 1000);
         idle_ms += poll_ms;
     }
-    return false;
 }
 
 // Extract and validate the command; clamp timeout to [1, kMaxTimeout]. Returns
@@ -375,9 +386,8 @@ void run_direct(const std::string& command, int timeout,
 
     std::string output;
     bool child_done = false;
-    const bool timed_out = run_with_timeout(read_fd, pid, timeout, output, child_done);
-
     int status = 0;
+    const bool timed_out = run_with_timeout(read_fd, pid, timeout, output, child_done, status);
     if (!child_done) {
         drain_output(read_fd, output);
         waitpid(pid, &status, 0);
