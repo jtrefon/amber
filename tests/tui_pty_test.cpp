@@ -1972,27 +1972,36 @@ TEST(project_open_creates_a_scoped_session) {
 TEST(get_provider_list_settles_each_row_from_a_live_probe) {
     Tui tui;
     tui.name = "get_provider_list_settles_each_row_from_a_live_probe";
-    ASSERT(tui.start(fixture().binary, fixture().workspace));
+    // Tall enough that every provider row stays on screen beside the restored
+    // transcript, so the assertions below do not depend on scroll position.
+    ASSERT(tui.start(fixture().binary, fixture().workspace, "", 40, 120));
     if (!require(wait_ready(tui), "the UI never came up", tui))
         return;
     // The bare readout names the wire protocol and the cache state: the two
     // things "caching is broken" is otherwise indistinguishable between.
+    const size_t mark = tui.raw.size();
     tui.send("/get provider\r");
-    if (!require(tui.wait_for("flavor:", 10000), "/get provider did not name the protocol", tui))
+    if (!require(wait_since(tui, mark, "flavor: openai", 10000),
+                 "/get provider did not name the protocol", tui))
         return;
-    if (!require(tui.wait_for("prompt cache:", 5000), "/get provider did not report the cache",
-                 tui))
+    if (!require(wait_since(tui, mark, "prompt cache:", 5000),
+                 "/get provider did not report the cache", tui))
         return;
 
+    const size_t list_mark = tui.raw.size();
     tui.send("/get provider list\r");
-    // The fixture's two configured providers point at a closed port: the probe
-    // gets no answer, and the row must say that rather than claim [ ].
-    if (!require(tui.wait_for("no answer", 10000), "a probed provider never settled", tui))
+    // The fixture's two configured providers point at a closed port: each probe
+    // gets no answer, and its row must settle to that rather than claim [ ].
+    // Wait for BOTH rows, scoped to this command: one row's "no answer" only
+    // proves one probe finished and leaves the other in flight at teardown.
+    for (const char* settled : {"beta (no answer)", "alpha (no answer)"}) {
+        if (!require(wait_since(tui, list_mark, settled, 10000),
+                     std::string("provider row did not settle: ") + settled, tui))
+            return;
+    }
+    if (!require(wait_since(tui, list_mark, "openrouter (no API key)", 10000),
+                 "an unkeyed preset does not say what is missing", tui))
         return;
-    require(tui.text().find("not checked yet") == std::string::npos,
-            "the list still reports a stale verdict instead of probing", tui);
-    require(tui.text().find("no API key") != std::string::npos,
-            "an unkeyed preset does not say what is missing", tui);
 }
 
 // ── configuring anthropic keeps its protocol ──
