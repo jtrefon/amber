@@ -23,7 +23,7 @@ PluginInitReply plugin_decode_initialize(const std::string& line) {
     const nlohmann::json& result = resp["result"];
     if (!read_bool(result, "ok", false))
         return {false, "initialize rejected"};
-    if (result.is_object() && result.contains("protocol_version")) {
+    if (result.contains("protocol_version")) {
         const long long version = read_int(result, "protocol_version", 0);
         if (version != kPluginProtocolVersion)
             return {false, "protocol version " + std::to_string(version) +

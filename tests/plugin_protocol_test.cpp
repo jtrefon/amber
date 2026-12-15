@@ -104,6 +104,12 @@ TEST(plugin_initialize_rejects_a_missing_result) {
     ASSERT(!agent::plugin_decode_initialize("not json").ok);
 }
 
+TEST(plugin_initialize_rejects_a_non_object_result) {
+    const PluginInitReply reply = agent::plugin_decode_initialize("{\"result\":[]}");
+    ASSERT(!reply.ok);
+    ASSERT_EQ(reply.error, std::string("initialize rejected"));
+}
+
 TEST(plugin_initialize_adopts_a_typed_boolean) {
     // The protocol prefers real booleans, but a plugin that spells it "true" or
     // 1 must not be rejected for it; read_bool already sets that contract.
