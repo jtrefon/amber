@@ -3,6 +3,7 @@
 #include <netinet/in.h>
 #include <poll.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include <cstdlib>
@@ -130,6 +131,28 @@ TEST(archive_util_reports_a_missing_file) {
     fs::remove_all(root);
 }
 
+TEST(archive_util_reports_an_unreadable_local_file) {
+    const std::string root = unique_dir("unreadable");
+    const std::string path = root + "/locked.txt";
+    write_text(path, "payload\n");
+    ASSERT_EQ(::chmod(path.c_str(), 0000), 0);
+
+    std::string err;
+    const std::string body = agent::fetch_bytes(path, err);
+    ASSERT_TRUE(body.empty());
+    ASSERT_TRUE(err.find("cannot read file") != std::string::npos);
+
+    ASSERT_EQ(::chmod(path.c_str(), 0600), 0);
+    fs::remove_all(root);
+}
+
+TEST(archive_util_reports_an_https_transport_failure) {
+    std::string err;
+    const std::string body = agent::fetch_bytes_limited("https://", err, 16);
+    ASSERT_TRUE(body.empty());
+    ASSERT_TRUE(err.find("download failed") != std::string::npos);
+}
+
 TEST(archive_util_fetches_http_and_reports_http_errors) {
     OneShotReply ok(200, "hello");
     ASSERT_TRUE(ok.start());
@@ -213,4 +236,58 @@ TEST(archive_util_validates_tar_entries_before_unpack) {
     write_text(bad_archive, "not a tar.gz\n");
     ASSERT_TRUE(!agent::validate_tar_gz(bad_archive).empty());
     fs::remove_all(root);
+}
+
+TEST(archive_util_rejects_an_empty_archive) {
+    const std::string root = unique_dir("empty");
+    const std::string archive = root + "/empty.tar.gz";
+    ASSERT_EQ(std::system(("tar -czf \"" + archive + "\" -T /dev/null").c_str()), 0);
+    const std::string err = agent::validate_tar_gz(archive);
+    ASSERT_TRUE(err.find("empty or unreadable") != std::string::npos);
+    fs::remove_all(root);
+}
+
+TEST(archive_util_accepts_nested_paths_and_rejects_backslash_names) {
+    const std::string root = unique_dir("nested");
+    const std::string src = root + "/src";
+    fs::create_directories(src + "/nested");
+    write_text(src + "/nested/ok.txt", "payload\n");
+    const std::string nested = root + "/nested.tar.gz";
+    ASSERT_EQ(std::system(("tar -czf \"" + nested + "\" -C \"" + src + "\" .").c_str()), 0);
+    ASSERT_EQ(agent::validate_tar_gz(nested), std::string(""));
+
+    write_text(src + "/back\\slash.txt", "payload\n");
+    const std::string backslash = root + "/backslash.tar.gz";
+    ASSERT_EQ(std::system(("tar -czf \"" + backslash + "\" -C \"" + src + "\" .").c_str()), 0);
+    const std::string err = agent::validate_tar_gz(backslash);
+    ASSERT_TRUE(err.find("unsafe") != std::string::npos);
+    fs::remove_all(root);
+}
+
+TEST(archive_util_scoped_temp_dir_is_private_and_removed) {
+    std::string path;
+    {
+        agent::ScopedTempDir dir("amber-archive-cov-");
+        ASSERT_TRUE(dir.ok());
+        path = dir.path();
+        ASSERT_TRUE(path.find("/tmp/amber-archive-cov-") == 0);
+        struct stat st {};
+        ASSERT_EQ(::stat(path.c_str(), &st), 0);
+        ASSERT_EQ(static_cast<int>(st.st_mode) & 0777, 0700);
+        write_text(path + "/marker", "x");
+    }
+    ASSERT_FALSE(fs::exists(path));
+
+    {
+        agent::ScopedTempDir fallback(nullptr);
+        ASSERT_TRUE(fallback.ok());
+        path = fallback.path();
+        ASSERT_TRUE(path.find("/tmp/amber-tmp-") == 0);
+    }
+    ASSERT_FALSE(fs::exists(path));
+
+    const std::string too_long(300, 'x');
+    agent::ScopedTempDir failed(too_long.c_str());
+    ASSERT_FALSE(failed.ok());
+    ASSERT_TRUE(failed.path().empty());
 }
