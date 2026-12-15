@@ -314,6 +314,98 @@ private:
 };
 
 // ---------------------------------------------------------------------------
+// Host-owned admission port
+// ---------------------------------------------------------------------------
+
+// The host-owned path for a capability to admit one bounded unit of background
+// work under the existing task inventory and worker executor. Correlation is
+// the capability's own stable id; the host never invents a second inventory or
+// a duplicate worker status table. A null port means the capability is
+// unavailable and must not fall back to running work itself.
+enum class HostWorkState : std::uint8_t {
+    Queued,
+    Running,
+    Succeeded,
+    Failed,
+    Cancelled,
+    TimedOut,
+    Interrupted,
+    Unknown,
+};
+
+struct HostWorkRequest {
+    std::string correlation_id; // capability-owned stable id (required)
+    std::string owner_id;       // window/session identity (required)
+    std::string project_root;
+    std::string worktree; // empty or equal to project_root; isolation is not claimed
+    std::string label;
+    std::string goal;
+    std::string context;
+    std::string expect;
+    int max_turns = 0;
+    // The tools the worker may invoke. The host builds a restricted registry
+    // from its own read-only tools; anything else is refused.
+    std::vector<std::string> tools;
+};
+
+enum class HostAdmissionFailure : std::uint8_t {
+    None,
+    Invalid,
+    UnsupportedScope,
+    LimitReached,
+    Unavailable,
+};
+
+struct HostAdmissionResult {
+    bool accepted = false;
+    bool retryable = false;
+    HostAdmissionFailure failure = HostAdmissionFailure::None;
+    std::string task_id;
+    std::string error;
+
+    static HostAdmissionResult ok(std::string task);
+    static HostAdmissionResult refused(HostAdmissionFailure failure, bool retryable,
+                                       std::string error);
+};
+
+struct HostWorkSnapshot {
+    bool found = false;
+    std::string task_id;
+    std::string owner_id;
+    HostWorkState state = HostWorkState::Unknown;
+    long prompt_tokens = 0;
+    long completion_tokens = 0;
+    bool usage_measured = false;
+    std::string summary;
+    std::string error;
+    std::string artifact_path;
+    std::int64_t created_ms = 0;
+    std::int64_t ended_ms = 0;
+
+    bool terminal() const noexcept;
+};
+
+enum class HostCancelOutcome : std::uint8_t {
+    Cancelled, // confirmed stopped
+    Unknown,   // could not confirm; outcome unknown
+    NotFound,
+    NotOwner,
+};
+
+class HostAdmissionPort {
+public:
+    virtual ~HostAdmissionPort() = default;
+
+    virtual HostAdmissionResult submit(const HostWorkRequest& request) = 0;
+    // Owner-checked immutable view of one task. A missing task and another
+    // owner's task both answer found == false.
+    virtual HostWorkSnapshot snapshot(const std::string& task_id,
+                                      const std::string& owner_id) const = 0;
+    // Owner-checked cancel: confirmed stop, unknown outcome, or not found/owner.
+    virtual HostCancelOutcome cancel(const std::string& task_id, const std::string& owner_id) = 0;
+};
+
+// ---------------------------------------------------------------------------
 // Host services
 // ---------------------------------------------------------------------------
 
@@ -337,6 +429,10 @@ struct HostServices {
     // The one background-work inventory. Null on a host that has not wired
     // tasks yet; a capability that needs it declines rather than guessing.
     class TaskService* tasks = nullptr;
+    // The scoped admission path over the inventory and executor. Null means
+    // host-launched work is unavailable, never that the plugin may launch a
+    // second runtime or an unowned thread.
+    class HostAdmissionPort* admission = nullptr;
 };
 
 // ---------------------------------------------------------------------------

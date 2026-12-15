@@ -10,6 +10,7 @@ agent | class Capability
 agent | class CommandCapability : public Capability
 agent | class CommandRegistry
 agent | class Events
+agent | class HostAdmissionPort
 agent | class IPlugin
 agent | class KeybindingCapability : public Capability
 agent | class KeybindingRegistry
@@ -35,11 +36,15 @@ agent | class ToolSourceCapability : public Capability
 agent | class WalletCapability : public Capability
 agent | class WalletRegistry
 agent | enum class CapabilityKind : std::uint8_t
+agent | enum class HostAdmissionFailure : std::uint8_t
+agent | enum class HostCancelOutcome : std::uint8_t
+agent | enum class HostWorkState : std::uint8_t
 agent | enum class PluginState : std::uint8_t
 agent | enum class PromptPlacement : std::uint8_t
 agent | enum class StatusAlign
 agent | enum class StatusTone : std::uint8_t
 agent | enum class StatusZone
+agent | inline UpstreamSplit upstream_split(const UsageTotals& usage) noexcept
 agent | std::string plugin_tools_advertisement(const ToolRegistry& reg);
 agent | struct CommandSpec
 agent | struct CompressionCompletedEvent
@@ -47,7 +52,10 @@ agent | struct CompressionEvent
 agent | struct Contribution
 agent | struct ErrorRaisedEvent
 agent | struct ExtensionItem
+agent | struct HostAdmissionResult
 agent | struct HostServices
+agent | struct HostWorkRequest
+agent | struct HostWorkSnapshot
 agent | struct InstallResult
 agent | struct LlmResponseEvent
 agent | struct MessageAddedEvent
@@ -72,6 +80,7 @@ agent | struct ToolCompletedEvent
 agent | struct ToolRequestedEvent
 agent | struct TurnEndedEvent
 agent | struct TurnStartedEvent
+agent | struct UpstreamSplit
 agent | struct UsageTotals
 agent | struct WalletSnapshot
 agent | struct WalletWindow
@@ -162,12 +171,64 @@ agent::ExtensionItem | CapabilityKind kind = CapabilityKind::Tool;
 agent::ExtensionItem | std::string detail;
 agent::ExtensionItem | std::string name;
 agent::ExtensionItem | std::string owner;
+agent::HostAdmissionFailure::Invalid
+agent::HostAdmissionFailure::LimitReached
+agent::HostAdmissionFailure::None
+agent::HostAdmissionFailure::Unavailable
+agent::HostAdmissionFailure::UnsupportedScope
+agent::HostAdmissionPort | virtual HostAdmissionResult submit(const HostWorkRequest& request) = 0;
+agent::HostAdmissionPort | virtual HostCancelOutcome cancel(const std::string& task_id, const std::string& owner_id) = 0;
+agent::HostAdmissionPort | virtual HostWorkSnapshot snapshot(const std::string& task_id, const std::string& owner_id) const = 0;
+agent::HostAdmissionPort | virtual ~HostAdmissionPort() = default;
+agent::HostAdmissionResult | HostAdmissionFailure failure = HostAdmissionFailure::None;
+agent::HostAdmissionResult | bool accepted = false;
+agent::HostAdmissionResult | bool retryable = false;
+agent::HostAdmissionResult | static HostAdmissionResult ok(std::string task);
+agent::HostAdmissionResult | static HostAdmissionResult refused(HostAdmissionFailure failure, bool retryable, std::string error);
+agent::HostAdmissionResult | std::string error;
+agent::HostAdmissionResult | std::string task_id;
+agent::HostCancelOutcome::Cancelled
+agent::HostCancelOutcome::NotFound
+agent::HostCancelOutcome::NotOwner
+agent::HostCancelOutcome::Unknown
+agent::HostServices | class HostAdmissionPort* admission = nullptr;
 agent::HostServices | class JobService* jobs = nullptr;
 agent::HostServices | class ShapeQueue* shape = nullptr;
 agent::HostServices | class SubAgentExecutor* subagents = nullptr;
 agent::HostServices | class TaskService* tasks = nullptr;
 agent::HostServices | class TodoStore* todos = nullptr;
 agent::HostServices | const struct CancellationToken* cancel_token = nullptr;
+agent::HostWorkRequest | int max_turns = 0;
+agent::HostWorkRequest | std::string context;
+agent::HostWorkRequest | std::string correlation_id;
+agent::HostWorkRequest | std::string expect;
+agent::HostWorkRequest | std::string goal;
+agent::HostWorkRequest | std::string label;
+agent::HostWorkRequest | std::string owner_id;
+agent::HostWorkRequest | std::string project_root;
+agent::HostWorkRequest | std::string worktree;
+agent::HostWorkRequest | std::vector<std::string> tools;
+agent::HostWorkSnapshot | HostWorkState state = HostWorkState::Unknown;
+agent::HostWorkSnapshot | bool found = false;
+agent::HostWorkSnapshot | bool terminal() const noexcept;
+agent::HostWorkSnapshot | bool usage_measured = false;
+agent::HostWorkSnapshot | long completion_tokens = 0;
+agent::HostWorkSnapshot | long prompt_tokens = 0;
+agent::HostWorkSnapshot | std::int64_t created_ms = 0;
+agent::HostWorkSnapshot | std::int64_t ended_ms = 0;
+agent::HostWorkSnapshot | std::string artifact_path;
+agent::HostWorkSnapshot | std::string error;
+agent::HostWorkSnapshot | std::string owner_id;
+agent::HostWorkSnapshot | std::string summary;
+agent::HostWorkSnapshot | std::string task_id;
+agent::HostWorkState::Cancelled
+agent::HostWorkState::Failed
+agent::HostWorkState::Interrupted
+agent::HostWorkState::Queued
+agent::HostWorkState::Running
+agent::HostWorkState::Succeeded
+agent::HostWorkState::TimedOut
+agent::HostWorkState::Unknown
 agent::IPlugin | virtual bool initialize(const PluginContext& ctx) = 0;
 agent::IPlugin | virtual std::string category() const
 agent::IPlugin | virtual std::string description() const
@@ -453,6 +514,9 @@ agent::ToolSourceCapability | using Start = std::function<void(PluginServices&, 
 agent::ToolSourceCapability | using Stop = std::function<void()>;
 agent::TurnEndedEvent | bool cancelled = false;
 agent::TurnStartedEvent | std::string prompt;
+agent::UpstreamSplit | bool split = false;
+agent::UpstreamSplit | long cached = 0;
+agent::UpstreamSplit | long full = 0;
 agent::UsageTotals | bool measured = false;
 agent::UsageTotals | bool measured_cache = false;
 agent::UsageTotals | bool measured_reasoning = false;
