@@ -1476,16 +1476,18 @@ void journey_settings_surface(const std::string& binary) {
     if (!require(run_command(journey.tui, "/get provider", "flavor: openai"),
                  "the provider readout is wrong", journey.tui))
         return;
-    if (!require(run_command(journey.tui, "/set provider cache 1h", "provider cache 1h"),
+    // The typed command itself contains "provider cache 1h"; wait for the
+    // timestamped output line so the check proves the command ran.
+    if (!require(run_command(journey.tui, "/set provider cache 1h", "] provider cache 1h"),
                  "the provider cache lifetime was not set", journey.tui))
         return;
-    if (!require(run_command(journey.tui, "/get provider", "prompt cache 1h"),
+    if (!require(run_command(journey.tui, "/get provider", "prompt cache: 1h"),
                  "the provider cache lifetime did not round-trip", journey.tui))
         return;
     if (!require(run_command(journey.tui, "/set provider cache 2h", "usage: /set provider cache"),
                  "an invalid cache lifetime was accepted", journey.tui))
         return;
-    if (!require(run_command(journey.tui, "/get provider", "prompt cache 1h"),
+    if (!require(run_command(journey.tui, "/get provider", "prompt cache: 1h"),
                  "an invalid cache lifetime changed the value", journey.tui))
         return;
 
