@@ -205,6 +205,12 @@ all layers (spec, implementation, strategy), prioritised by phase.
 | `security/threat-model.md` | Threat model and trust boundaries: user/project/content authority, approval and delegation, MCP/plugins/providers/subprocesses, state/logs/artifacts, worktrees/symlinks, severity criteria, prioritized test matrix, residual risks and disclosure path |
 | `security/support-bundle.md` | Redacted diagnostic support bundle (`amber-cli --support-bundle <dir>`): allowlisted identity/counters/recovery guidance, no credentials/transcripts/logs/raw files, refusal rules, bounds, target safety, deterministic output and tests |
 
+## Resilience
+
+| File | Covers |
+|------|--------|
+| `resilience-stress.md` | Bounded baseline stress harness: predeclared host guards, scenarios, RSS/FD/thread/disk/latency ceilings, pass/fail exit codes and what remains maintainer-agreed before the final 24h qualification |
+
 ## Domains
 
 | File | Covers |

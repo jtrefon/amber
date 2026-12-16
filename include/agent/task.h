@@ -197,6 +197,10 @@ private:
     // The second half of cancel(), after the backend call, so the lock is not
     // held across it and the function stays inside the size cap.
     bool finish_cancel(const std::string& id, bool stopped, const std::string& reason);
+    // Marks a terminal transition committed after its save and event publish,
+    // then wakes waiters. Until then wait_for_terminal does not consider the
+    // record ready, even though its state is already terminal in the map.
+    void complete_commit(const std::string& id);
     // Caller holds mtx_. Returns the event to publish after unlocking.
     enum class EventKind { None, Started, Progress, Completed, Cancelled };
     EventKind transition_locked(Entry& entry, TaskState to, EventKind event) noexcept;
@@ -211,6 +215,8 @@ private:
     // completion that races the handler is a duplicate, not a second opinion,
     // so finish() ignores it and cancel() records the confirmed outcome.
     std::set<std::string> cancelling_;
+    // Terminal transitions whose save/event publish is still in flight.
+    std::set<std::string> committing_;
     // task id -> backend handle (job id, watch id, worker handle).
     std::map<std::string, std::string> backends_;
     EventBus* events_ = nullptr;
