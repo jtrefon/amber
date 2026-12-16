@@ -60,7 +60,8 @@ private:
     int stderr_fd_ = -1;
 
     std::atomic<bool> closed_{false};
-    std::mutex write_mtx_; // serializes stdin writes against close in shutdown
+    // Serializes stdin writes against shutdown's close.
+    std::mutex write_mtx_;
     std::once_flag shutdown_once_; // single teardown across concurrent calls
     mutable std::mutex mtx_;
     std::condition_variable cv_;
