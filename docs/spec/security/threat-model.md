@@ -406,6 +406,16 @@ against other local users, not against processes running as the same user.
 `gitleaks` scans the repository (CI), not user state/logs. Redact prompts,
 transcripts and artifacts before sharing; rotate keys if exposed.
 
+The supported diagnostic export is `amber-cli --support-bundle <dir>`
+([support-bundle.md](support-bundle.md)): it writes only an allowlisted,
+bounded, deterministic pair of files (`support.json`, `SUMMARY.md`) into a new
+or empty `0700`/`0600` target, refuses non-empty/symlink targets, never uploads
+or touches the network, and never embeds credentials, endpoints, environment
+dumps, prompts, completions, transcripts, logs, raw configs or arbitrary state
+files. Identity fields are sanitized and credential-shaped/ambiguous values
+become `<refused>` with only the field path recorded; task/plugin/session
+figures are aggregates over bounded persisted metadata.
+
 #### TB-9 — Worktrees, symlinks and path boundaries
 
 - **Path confinement** (`lib/workspace.cpp`, used by `read`/`write`/`search`,
@@ -573,6 +583,7 @@ ASan+UBSan, TSan, coverage, CodeQL and gitleaks jobs.
 | P0 | TB-1/TB-3 baseline injection and worker config | [agent_loop_test.cpp](../../../tests/agent_loop_test.cpp) `untrusted_tool_output_cannot_approve_a_gated_write`, `untrusted_tool_output_cannot_escalate_in_read_mode`, `subagent_inherits_read_mode_and_denies_without_prompt`, `subagent_inherits_policy_approval_off_bypass` | G1, G2 |
 | P0 | TB-3/TB-5/TB-7/TB-9 baseline path, shell and archive hardening | [run_tests.cpp](../../../tests/run_tests.cpp) `sec_path_confinement_rejects_embedded_nul`, `sec_path_confinement_refuses_dangling_symlink_leaf`, `sec01_quoted_and_assignment_substitutions_are_destructive`, `sec03_search_tool_clamps_max`, `workspace_projects_with_the_same_name_keep_state_separate` | G4, G5, G8, G9 |
 | P1 | TB-5/TB-7/TB-8 baseline archive and token regression | [archive_util_test.cpp](../../../tests/archive_util_test.cpp) `archive_util_rejects_an_oversized_local_file`, `archive_util_rejects_an_oversized_http_body`, `archive_util_validates_tar_entries_before_unpack`; [plugin_test.cpp](../../../tests/plugin_test.cpp) `plugin_install_rejects_archive_with_symlink_entry`, `plugin_install_rejects_archive_with_absolute_entry`, `plugin_install_does_not_follow_a_predictable_temp_symlink`, `plugin_install_rejects_a_traversal_manifest_id`, `plugin_install_cleans_its_staging_directory_on_failure`; [skill_install_test.cpp](../../../tests/skill_install_test.cpp) `skill_install_pack_rejects_a_symlink_archive_entry`, `skill_install_pack_does_not_follow_a_predictable_temp_symlink`; [mcp_config_test.cpp](../../../tests/mcp_config_test.cpp) `mcp_config_token_redaction` | G3, G7, G8 |
+| P1 | TB-8 redacted support bundle | [support_bundle_test.cpp](../../../tests/support_bundle_test.cpp) `support_bundle_contains_identity_counters_and_guidance`, `support_bundle_refuses_credential_shaped_fields_and_never_emits_secrets`, `support_bundle_accepts_safe_identity_tokens_and_refuses_ambiguous_ones`, `support_bundle_bounds_scans_and_task_windows`, `support_bundle_plugin_state_parses_enabled_values_and_skips_bad_entries`, `support_bundle_plugin_state_enforces_file_caps_and_parse_failures`, `support_bundle_empty_state_is_zeroed`, `support_bundle_resolves_identity_layers_without_writing_state`, `support_bundle_target_refusals_usage_and_size_caps` | G3, G8, G9 |
 | P1 | TB-3/TB-6/TB-8 supporting gates | `make verify-quick`; `make verify`; CI ASan+UBSan/TSan/CodeQL/gitleaks; `make coverage`; `make api-check`; `make journey-matrix`; `make library-check`; `make hygiene`; `make debt`; `make complexity`; `make class-size`; `make obfuscation` | G1–G9 acceptance evidence |
 | P2 | TB-10 research domain/evidence/store | [research_domain_test.cpp](../../../tests/research_domain_test.cpp) `research_snapshot_is_owner_private`, `research_snapshot_rejects_escape_and_symlink_roots`, `research_snapshot_rejects_a_tampered_checksum_and_unknown_schema`, `research_snapshot_refuses_a_second_writer` | G10 |
 | P2 | TB-10 research domain/evidence/store | [research_evidence_test.cpp](../../../tests/research_evidence_test.cpp) `research_evidence_files_are_owner_private`, `research_evidence_rejects_escape_credentials_and_a_short_digest` | G10 |
@@ -835,6 +846,8 @@ model calls, endpoint changes, tags/releases or public exploit detail.
 - [security-model.md](../workspace/security-model.md) and
   [path-confinement.md](../workspace/path-confinement.md): workspace controls;
   see Documentation drift.
+- [support-bundle.md](support-bundle.md): allowlisted redacted diagnostic
+  bundle contract, refusal rules, bounds and recovery guidance.
 - [mcp-security.md](../mcp/mcp-security.md), [mcp-architecture.md](../mcp/mcp-architecture.md),
   [mcp-transport.md](../mcp/mcp-transport.md): MCP trust, caps and transports.
 - [plugin-framework.md](../plugins/plugin-framework.md),
