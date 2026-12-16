@@ -201,6 +201,23 @@ std::string read_file(const std::string& path) {
     return ss.str();
 }
 
+bool write_archive_file(const std::string& path, const std::string& bytes) {
+    std::ofstream f(path, std::ios::binary);
+    if (!f)
+        return false;
+    f.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+    return static_cast<bool>(f);
+}
+
+bool copy_plugin_tree(const std::string& dir, const std::string& id) {
+    const std::string dest = user_plugin_dir() + "/" + id;
+    std::error_code ec;
+    std::filesystem::remove_all(dest, ec);
+    std::filesystem::create_directories(dest, ec);
+    std::filesystem::copy(dir, dest, std::filesystem::copy_options::recursive, ec);
+    return !ec;
+}
+
 } // namespace
 
 // ---------------------------------------------------------------------------
@@ -893,39 +910,31 @@ std::string PluginManager::install(const std::string& source) {
     if (archive.empty())
         return err;
 
-    std::string tmp = std::string("/tmp/amber-plugin-install-") + std::to_string(getpid());
-    std::string tgz = tmp + ".tar.gz";
-    std::error_code ec;
-    std::filesystem::remove_all(tmp, ec);
-    std::filesystem::create_directories(tmp, ec);
-    {
-        std::ofstream f(tgz, std::ios::binary);
-        f << archive;
-    }
-    std::string list = list_tar_gz(tgz);
-    if (list.find("manifest.json") == std::string::npos)
+    ScopedTempDir tmp("amber-plugin-install-");
+    if (!tmp.ok())
+        return "cannot create temp directory";
+    const std::string tgz = tmp.path() + "/plugin.tar.gz";
+    if (!write_archive_file(tgz, archive))
+        return "cannot stage archive";
+    if (const std::string unsafe = validate_tar_gz(tgz); !unsafe.empty())
+        return unsafe;
+    if (list_tar_gz(tgz).find("manifest.json") == std::string::npos)
         return "archive does not contain manifest.json";
-    if (!unpack_tar_gz(tgz, tmp).empty())
+    if (!unpack_tar_gz(tgz, tmp.path()).empty())
         return "cannot unpack archive";
 
     // Manifest may live at the archive root or in a single top-level dir.
-    std::string dir = tmp;
     PluginManifest m;
-    std::string perr;
-    if (!parse_manifest(dir, m, perr))
-        dir = tmp + "/" + m.id;
-    if (!parse_manifest(dir, m, perr))
-        return perr;
-    std::string dest = user_plugin_dir() + "/" + m.id;
-    std::filesystem::remove_all(dest, ec);
-    std::error_code ec2;
-    std::filesystem::create_directories(dest, ec2);
-    std::error_code ec3;
-    std::filesystem::copy(dir, dest, std::filesystem::copy_options::recursive, ec3);
-    if (ec3)
-        return "cannot stage plugin: " + ec3.message();
-    std::filesystem::remove_all(tmp, ec);
-    std::filesystem::remove(tgz, ec);
+    std::string dir = tmp.path();
+    if (!parse_manifest(dir, m, err)) {
+        if (!is_plugin_id(m.id))
+            return err;
+        dir = tmp.path() + "/" + m.id;
+    }
+    if (!parse_manifest(dir, m, err))
+        return err;
+    if (!copy_plugin_tree(dir, m.id))
+        return "cannot stage plugin";
     return "";
 }
 

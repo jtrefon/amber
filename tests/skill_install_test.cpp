@@ -2,9 +2,11 @@
 #include "agent/skill_ledger.h"
 #include "tests/test_util.h"
 
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <string>
+#include <unistd.h>
 #include <vector>
 
 namespace {
@@ -50,6 +52,20 @@ void write(const std::string& path, const std::string& contents) {
 std::string read(const std::string& path) {
     std::ifstream f(path, std::ios::binary);
     return std::string((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+}
+
+std::string make_pack_archive(const std::string& tag, bool with_symlink) {
+    const std::string base = "/tmp/amber_install_pack_" + tag;
+    std::error_code ec;
+    fs::remove_all(base, ec);
+    write(base + "/src/demo/SKILL.md", kSkillMd);
+    write(base + "/src/demo/notes.md", "notes\n");
+    if (with_symlink)
+        fs::create_symlink("/etc/hosts", base + "/src/demo/link");
+    const std::string archive = base + "/demo.tar.gz";
+    const std::string cmd = "tar -czf '" + archive + "' -C '" + base + "/src' demo";
+    ASSERT_EQ(std::system(cmd.c_str()), 0);
+    return archive;
 }
 
 } // namespace
@@ -261,6 +277,38 @@ TEST(skill_install_adopt_rejects_bad_frontmatter) {
     TempDir tmp("adopt_bad");
     write(tmp.path + "/mine/SKILL.md", "no frontmatter");
     ASSERT_TRUE(!agent::adopt_skill(tmp.path, "mine").has_value());
+}
+
+TEST(skill_install_pack_rejects_a_symlink_archive_entry) {
+    const std::string archive = make_pack_archive("symlink", true);
+    const std::string dest = "/tmp/amber_install_pack_symlink/skills";
+    const std::string err = agent::install_skill_pack(archive, dest);
+    ASSERT_TRUE(!err.empty());
+    ASSERT_TRUE(err.find("unsafe") != std::string::npos);
+    ASSERT_TRUE(!fs::exists(dest + "/demo"));
+    fs::remove_all("/tmp/amber_install_pack_symlink");
+}
+
+TEST(skill_install_pack_does_not_follow_a_predictable_temp_symlink) {
+    const std::string archive = make_pack_archive("temp", false);
+    const std::string base = "/tmp/amber_install_pack_temp";
+    const std::string victim = base + "/victim.txt";
+    write(victim, "original\n");
+    const std::string predictable =
+        "/tmp/amber-skill-install-" + std::to_string(getpid()) + ".tar.gz";
+    std::error_code ec;
+    fs::remove(predictable, ec);
+    fs::create_symlink(victim, predictable, ec);
+    ASSERT_FALSE(static_cast<bool>(ec));
+
+    const std::string dest = base + "/skills";
+    const std::string err = agent::install_skill_pack(archive, dest);
+    const std::string content = read(victim);
+    fs::remove(predictable, ec);
+    ASSERT_TRUE(err.empty());
+    ASSERT_EQ(content, std::string("original\n"));
+    ASSERT_TRUE(fs::exists(dest + "/demo/SKILL.md"));
+    fs::remove_all(base);
 }
 
 TEST(skill_install_records_the_audit_verdict_it_was_given) {

@@ -16,10 +16,12 @@ namespace fs = std::filesystem;
 namespace {
 
 // One shell token plus whether it was quoted (quoted tokens are data, not
-// syntax: `echo "a|b"` prints, `echo a|b` pipes).
+// syntax: `echo "a|b"` prints, `echo a|b` pipes), and whether a double-quoted
+// span carried a substitution that the shell still executes.
 struct Tok {
     std::string text;
     bool quoted = false;
+    bool substitution = false;
 };
 
 // Consume one char inside a quoted span; true when the span ended.
@@ -31,12 +33,13 @@ bool consume_quoted(char c, char quote, std::string& cur) {
 }
 
 // Push the accumulated token, if any, and start a new one.
-void flush_token(std::vector<Tok>& out, std::string& cur, bool& quoted) {
+void flush_token(std::vector<Tok>& out, std::string& cur, bool& quoted, bool& substitution) {
     if (cur.empty())
         return;
-    out.push_back({cur, quoted});
+    out.push_back({cur, quoted, substitution});
     cur.clear();
     quoted = false;
+    substitution = false;
 }
 
 // Split a command line honoring single/double quotes. Quoted spans become a
@@ -45,14 +48,19 @@ std::vector<Tok> tokenize(const std::string& s) {
     std::vector<Tok> out;
     std::string cur;
     bool quoted = false;
+    bool substitution = false;
     bool in_single = false, in_double = false;
-    for (char c : s) {
+    for (std::size_t i = 0; i < s.size(); ++i) {
+        const char c = s[i];
         if (in_single) {
             in_single = !consume_quoted(c, '\'', cur);
             quoted = true;
             continue;
         }
         if (in_double) {
+            const bool dollar_paren = c == '$' && i + 1 < s.size() && s[i + 1] == '(';
+            if (dollar_paren || c == '`')
+                substitution = true;
             in_double = !consume_quoted(c, '"', cur);
             quoted = true;
             continue;
@@ -66,12 +74,12 @@ std::vector<Tok> tokenize(const std::string& s) {
             continue;
         }
         if (c == ' ' || c == '\t' || c == '\n') {
-            flush_token(out, cur, quoted);
+            flush_token(out, cur, quoted, substitution);
             continue;
         }
         cur += c;
     }
-    flush_token(out, cur, quoted);
+    flush_token(out, cur, quoted, substitution);
     return out;
 }
 
@@ -100,14 +108,16 @@ bool is_chain_op(const std::string& t) {
 }
 
 // True for a token that escapes to a background job, a substitution, or a
-// glued operator (`cmd&`, `a;b`, `x&&y`, `$(...)`, backticks). Quoted tokens
-// are data and never count. File-descriptor duplicates (2>&1, 1>&2) are not
-// escapes.
+// glued operator (`cmd&`, `a;b`, `x&&y`, `$(...)`, backticks, `<(...)`).
+// Single-quoted tokens are data; double-quoted ones count only when they
+// carried a substitution (which the shell executes inside double quotes).
+// File-descriptor duplicates (2>&1, 1>&2) are not escapes.
 bool is_escape_token(const Tok& t) {
     if (t.quoted)
-        return false;
+        return t.substitution;
     const std::string& s = t.text;
-    if (s == "&" || s == "`" || s.rfind("$(", 0) == 0)
+    if (s == "&" || s == "`" || s.find("$(") != std::string::npos ||
+        s.find("<(") != std::string::npos || s.find(">(") != std::string::npos)
         return true;
     if (s.rfind("2>&", 0) == 0 || s.rfind("1>&", 0) == 0)
         return false;
@@ -254,7 +264,7 @@ std::vector<Tok> tokenize_command(const std::string& command) {
         std::string line =
             (nl == std::string::npos) ? command.substr(pos) : command.substr(pos, nl - pos);
         if (!first_line && !toks.empty())
-            toks.push_back({";", false}); // chain-op sentinel
+            toks.push_back({";", false, false}); // chain-op sentinel
         auto line_toks = tokenize(line);
         toks.insert(toks.end(), line_toks.begin(), line_toks.end());
         first_line = false;
@@ -336,7 +346,7 @@ bool note_redirect(SegmentScan& scan, const Tok& t, bool& target_next) {
     if (rtarget.empty()) {
         target_next = true;
     } else {
-        const Tok target{rtarget, false};
+        const Tok target{rtarget, false, false};
         note_outside(scan, target, /*is_target=*/true);
     }
     return true;

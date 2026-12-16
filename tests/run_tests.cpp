@@ -2176,6 +2176,65 @@ TEST(workspace_state_slug_is_stable_and_collision_free) {
     ASSERT(agent::workspace_state_slug(deep).size() < 80u);
 }
 
+// Two checkouts with the same basename still own separate state directories:
+// sessions, settings and policy written for one project do not appear in the
+// other, and legacy `.amber/` adoption is per project.
+TEST(workspace_projects_with_the_same_name_keep_state_separate) {
+    agent::test::XdgGuard xdg("project_isolation");
+    const std::string root_a = "/tmp/amber_isolation_alpha/same";
+    const std::string root_b = "/tmp/amber_isolation_beta/same";
+    run_cmd("rm -rf /tmp/amber_isolation_alpha /tmp/amber_isolation_beta && mkdir -p " + root_a +
+            "/.amber && mkdir -p " + root_b + "/.amber");
+    {
+        std::ofstream f(root_a + "/.amber/settings");
+        f << "model=alpha\n";
+    }
+    {
+        std::ofstream f(root_b + "/.amber/settings");
+        f << "model=beta\n";
+    }
+
+    agent::Workspace::set_root(root_a);
+    const std::string state_a = agent::Workspace::state_dir();
+    agent::Session session_a;
+    session_a.id = "only-alpha";
+    session_a.title = "alpha";
+    ASSERT_TRUE(agent::SessionStore().save(session_a));
+    agent::PolicyStore policy_a;
+    policy_a.set_rule("write", agent::PolicyLevel::AlwaysDeny);
+    policy_a.save(agent::Workspace::policy_path());
+
+    agent::Workspace::set_root(root_b);
+    const std::string state_b = agent::Workspace::state_dir();
+    ASSERT_TRUE(state_a != state_b);
+    agent::Session loaded;
+    ASSERT_FALSE(agent::SessionStore().load("only-alpha", loaded));
+    agent::Session session_b;
+    session_b.id = "only-beta";
+    session_b.title = "beta";
+    ASSERT_TRUE(agent::SessionStore().save(session_b));
+    ASSERT_FALSE(std::filesystem::exists(agent::Workspace::policy_path_for(root_b)));
+    {
+        std::ifstream in(agent::Workspace::settings_path_for(root_b));
+        std::string line;
+        std::getline(in, line);
+        ASSERT_EQ(line, std::string("model=beta"));
+    }
+
+    agent::Workspace::set_root(root_a);
+    ASSERT_TRUE(agent::SessionStore().load("only-alpha", loaded));
+    ASSERT_EQ(loaded.title, std::string("alpha"));
+    ASSERT_FALSE(agent::SessionStore().load("only-beta", loaded));
+    {
+        std::ifstream in(agent::Workspace::settings_path_for(root_a));
+        std::string line;
+        std::getline(in, line);
+        ASSERT_EQ(line, std::string("model=alpha"));
+    }
+    agent::Workspace::set_root(".");
+    run_cmd("rm -rf /tmp/amber_isolation_alpha /tmp/amber_isolation_beta");
+}
+
 // State lives under the XDG state root, keyed by the workspace -- never in the
 // project tree, so running amber in $HOME leaves no ~/.amber behind.
 TEST(workspace_state_dir_is_per_project_and_outside_the_tree) {
@@ -2335,6 +2394,66 @@ TEST(workspace_rejects_symlink_escape) {
     ASSERT_FALSE(rr2.ok); // file does not exist yet — but confine must not reject the path
 }
 
+// A path string is not necessarily what POSIX opens: an embedded NUL ends the
+// C string at open()/stat(), while lexical normalization keeps scanning past
+// it. Confinement must reject the ambiguous input instead of accepting a path
+// whose check and open can disagree.
+TEST(sec_path_confinement_rejects_embedded_nul) {
+    const std::string root = "/tmp/amber_ws_nul";
+    run_cmd("rm -rf " + root + " && mkdir -p " + root);
+    agent::Workspace::set_root(root);
+    {
+        std::ofstream f(root + "/data.txt");
+        f << "data\n";
+    }
+    std::string nul = "data.txt";
+    nul.push_back('\0');
+    nul += "ignored";
+
+    std::string resolved, err;
+    ASSERT_FALSE(agent::Workspace::confine(nul, resolved, err));
+    ASSERT_TRUE(err.find("NUL") != std::string::npos);
+
+    auto rtool = agent::make_read_tool();
+    auto rr = rtool->execute({{"path", nul}});
+    ASSERT_FALSE(rr.ok);
+
+    auto wtool = agent::make_write_tool();
+    auto wr = wtool->execute({{"path", nul}, {"edits", {{{"old", ""}, {"new", "changed\n"}}}}});
+    ASSERT_FALSE(wr.ok);
+    std::ifstream in(root + "/data.txt");
+    std::string body;
+    std::getline(in, body);
+    ASSERT_EQ(body, std::string("data"));
+
+    agent::Workspace::set_root(".");
+    run_cmd("rm -rf " + root);
+}
+
+// A dangling symlink leaf is refused for writes as well as reads: opening it
+// would create the target wherever the link points.
+TEST(sec_path_confinement_refuses_dangling_symlink_leaf) {
+    const std::string root = "/tmp/amber_ws_dangling";
+    const std::string outside = "/tmp/amber_outside_dangling";
+    run_cmd("rm -rf " + root + " " + outside + " && mkdir -p " + root + " && mkdir -p " + outside);
+    agent::Workspace::set_root(root);
+    std::error_code ec;
+    std::filesystem::create_symlink(outside + "/missing.txt", root + "/dangle", ec);
+    ASSERT_FALSE(static_cast<bool>(ec));
+
+    std::string resolved, err;
+    ASSERT_FALSE(agent::Workspace::confine("dangle", resolved, err));
+    ASSERT_TRUE(err.find("symlink") != std::string::npos);
+
+    auto wtool = agent::make_write_tool();
+    auto wr = wtool->execute({{"path", "dangle"}, {"edits", {{{"old", ""}, {"new", "x\n"}}}}});
+    ASSERT_FALSE(wr.ok);
+    ASSERT_FALSE(std::filesystem::exists(outside + "/missing.txt"));
+
+    agent::Workspace::set_root(".");
+    run_cmd("rm -rf " + root + " " + outside);
+}
+
 // ---------------------------------------------------------------------------
 // search backends
 // ---------------------------------------------------------------------------
@@ -2469,12 +2588,21 @@ TEST(sec03_semantic_index_skips_symlink_escape) {
 TEST(sec03_search_tool_clamps_max) {
     // SearchTool must clamp max to a reasonable upper bound so a model
     // cannot request an unbounded result set.
-    agent::Workspace::set_root("/tmp");
+    const std::string dir = "/tmp/amber_sec03_max";
+    run_cmd("rm -rf " + dir + " && mkdir -p " + dir);
+    {
+        std::ofstream f(dir + "/many.txt");
+        for (int i = 0; i < 1200; ++i)
+            f << "needle " << i << "\n";
+    }
+    agent::Workspace::set_root(dir);
     auto tool = agent::make_search_tool(agent::builtin_search_backend_provider());
-    // A huge max must not crash or produce an unbounded query.
-    auto r = tool->execute({{"pattern", "x"}, {"max", 999999999}});
-    ASSERT_TRUE(r.ok); // it runs, just clamped
-    run_cmd("rm -rf /tmp/amber_sec03_sym /tmp/amber_sec03_outside");
+    // A huge max must not crash or return more than the hard ceiling.
+    auto r = tool->execute({{"pattern", "needle"}, {"max", 999999999}});
+    ASSERT_TRUE(r.ok);
+    ASSERT_EQ(r.meta.value("hits", 0L), 1000L);
+    agent::Workspace::set_root(".");
+    run_cmd("rm -rf " + dir + " /tmp/amber_sec03_sym /tmp/amber_sec03_outside");
 }
 
 TEST(search_tool_mode_switch) {
@@ -6406,6 +6534,26 @@ TEST(sec01_input_redirect_outside) {
            agent::ShellEffect::Outside);
     // In-workspace input redirect stays ReadOnly.
     ASSERT(agent::classify_shell("cat < input.txt", "/tmp/amber_cls_ws").effect ==
+           agent::ShellEffect::ReadOnly);
+    agent::Workspace::set_root(".");
+}
+
+// Command and process substitutions execute even when they ride inside double
+// quotes or a leading VAR=value assignment. They are the same escape as a
+// bare `$(...)` and must route to approval, while single-quoted text stays
+// inert data.
+TEST(sec01_quoted_and_assignment_substitutions_are_destructive) {
+    agent::Workspace::set_root("/tmp/amber_cls_ws");
+    const char* destructive[] = {
+        "echo \"$(touch pwned)\"",        "echo \"`touch pwned`\"", "VAR=$(touch pwned) echo hi",
+        "VAR=\"$(touch pwned)\" echo hi", "cat <(touch pwned)",     "echo >(touch pwned)",
+    };
+    for (const char* cmd : destructive)
+        ASSERT(agent::classify_shell(cmd, "/tmp/amber_cls_ws").effect ==
+               agent::ShellEffect::Destructive);
+    ASSERT(agent::classify_shell("echo '$(touch pwned)'", "/tmp/amber_cls_ws").effect ==
+           agent::ShellEffect::ReadOnly);
+    ASSERT(agent::classify_shell("echo '`touch pwned`'", "/tmp/amber_cls_ws").effect ==
            agent::ShellEffect::ReadOnly);
     agent::Workspace::set_root(".");
 }

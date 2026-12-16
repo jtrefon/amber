@@ -176,46 +176,34 @@ std::string pack_skill_name(const std::string& listing) {
 
 } // namespace
 
-// Stage the archive into a private temp dir and unpack it. On success `tmp` and
-// `name` describe the staged pack and the error is empty; on failure the staging
-// is already cleaned up.
-std::string stage_skill_pack(const std::string& bytes, std::string& tmp, std::string& name) {
-    tmp = "/tmp/amber-skill-install-" + std::to_string(getpid());
-    const std::string tgz = tmp + ".tar.gz";
-    const auto cleanup = [&]() {
-        std::error_code ec;
-        std::filesystem::remove_all(tmp, ec);
-        std::filesystem::remove(tgz, ec);
-    };
-    std::error_code ec;
-    std::filesystem::remove_all(tmp, ec);
-    std::filesystem::create_directories(tmp, ec);
+// Stage the archive into a private temp dir and unpack it. On success `name`
+// describes the staged pack and the error is empty; the caller owns `tmp` and
+// removes it.
+std::string stage_skill_pack(const std::string& bytes, const std::string& tmp, std::string& name) {
+    const std::string tgz = tmp + "/pack.tar.gz";
     {
         std::ofstream f(tgz, std::ios::binary);
-        f << bytes;
+        if (!f)
+            return "cannot stage skill archive";
+        f.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+        if (!f)
+            return "cannot stage skill archive";
     }
+    if (const std::string unsafe = validate_tar_gz(tgz); !unsafe.empty())
+        return unsafe;
     name = pack_skill_name(list_tar_gz(tgz));
-    if (name.empty()) {
-        cleanup();
+    if (name.empty())
         return "archive is not a skill pack (SKILL.md must sit inside one "
                "top-level directory)";
-    }
-    if (!is_kebab_name(name)) {
-        const std::string bad = name;
-        cleanup();
-        return "invalid skill name '" + bad + "'";
-    }
-    if (!unpack_tar_gz(tgz, tmp).empty()) {
-        cleanup();
+    if (!is_kebab_name(name))
+        return "invalid skill name '" + name + "'";
+    if (!unpack_tar_gz(tgz, tmp).empty())
         return "cannot unpack archive";
-    }
     std::ifstream body_in(tmp + "/" + name + "/SKILL.md", std::ios::binary);
     const std::string body((std::istreambuf_iterator<char>(body_in)),
                            std::istreambuf_iterator<char>());
-    if (!parse_skill_meta(body)) {
-        cleanup();
+    if (!parse_skill_meta(body))
         return "malformed SKILL.md (missing or invalid frontmatter)";
-    }
     return "";
 }
 
@@ -225,9 +213,11 @@ std::string install_skill_pack(const std::string& source, const std::string& des
     if (bytes.empty())
         return err;
 
-    std::string tmp;
+    ScopedTempDir tmp("amber-skill-install-");
+    if (!tmp.ok())
+        return "cannot create temp directory";
     std::string name;
-    std::string stage_error = stage_skill_pack(bytes, tmp, name);
+    std::string stage_error = stage_skill_pack(bytes, tmp.path(), name);
     if (!stage_error.empty())
         return stage_error;
 
@@ -235,12 +225,10 @@ std::string install_skill_pack(const std::string& source, const std::string& des
     std::filesystem::create_directories(dest_root, ec);
     const std::string dest = dest_root + "/" + name;
     std::filesystem::remove_all(dest, ec);
-    std::error_code ec2;
-    std::filesystem::copy(tmp + "/" + name, dest, std::filesystem::copy_options::recursive, ec2);
-    std::filesystem::remove_all(tmp, ec);
-    std::filesystem::remove(tmp + ".tar.gz", ec);
-    if (ec2)
-        return "cannot stage skill: " + ec2.message();
+    std::filesystem::copy(tmp.path() + "/" + name, dest, std::filesystem::copy_options::recursive,
+                          ec);
+    if (ec)
+        return "cannot stage skill: " + ec.message();
     return "";
 }
 
