@@ -10,6 +10,7 @@
 #include "agent/subagent.h"
 
 #include <algorithm>
+#include <atomic>
 #include <condition_variable>
 #include <deque>
 #include <future>
@@ -415,34 +416,65 @@ Call prepare_call(const json& raw, const DispatchRequest& request) {
     return c;
 }
 
-// Launch every approved call on a worker so they run concurrently. Nesting
+constexpr std::size_t kMaxParallelToolCalls = 8;
+
+struct BatchState {
+    std::vector<ToolResult> results;
+    std::vector<std::size_t> order;
+    std::atomic<std::size_t> next{0};
+};
+
+struct LaunchedCalls {
+    std::vector<std::future<void>> workers;
+    std::shared_ptr<BatchState> state = std::make_shared<BatchState>();
+    std::size_t approved_count = 0;
+};
+
+ToolResult execute_call(const Call& c, bool caller_in_subagent, const RunScopeChain& active_scope) {
+    ScopedRunScope scope_guard(active_scope);
+    set_subagent_inherited(caller_in_subagent);
+    try {
+        return c.tool->execute(c.args);
+    } catch (const std::exception& e) {
+        return ToolResult{false, "", std::string("tool threw: ") + e.what(), agent::json{}};
+    } catch (...) {
+        return ToolResult{false, "", "tool threw an unknown exception", agent::json{}};
+    }
+}
+
+// Run approved calls on at most kMaxParallelToolCalls workers so a model reply
+// with a large call batch cannot spawn an unbounded number of threads. Nesting
 // state must survive the thread hop: the delegate tool runs inside workers on
 // dispatch workers, and a nested task call would otherwise bypass the
 // in_subagent guard. Each worker inherits the caller's state. The run scope
 // lives on the calling (agent) thread; tools execute on workers that would
-// otherwise see none, so it is installed on each worker to keep cancellation,
+// otherwise see none, so it is installed for every call to keep cancellation,
 // catalog resolution and activation recording following the CALLING agent.
-std::vector<std::future<ToolResult>> launch_approved(std::vector<Call>& todo,
-                                                     bool caller_in_subagent,
-                                                     const RunScopeChain& active_scope,
-                                                     const std::shared_ptr<CompletionQueue>& done) {
-    std::vector<std::future<ToolResult>> futures(todo.size());
-    for (size_t i = 0; i < todo.size(); ++i) {
-        if (!todo[i].approved)
-            continue;
-        futures[i] = std::async(std::launch::async, [&todo, i, caller_in_subagent, active_scope,
-                                                     done]() {
-            CompletionNotice notice{*done, i};
-            ScopedRunScope scope_guard(active_scope);
-            set_subagent_inherited(caller_in_subagent);
-            try {
-                return todo[i].tool->execute(todo[i].args);
-            } catch (const std::exception& e) {
-                return ToolResult{false, "", std::string("tool threw: ") + e.what(), agent::json{}};
-            }
-        });
+LaunchedCalls launch_approved(std::vector<Call>& todo, bool caller_in_subagent,
+                              const RunScopeChain& active_scope,
+                              const std::shared_ptr<CompletionQueue>& done) {
+    LaunchedCalls batch;
+    for (std::size_t i = 0; i < todo.size(); ++i)
+        if (todo[i].approved)
+            batch.state->order.push_back(i);
+    batch.approved_count = batch.state->order.size();
+    batch.state->results.resize(todo.size());
+    const std::size_t worker_count = std::min(batch.state->order.size(), kMaxParallelToolCalls);
+    for (std::size_t w = 0; w < worker_count; ++w) {
+        batch.workers.push_back(
+            std::async(std::launch::async, [&todo, state = batch.state, caller_in_subagent,
+                                            active_scope, done]() {
+                for (;;) {
+                    const std::size_t pos = state->next.fetch_add(1);
+                    if (pos >= state->order.size())
+                        break;
+                    const std::size_t idx = state->order[pos];
+                    CompletionNotice notice{*done, idx};
+                    state->results[idx] = execute_call(todo[idx], caller_in_subagent, active_scope);
+                }
+            }));
     }
-    return futures;
+    return batch;
 }
 
 // The result recorded for a call that never ran: the denial reason, or the
@@ -561,14 +593,9 @@ bool record_denials(const std::vector<Call>& todo, const RecordDeps& deps) {
 // completion signal itself; a fixed sleep here would put its quantum on every
 // tool call. Results are recorded in completion order, which is what the
 // per-call duration telemetry reports.
-bool record_completions(const std::vector<Call>& todo,
-                        std::vector<std::future<ToolResult>>& futures,
+bool record_completions(const std::vector<Call>& todo, LaunchedCalls& batch,
                         const std::shared_ptr<CompletionQueue>& completed, const RecordDeps& deps) {
-    size_t waiting = 0;
-    for (const auto& c : todo)
-        if (c.approved)
-            ++waiting;
-
+    size_t waiting = batch.approved_count;
     bool all_ok = true;
     while (waiting > 0) {
         size_t idx = 0;
@@ -578,11 +605,13 @@ bool record_completions(const std::vector<Call>& todo,
             idx = completed->ready.front();
             completed->ready.pop_front();
         }
-        ToolResult res = futures[idx].get();
+        ToolResult res = std::move(batch.state->results[idx]);
         if (!finish_call(todo[idx], std::move(res), deps))
             all_ok = false;
         --waiting;
     }
+    for (auto& worker : batch.workers)
+        worker.get();
     return all_ok;
 }
 
@@ -611,14 +640,13 @@ bool dispatch_tool_calls(const DispatchRequest& request) {
     const bool caller_in_subagent = in_subagent();
     const RunScopeChain active_scope = capture_run_scope();
     auto completed = std::make_shared<CompletionQueue>();
-    std::vector<std::future<ToolResult>> futures =
-        launch_approved(todo, caller_in_subagent, active_scope, completed);
+    LaunchedCalls launched = launch_approved(todo, caller_in_subagent, active_scope, completed);
 
     // Non-approved calls: report the denial (or the malformed-arguments failure).
     const RecordDeps deps{request.hooks, request.log, request.events, &request.context,
                           tool_result_budget(request.cfg)};
     bool all_ok = record_denials(todo, deps);
-    if (!record_completions(todo, futures, completed, deps))
+    if (!record_completions(todo, launched, completed, deps))
         all_ok = false;
     return all_ok;
 }

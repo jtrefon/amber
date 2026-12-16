@@ -54,6 +54,7 @@ bool Job::begin(std::string& err) {
         return false;
     }
     pid_ = pid;
+    (void)setpgid(pid, pid); // race-free with the child's own setpgid(0, 0)
     read_fd_ = fd;
     int flags = fcntl(fd, F_GETFL, 0);
     fcntl(fd, F_SETFL, flags | O_NONBLOCK);
@@ -185,6 +186,10 @@ void Job::reap_after_eof() {
             usleep(20000);
             w = waitpid(pid_, &status, WNOHANG);
         }
+    } else if (!kill_done_.load()) {
+        // The shell exited on its own; reap any same-group descendants so a
+        // background child cannot survive the job that spawned it.
+        kill_process_group(pid_);
     }
     finalize(status, w == pid_, kill_done_.load());
 }
@@ -221,6 +226,8 @@ void Job::reader_loop() {
             ssize_t drained = 0;
             while ((drained = read(read_fd_, buf.data(), buf.size())) > 0)
                 append_output(buf.data(), static_cast<std::size_t>(drained), /*touch=*/false);
+            if (!kill_done_.load())
+                kill_process_group(pid_);
             finalize(status, true, kill_done_.load());
             break;
         }

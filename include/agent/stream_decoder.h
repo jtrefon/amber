@@ -20,6 +20,10 @@ inline constexpr int kMaxToolCallsPerMessage = 64;
 // without bound.
 inline constexpr std::size_t kMaxRawBodyBytes = std::size_t(64) * 1024;
 
+// One SSE line is bounded so a malformed or hostile gateway cannot grow the
+// partial-line buffer without limit.
+inline constexpr std::size_t kMaxSseLineBytes = std::size_t(1024) * 1024;
+
 // A gateway can hold an SSE stream open with keep-alive comments for minutes.
 // The transport's low-speed watchdog counts those bytes as liveness, so the
 // decoder measures progress itself: a stream that carries no real event for
@@ -105,6 +109,8 @@ protected:
     std::string cache_miss_reason_; // provider's first-divergence reason
 
 private:
+    void handle_line(std::string line, const std::chrono::steady_clock::time_point& now);
+
     std::string buffer_;    // partial SSE line carried across writes
     std::string raw_body_;  // all bytes received; used for error diagnostics
     bool finished_ = false; // guards against double finalize

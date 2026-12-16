@@ -92,46 +92,64 @@ struct JobCompletionRelay {
     }
 };
 
+// Drain whatever the non-blocking pipe has. Returns false on EOF/error and true
+// while the stream is still open (including an idle EAGAIN). `saw_output` is set
+// when at least one byte arrived, so the caller can reset its monotonic idle
+// clock instead of estimating elapsed time from nominal sleeps.
+bool drain_stream(int fd, std::string& out, bool& saw_output) {
+    saw_output = false;
+    std::array<char, 4096> buf{};
+    while (true) {
+        const ssize_t n = read(fd, buf.data(), buf.size());
+        if (n > 0) {
+            if (out.size() < kMaxOutput)
+                out.append(buf.data(), static_cast<size_t>(n));
+            saw_output = true;
+            continue;
+        }
+        if (n == 0)
+            return false;
+        return errno == EAGAIN || errno == EWOULDBLOCK;
+    }
+}
+
 // Parent-side read loop for hosts without a job service: copy pipe output until
 // EOF or the child exits, and kill the group after `timeout_s` of NO output.
 // There is no wall-clock budget (an emitting command is never cut off), and the
 // budget is inactivity only — but with no registry there is nobody to hand the
-// process back to, so silence is the one case that ends it here. Hosts with a
-// job service return control to the agent instead (see run_via_jobs).
-bool run_with_timeout(int fd, pid_t pid, int timeout_s, std::string& out, bool& child_done) {
-    const long deadline_ms = timeout_s * 1000L;
-    long idle_ms = 0;
+// process back to, so silence is the one case that ends it here. EOF closes
+// the output stream, not the process: a command that closes its stdio still
+// races the same idle deadline. The idle deadline is measured on the monotonic
+// clock so scheduler overshoot in a poll sleep cannot stretch the budget. Hosts
+// with a job service return control to the agent instead (see run_via_jobs).
+bool run_with_timeout(int fd, pid_t pid, int timeout_s, std::string& out, bool& child_done,
+                      int& status) {
+    const auto idle_limit = std::chrono::seconds(timeout_s);
+    auto last_output = std::chrono::steady_clock::now();
     const int poll_ms = 50;
-    int flags = fcntl(fd, F_GETFL, 0);
-    fcntl(fd, F_SETFL, flags | O_NONBLOCK);
+    const int flags = fcntl(fd, F_GETFL, 0);
+    if (flags >= 0)
+        fcntl(fd, F_SETFL, flags | O_NONBLOCK);
 
-    std::array<char, 4096> buf{};
+    bool open = true;
     while (true) {
-        ssize_t n = read(fd, buf.data(), buf.size());
-        if (n > 0) {
-            if (out.size() < kMaxOutput)
-                out.append(buf.data(), static_cast<size_t>(n));
-            idle_ms = 0; // output arrived: reset the idle budget
-            continue;
+        if (open) {
+            bool saw_output = false;
+            open = drain_stream(fd, out, saw_output);
+            if (saw_output)
+                last_output = std::chrono::steady_clock::now();
         }
-        if (n == 0)
-            break; // EOF: child closed the pipe
-        if (errno != EAGAIN && errno != EWOULDBLOCK)
-            break;
-
-        int status = 0;
         if (waitpid(pid, &status, WNOHANG) == pid) {
             child_done = true;
-            break;
+            kill_process_group(pid);
+            return false;
         }
-        if (idle_ms >= deadline_ms) {
+        if (std::chrono::steady_clock::now() - last_output >= idle_limit) {
             kill_process_group(pid);
             return true;
         }
         usleep(poll_ms * 1000);
-        idle_ms += poll_ms;
     }
-    return false;
 }
 
 // Extract and validate the command; clamp timeout to [1, kMaxTimeout]. Returns
@@ -375,9 +393,8 @@ void run_direct(const std::string& command, int timeout,
 
     std::string output;
     bool child_done = false;
-    const bool timed_out = run_with_timeout(read_fd, pid, timeout, output, child_done);
-
     int status = 0;
+    const bool timed_out = run_with_timeout(read_fd, pid, timeout, output, child_done, status);
     if (!child_done) {
         drain_output(read_fd, output);
         waitpid(pid, &status, 0);

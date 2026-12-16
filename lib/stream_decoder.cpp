@@ -29,28 +29,41 @@ std::size_t StreamDecoder::on_write(const char* data, std::size_t size, std::siz
         debug_log(debug_path_, "sse-raw", raw);
     buffer_.append(raw);
 
+    const auto reject_oversized = [this]() {
+        note_stream_error("SSE line exceeded " + std::to_string(kMaxSseLineBytes) + " bytes");
+        return std::size_t{0};
+    };
     std::size_t nl = 0;
     while ((nl = buffer_.find('\n')) != std::string::npos) {
+        if (nl > kMaxSseLineBytes)
+            return reject_oversized();
         std::string line = buffer_.substr(0, nl);
         buffer_.erase(0, nl + 1);
-        if (!line.empty() && line.back() == '\r')
-            line.pop_back();
-        if (line.rfind("data:", 0) != 0)
-            continue;
-        std::string payload = line.substr(5);
-        const std::size_t p = payload.find_first_not_of(" \t");
-        if (p == std::string::npos)
-            continue; // blank payload: nothing to do
-        payload = payload.substr(p);
-        if (payload == "[DONE]") {
-            finalize();
-            continue;
-        }
-        saw_payload_ = true;
-        last_progress_ = now;
-        decode_payload(payload);
+        handle_line(std::move(line), now);
     }
+    if (buffer_.size() > kMaxSseLineBytes)
+        return reject_oversized();
     return size * nmemb;
+}
+
+void StreamDecoder::handle_line(std::string line,
+                                const std::chrono::steady_clock::time_point& now) {
+    if (!line.empty() && line.back() == '\r')
+        line.pop_back();
+    if (line.rfind("data:", 0) != 0)
+        return;
+    std::string payload = line.substr(5);
+    const std::size_t p = payload.find_first_not_of(" \t");
+    if (p == std::string::npos)
+        return; // blank payload: nothing to do
+    payload = payload.substr(p);
+    if (payload == "[DONE]") {
+        finalize();
+        return;
+    }
+    saw_payload_ = true;
+    last_progress_ = now;
+    decode_payload(payload);
 }
 
 void StreamDecoder::note_stream_error(std::string message) {

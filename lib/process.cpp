@@ -3,6 +3,7 @@
 
 #include <fcntl.h>
 #include <cerrno>
+#include <chrono>
 #include <csignal>
 #include <cstring>
 #include <sys/wait.h>
@@ -202,13 +203,15 @@ void kill_process_group(pid_t pid) {
     if (pid <= 0)
         return;
     // Ask first: SIGTERM lets the child close on its own terms. The probe is
-    // kill(pid, 0), never waitpid — the JOB's reader thread owns the reap (it is
-    // what records the exit code), and stealing it here would turn a graceful
-    // exit into "killed, no code".
+    // the process group, never waitpid and never the direct pid — the JOB's
+    // reader thread owns the reap, and the direct child may already be gone
+    // while same-group descendants are still alive.
     if (kill(-pid, SIGTERM) != 0 && errno == ESRCH)
         return;
-    for (int i = 0; i < kTermGraceSlices; ++i) {
-        if (kill(pid, 0) != 0 && errno == ESRCH)
+    const auto deadline = std::chrono::steady_clock::now() +
+                          std::chrono::milliseconds(kTermGraceSlices * kTermGraceSliceMs);
+    while (std::chrono::steady_clock::now() < deadline) {
+        if (kill(-pid, 0) != 0 && errno == ESRCH)
             return; // the group is gone; nothing to escalate
         usleep(kTermGraceSliceMs * 1000);
     }
