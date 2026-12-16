@@ -57,6 +57,41 @@ std::string limit_error(TaskKind kind) {
     return std::string("task limit reached (") + task_kind_name(kind) + "); do not retry";
 }
 
+thread_local const TaskService* t_publishing_service = nullptr;
+thread_local std::string t_publishing_id;
+
+// A completion callback runs during publish() on the same thread. It already
+// observes the completion event, so it may wait for that same task without
+// deadlocking on the uncommitted marker.
+class PublishingGuard {
+public:
+    PublishingGuard(const TaskService* service, const std::string& id)
+        : previous_service_(t_publishing_service), previous_id_(t_publishing_id) {
+        t_publishing_service = service;
+        t_publishing_id = id;
+    }
+
+    ~PublishingGuard() {
+        t_publishing_service = previous_service_;
+        t_publishing_id = std::move(previous_id_);
+    }
+
+private:
+    const TaskService* previous_service_;
+    std::string previous_id_;
+};
+
+void publish_cancel(EventBus* events, const TaskService* service, const std::string& id,
+                    TaskCancelledEvent& cancelled, TaskCompletedEvent& unknown, bool stopped) {
+    if (!events)
+        return;
+    const PublishingGuard publishing(service, id);
+    if (stopped)
+        Events(*events).publish(cancelled);
+    else
+        Events(*events).publish(unknown);
+}
+
 void normalize(TaskRecord& record) {
     if (record.id.empty())
         record.id = make_id();
@@ -333,14 +368,18 @@ bool TaskService::finish(const std::string& id, TaskState state, TaskResult resu
         event.exit_code = it->second.record.result.exit_code;
         event.summary = it->second.record.result.summary;
         event.error = it->second.record.error;
+        committing_.insert(id);
     }
     persist(id);
     // Publish before waking a waiter: a caller that observes the terminal
     // record (wait_for_terminal, join_tasks) must also see the completion in
     // the inbox, or the wait can return one event ahead of delivery.
-    if (events_)
-        Events(*events_).publish(event);
-    cv_.notify_all();
+    {
+        const PublishingGuard publishing(this, id);
+        if (events_)
+            Events(*events_).publish(event);
+    }
+    complete_commit(id);
     return true;
 }
 
@@ -396,16 +435,20 @@ bool TaskService::finish_cancel(const std::string& id, bool stopped, const std::
             unknown.state = TaskState::Unknown;
             unknown.error = reason;
         }
+        committing_.insert(id);
     }
     persist(id);
-    if (events_) {
-        if (stopped)
-            Events(*events_).publish(cancelled);
-        else
-            Events(*events_).publish(unknown);
+    publish_cancel(events_, this, id, cancelled, unknown, stopped);
+    complete_commit(id);
+    return true;
+}
+
+void TaskService::complete_commit(const std::string& id) {
+    {
+        std::scoped_lock lk(mtx_);
+        committing_.erase(id);
     }
     cv_.notify_all();
-    return true;
 }
 
 bool TaskService::attach_cancel(const std::string& id,
@@ -448,7 +491,11 @@ std::optional<TaskRecord> TaskService::wait_for_terminal(const std::string& id, 
     std::unique_lock lk(mtx_);
     const auto ready = [&] {
         auto it = tasks_.find(id);
-        return it != tasks_.end() && task_state_terminal(it->second.record.state);
+        if (it == tasks_.end() || !task_state_terminal(it->second.record.state))
+            return false;
+        if (committing_.count(id) == 0)
+            return true;
+        return t_publishing_service == this && t_publishing_id == id;
     };
     cv_.wait_for(lk, std::chrono::milliseconds(timeout_ms),
                  [&] { return ready() || token.is_requested(); });
