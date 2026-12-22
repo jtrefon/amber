@@ -2865,7 +2865,7 @@ TEST(context_gauge_stays_visible_when_the_window_is_unknown) {
 bool wait_for_mode_bar(Tui& tui, const std::string& mode) {
     for (int waited = 0; waited < 10000; waited += kPumpMs) {
         tui.pump(kPumpMs);
-        if (tui.text().find(" " + mode + "  ") != std::string::npos)
+        if (tui.text().find(" " + mode + " ") != std::string::npos)
             return true;
         for (auto pos = tui.raw.find("\x1b[23;"); pos != std::string::npos;
              pos = tui.raw.find("\x1b[23;", pos + 1)) {
