@@ -22,7 +22,6 @@
 #include <agent/session.h>
 #include <agent/support_bundle.h>
 #include <agent/version.h>
-#include "agent/research_cli.h"
 #include "agent/private_file.h"
 #include "plugins/mcp/mcp_plugin.h"
 #include "plugins/watch/watch_plugin.h"
@@ -1110,15 +1109,6 @@ int run_skills_surface(int argc, char** argv) {
     return agent::run_skill_cli(args, std::cout, std::cerr);
 }
 
-// The research surface answers before config is loaded: it reads only the
-// persisted session under the project state, never a provider.
-int run_research_surface(int argc, char** argv) {
-    if (argc <= 1 || std::string(argv[1]) != "--research")
-        return -1;
-    const std::vector<std::string> args(argv + 2, argv + argc);
-    return agent::run_research_cli(args, std::cout, std::cerr);
-}
-
 int run_support_bundle_surface(int argc, char** argv) {
     if (argc <= 1 || std::string(argv[1]) != "--support-bundle")
         return -1;
@@ -1129,11 +1119,14 @@ int run_support_bundle_surface(int argc, char** argv) {
 // Surfaces that own the whole invocation, each parsing argv itself. They answer
 // before any config is loaded, and -1 means this is an ordinary agent run.
 int run_subcommands(int argc, char** argv) {
+    // Reject the development command before ordinary prompt parsing or provider access.
+    if (argc > 1 && std::string(argv[1]) == "--research") {
+        std::cerr << "error: persistent research is unavailable in Amber 0.9.0\n";
+        return 2;
+    }
     if (const int rc = run_support_bundle_surface(argc, argv); rc >= 0)
         return rc;
     if (const int rc = run_update_surface(argc, argv); rc >= 0)
-        return rc;
-    if (const int rc = run_research_surface(argc, argv); rc >= 0)
         return rc;
     return run_skills_surface(argc, argv);
 }

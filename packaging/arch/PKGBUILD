@@ -3,7 +3,7 @@
 # part of the signed apt/rpm channels, and it builds from the tag rather than a
 # release tarball so there is no checksum to forget when the version moves.
 pkgname=amber-agent
-pkgver=0.8.0
+pkgver=0.9.0
 pkgrel=1
 pkgdesc="C++17 AI agent harness: ncurses client, headless CLI, plugin runtime and benchmark harness"
 arch=('x86_64')

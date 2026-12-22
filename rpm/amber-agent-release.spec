@@ -1,5 +1,5 @@
 Name:           amber-agent-release
-Version:        0.8.0
+Version:        0.9.0
 Release:        1%{?dist}
 Summary:        Signed package repository configuration for amber-agent
 License:        Apache-2.0
@@ -32,5 +32,8 @@ install -D -m 644 %{SOURCE2} %{buildroot}%{_docdir}/%{name}/LICENSE
 %config(noreplace) %{_sysconfdir}/pki/rpm-gpg/RPM-GPG-KEY-amber-agent
 
 %changelog
+* Tue Dec 22 2026 Jacek Trefon <hello@trefon.com> - 0.9.0-1
+- Update to Amber 0.9.0.
+
 * Fri Oct 30 2026 Jacek Trefon <hello@trefon.com> - 0.8.0-1
 - First release published from the signed apt and rpm repositories.

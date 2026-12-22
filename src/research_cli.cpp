@@ -1,4 +1,4 @@
-#include "agent/research_cli.h"
+#include "plugins/research/research_cli.h"
 
 #include "agent/workspace.h"
 #include "plugins/research/research_commands.h"

@@ -231,19 +231,7 @@ PLUGIN_OBJS = $(BUILD_DIR)/plugins/bundled.o \
               $(BUILD_DIR)/plugins/project_index/index_tools.o \
               $(BUILD_DIR)/plugins/coding/coding_plugin.o \
               $(BUILD_DIR)/plugins/coding/coding_library.o \
-              $(BUILD_DIR)/plugins/coding/library_lookup_tool.o \
-              $(BUILD_DIR)/plugins/research/research_domain.o \
-              $(BUILD_DIR)/plugins/research/research_store.o \
-              $(BUILD_DIR)/plugins/research/research_evidence.o \
-              $(BUILD_DIR)/plugins/research/research_ledger.o \
-              $(BUILD_DIR)/plugins/research/research_files.o \
-              $(BUILD_DIR)/plugins/research/research_coordinator.o \
-              $(BUILD_DIR)/plugins/research/research_view.o \
-              $(BUILD_DIR)/plugins/research/research_consultation.o \
-              $(BUILD_DIR)/plugins/research/research_service.o \
-              $(BUILD_DIR)/plugins/research/research_host.o \
-              $(BUILD_DIR)/plugins/research/research_commands.o \
-              $(BUILD_DIR)/plugins/research/research_plugin.o
+              $(BUILD_DIR)/plugins/coding/library_lookup_tool.o
 
 TOOLS_OBJS = $(BUILD_DIR)/tools/read_tool.o \
              $(BUILD_DIR)/tools/read_result_tool.o \
@@ -266,7 +254,7 @@ TOOLS_OBJS = $(BUILD_DIR)/tools/read_tool.o \
              $(BUILD_DIR)/tools/search/semantic_index.o
 
 
-CLI_OBJ   = $(BUILD_DIR)/src/main.o $(BUILD_DIR)/src/update.o $(BUILD_DIR)/src/research_cli.o
+CLI_OBJ   = $(BUILD_DIR)/src/main.o $(BUILD_DIR)/src/update.o
 BENCH_OBJS = $(BUILD_DIR)/bench/scenario.o \
              $(BUILD_DIR)/bench/oracle.o \
              $(BUILD_DIR)/bench/recorder.o \
@@ -364,7 +352,20 @@ TUI_OBJS  = $(BUILD_DIR)/tui/tui_ui_services.o \
             $(BUILD_DIR)/tui/text_canvas.o \
             $(BUILD_DIR)/third_party/md4c/md4c.o
 TEST_OBJ  = $(BUILD_DIR)/src/smoketest.o
+# Persistent research stays test-only until the 0.10.0 journeys qualify.
 UNITTEST_OBJ = $(BUILD_DIR)/tests/run_tests.o \
+              $(BUILD_DIR)/plugins/research/research_domain.o \
+              $(BUILD_DIR)/plugins/research/research_store.o \
+              $(BUILD_DIR)/plugins/research/research_evidence.o \
+              $(BUILD_DIR)/plugins/research/research_ledger.o \
+              $(BUILD_DIR)/plugins/research/research_files.o \
+              $(BUILD_DIR)/plugins/research/research_coordinator.o \
+              $(BUILD_DIR)/plugins/research/research_view.o \
+              $(BUILD_DIR)/plugins/research/research_consultation.o \
+              $(BUILD_DIR)/plugins/research/research_service.o \
+              $(BUILD_DIR)/plugins/research/research_host.o \
+              $(BUILD_DIR)/plugins/research/research_commands.o \
+              $(BUILD_DIR)/plugins/research/research_plugin.o \
                $(BUILD_DIR)/src/research_cli.o \
                $(BUILD_DIR)/tests/anthropic_cache_test.o \
                $(BUILD_DIR)/tests/mock_anthropic.o \
@@ -1429,6 +1430,8 @@ pty-matrix: $(BUILD_DIR)/tui_pty_test $(BUILD_DIR)/$(TUI_BIN)
 	./tests/tmux_smoke.sh $(BUILD_DIR)/$(TUI_BIN)
 
 test: core-only $(BUILD_DIR)/run_tests $(BUILD_DIR)/command_line_test $(BUILD_DIR)/session_browser_test $(BUILD_DIR)/e2e_test $(BUILD_DIR)/completions_test $(BUILD_DIR)/plugin_test $(BUILD_DIR)/ws_test $(BUILD_DIR)/url_test $(BUILD_DIR)/bench_test $(BUILD_DIR)/tui_pty_test $(BUILD_DIR)/$(TUI_BIN) $(BUILD_DIR)/$(CLI_BIN) $(SYSINFO_PLUGIN) $(CDP_PLUGIN) $(MCP_FIXTURES)
+	@rc=0; output=$$(AMBER_API_BASE=http://127.0.0.1:1 $(BUILD_DIR)/$(CLI_BIN) --research status 2>&1) || rc=$$?; \
+	  test "$$rc" = 2 && test "$$output" = "error: persistent research is unavailable in Amber 0.9.0"
 	$(BUILD_DIR)/run_tests && $(BUILD_DIR)/command_line_test && $(BUILD_DIR)/session_browser_test && $(BUILD_DIR)/e2e_test && $(BUILD_DIR)/completions_test && $(BUILD_DIR)/plugin_test && $(BUILD_DIR)/ws_test && $(BUILD_DIR)/url_test && $(BUILD_DIR)/bench_test && $(BUILD_DIR)/tui_pty_test $(BUILD_DIR)/$(TUI_BIN)
 # The plugin-free core. This target links only the core and tools archives and
 # then boots a runtime with no bundled plugin set, so the deployment claim is

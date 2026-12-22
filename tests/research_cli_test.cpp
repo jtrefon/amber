@@ -2,7 +2,7 @@
 // case drives the real entry point against a temp root, so exit codes and the
 // JSON envelope are pinned, not inferred.
 
-#include "agent/research_cli.h"
+#include "plugins/research/research_cli.h"
 #include "plugins/research/research_service.h"
 #include "test_util.h"
 

@@ -30,9 +30,10 @@ version policy, including the pre-1.0 line.
 
 The audit of v0.8.9..main found meaningful features, so main is not eligible
 for a patch. An urgent maintenance patch would branch from v0.8.9. The
-original research-enabled 0.9 target remains until a different sequence is
-approved; an alternative is to ship the existing feature batch as 0.9 and
-research as 0.10. Engineering phases do not depend on this version decision.
+0.9.0 release ships the current feature batch. Persistent research targets
+0.10.0. Restore the bundled plugin, CLI entry point, TUI owner-close hook and capability inventory
+together with the CLI and PTY journeys in #768 before qualification in #769.
+
 No stamp, tag, publication or relabelled historical measurements without
 explicit maintainer approval. #754 is the canonical dependency/assignment
 register, not a session log. #756, #689 and #770 are historical superseded

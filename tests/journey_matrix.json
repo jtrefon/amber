@@ -1611,26 +1611,6 @@
         ]
       },
       "notes": ""
-    },
-    {
-      "id": "research.session",
-      "sources": [
-        "capability:research:command:research",
-        "capability:research:panel:research",
-        "capability:research:segment:research"
-      ],
-      "journeys": {
-        "cli": [
-          "deferred: #768 the /research verbs and host launch/reconcile are unit-tested; the CLI end-to-end journey is still open"
-        ],
-        "tui": [
-          "deferred: #768 the panel is registered; the PTY journey still awaits the consultation and decision flow"
-        ],
-        "bench": [
-          "na: the hermetic scenarios assert a task outcome, not this contract"
-        ]
-      },
-      "notes": "The command handlers, host admission over TaskService/SubAgentExecutor, durable binding/reconciliation and plugin disable/owner-close recovery are covered by tests/research_commands_test.cpp, research_coordinator_test.cpp, research_plugin_test.cpp and research_view_test.cpp. The CLI and PTY journeys remain open."
     }
   ]
 }

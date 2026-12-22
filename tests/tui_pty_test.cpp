@@ -1705,6 +1705,16 @@ TEST(keybinding_actions_edit_and_toggle_the_shell) {
     if (!require(wait_ready(tui), "the UI never came up", tui))
         return;
 
+    // Exercise idle keys before submitting the turn. Cancellation is asynchronous,
+    // so an ESC after Ctrl+C can legitimately cancel a still-running turn.
+    tui.send("\x1bm"); // ESC+m; the default is off, so this enables reporting
+    require(tui.wait_for("mouse: on", 5000), "ESC+m did not toggle mouse reporting", tui);
+
+    tui.send("\x1b"); // bare ESC on an idle prompt
+    require(tui.wait_for("scroll mode", 5000), "ESC did not toggle scroll mode", tui);
+    tui.send("\x1b");
+    tui.pump(500);
+
     tui.send("one two");
     tui.pump(500);
     tui.send("\x17"); // Ctrl+W
@@ -1718,14 +1728,6 @@ TEST(keybinding_actions_edit_and_toggle_the_shell) {
     require(tui.text().find("> one two") == std::string::npos, "Ctrl+W did not delete the word",
             tui);
     tui.send("\x03"); // cancel the turn
-    tui.pump(500);
-
-    tui.send("\x1bm"); // ESC+m; the default is off, so this enables reporting
-    require(tui.wait_for("mouse: on", 5000), "ESC+m did not toggle mouse reporting", tui);
-
-    tui.send("\x1b"); // bare ESC on an idle prompt
-    require(tui.wait_for("scroll mode", 5000), "ESC did not toggle scroll mode", tui);
-    tui.send("\x1b");
     tui.pump(500);
 }
 
@@ -2857,6 +2859,23 @@ TEST(context_gauge_stays_visible_when_the_window_is_unknown) {
 
 // ── /set policy mode reaches the active agent and the status bar ──
 
+// On the default 24-row terminal ncurses may repaint just the changed
+// letters on row 23, without either surrounding space. Ignore command
+// echoes and help text, which are drawn on other rows.
+bool wait_for_mode_bar(Tui& tui, const std::string& mode) {
+    for (int waited = 0; waited < 10000; waited += kPumpMs) {
+        tui.pump(kPumpMs);
+        if (tui.text().find(" " + mode + "  ") != std::string::npos)
+            return true;
+        for (auto pos = tui.raw.find("\x1b[23;"); pos != std::string::npos;
+             pos = tui.raw.find("\x1b[23;", pos + 1)) {
+            if (strip_ansi(tui.raw.substr(pos, 64)).rfind(mode, 0) == 0)
+                return true;
+        }
+    }
+    return false;
+}
+
 // /set policy mode used to update only the TUI template, never the active
 // agent, and Agent::set_mode did not publish; enforcement and the bar both
 // stayed on the launch mode. The bar renders from the agent's snapshot, so
@@ -2868,16 +2887,19 @@ TEST(set_policy_mode_reaches_the_agent_and_the_bar) {
     if (!require(wait_ready(tui), "the UI never came up", tui))
         return;
 
+    tui.raw.clear();
     tui.send("/set policy mode yolo\r");
-    if (!require(tui.wait_for(" yolo ", 10000), "the status bar never showed yolo", tui))
+    if (!require(wait_for_mode_bar(tui, "yolo"), "the status bar never showed yolo", tui))
         return;
 
+    tui.raw.clear();
     tui.send("/set policy mode read\r");
-    if (!require(tui.wait_for(" read ", 10000), "the status bar never showed read", tui))
+    if (!require(wait_for_mode_bar(tui, "read"), "the status bar never showed read", tui))
         return;
 
+    tui.raw.clear();
     tui.send("/set policy mode write\r");
-    if (!require(tui.wait_for(" write ", 10000), "the status bar never returned to write", tui))
+    if (!require(wait_for_mode_bar(tui, "write"), "the status bar never returned to write", tui))
         return;
 }
 
@@ -2892,16 +2914,20 @@ TEST(shift_tab_cycles_the_agent_mode) {
     if (!require(wait_ready(tui), "the UI never came up", tui))
         return;
 
+    tui.raw.clear();
     tui.send("\x1b[Z"); // write -> yolo
-    if (!require(tui.wait_for(" yolo ", 10000), "Shift+Tab did not move to yolo", tui))
+    if (!require(wait_for_mode_bar(tui, "yolo"), "Shift+Tab did not move to yolo", tui))
         return;
+    tui.raw.clear();
     tui.send("\x1b[Z"); // yolo -> read (wraparound)
-    if (!require(tui.wait_for(" read ", 10000), "Shift+Tab did not wrap to read", tui))
+    if (!require(wait_for_mode_bar(tui, "read"), "Shift+Tab did not wrap to read", tui))
         return;
+    tui.raw.clear();
     tui.send("\x1b[Z"); // read -> write
-    if (!require(tui.wait_for(" write ", 10000), "Shift+Tab did not move to write", tui))
+    if (!require(wait_for_mode_bar(tui, "write"), "Shift+Tab did not move to write", tui))
         return;
 
+    tui.raw.clear();
     tui.send("/get policy mode\r");
     require(tui.wait_for("policy mode: write", 8000), "the cycled mode did not reach the agent",
             tui);
@@ -3883,7 +3909,7 @@ TEST(working_row_shows_the_narrated_intent) {
     if (!require(wait_ready(tui), "the UI never came up", tui))
         return;
     tui.send("/set policy mode yolo\r");
-    if (!require(tui.wait_for(" yolo ", 10000), "yolo mode never took effect", tui))
+    if (!require(tui.wait_for("yolo  ", 10000), "yolo mode never took effect", tui))
         return;
 
     api.reset_chat();
@@ -3911,7 +3937,7 @@ void watch_report_waits_for_a_draft_then_wakes() {
     if (!require(wait_ready(tui), "the UI never became ready", tui))
         return;
     tui.send("/set policy mode yolo\r");
-    if (!require(tui.wait_for(" yolo ", 10000), "yolo mode never took effect", tui))
+    if (!require(tui.wait_for("yolo  ", 10000), "yolo mode never took effect", tui))
         return;
 
     api.reset_chat();
