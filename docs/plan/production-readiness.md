@@ -85,7 +85,7 @@ fixed in #681.
 
 ## Exit criteria
 
-- [ ] #758/#769 research feature shipped and validated in 0.9.
+- [ ] #758/#769 research feature shipped and validated in 0.10.0.
 - [ ] #759 runtime reliability and durable recovery qualification.
 - [ ] #760 adversarial security assurance.
 - [ ] #761 live evaluation, compatibility and independent qualification.

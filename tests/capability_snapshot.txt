@@ -21,7 +21,6 @@ plugin	opencode_go
 plugin	opencode_zen
 plugin	openrouter
 plugin	project_index
-plugin	research
 plugin	search_grep
 plugin	search_semantic
 plugin	tool_bash
@@ -78,9 +77,6 @@ capability	openrouter	wallet	wallet
 capability	project_index	command	index
 capability	project_index	prompt	project_index
 capability	project_index	tool	project_index_tools
-capability	research	command	research
-capability	research	panel	research
-capability	research	segment	research
 capability	search_grep	search	grep
 capability	search_semantic	search	semantic
 capability	tool_bash	prompt	bash_doc

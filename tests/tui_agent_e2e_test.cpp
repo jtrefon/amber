@@ -1662,8 +1662,8 @@ void journey_worktree_lifecycle(const std::string& binary) {
     if (!require(run_command(journey.tui, "/worktree list", "feature-x"),
                  "/worktree list did not name the workspace", journey.tui))
         return;
-    require(journey.tui.text().find("live") != std::string::npos,
-            "/worktree list did not say the workspace is live", journey.tui);
+    require(journey.tui.wait_for("live", 10000), "/worktree list did not say the workspace is live",
+            journey.tui);
     if (!require(run_command(journey.tui, "/worktree show", "worktree: feature-x (live)"),
                  "/worktree show did not describe the workspace", journey.tui))
         return;
@@ -1941,18 +1941,18 @@ void journey_project_index(const std::string& binary) {
     const std::string second = journey.root + "/second";
     const std::string original = journey.root;
 
-    if (!require(run_command(journey.tui, "/project show", "project: "),
+    if (!require(run_command(journey.tui, "/project show", "project:"),
                  "/project show did not print a root", journey.tui))
         return;
     require(journey.tui.text().find(original) != std::string::npos,
             "/project show did not name the original root", journey.tui);
     if (!require(run_command(journey.tui, "/project open " + second + " --no-worktree",
-                             "project opened: "),
+                             "project opened:"),
                  "/project open did not create the scoped window", journey.tui))
         return;
     require(journey.tui.text().find(second) != std::string::npos,
             "/project open did not name the second root", journey.tui);
-    if (!require(run_command(journey.tui, "/project show", "project: "),
+    if (!require(run_command(journey.tui, "/project show", "project:"),
                  "/project show did not print a root", journey.tui))
         return;
     require(journey.tui.text().find(second) != std::string::npos,
@@ -1983,7 +1983,7 @@ void journey_project_index(const std::string& binary) {
         return;
     journey.tui.send("y");
     journey.tui.pump(500);
-    if (!require(run_command(journey.tui, "/project show", "project: "),
+    if (!require(run_command(journey.tui, "/project show", "project:"),
                  "/project close did not print a root", journey.tui))
         return;
     require(journey.tui.text().find(original) != std::string::npos,
@@ -2596,6 +2596,7 @@ void journey_capability_ingestion(const std::string& binary) {
                  "the thinking-on answer never arrived", journey.tui))
         return;
 
+    settle_output(journey.tui);
     journey.tui.send("/set reasoning off\r");
     if (!require(journey.tui.wait_for("reasoning effort: off", 10000),
                  "the reasoning effort switch did not land", journey.tui))
@@ -2605,6 +2606,7 @@ void journey_capability_ingestion(const std::string& binary) {
                  "the thinking-off answer never arrived", journey.tui))
         return;
 
+    settle_output(journey.tui);
     journey.tui.send("/model cap-plain\r");
     if (!require(journey.tui.wait_for("model set to cap-plain", 10000),
                  "the model switch did not land", journey.tui))

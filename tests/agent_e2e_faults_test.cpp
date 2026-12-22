@@ -7,6 +7,7 @@
 #include <atomic>
 #include <chrono>
 #include <deque>
+#include <future>
 #include <map>
 #include <memory>
 #include <random>
@@ -105,6 +106,7 @@ public:
         return {{"type", "object"}, {"properties", nlohmann::json::object()}};
     }
     agent::ToolResult execute(const agent::json&) const override {
+        entered.set_value();
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
         while (!agent::run_cancelled(fallback_) && std::chrono::steady_clock::now() < deadline)
             std::this_thread::sleep_for(std::chrono::milliseconds(5));
@@ -116,6 +118,7 @@ public:
             r.error = "cancelled";
         return r;
     }
+    mutable std::promise<void> entered;
     mutable std::atomic<bool> observed{false};
     agent::CancellationToken fallback_;
 };
@@ -483,9 +486,10 @@ TEST(agent_fault_matrix_budgets_and_cancel) {
         agent::AgentDeps deps;
         deps.client = std::move(fake);
         agent::Agent agent(cfg, registry, {}, std::move(deps));
+        auto entered = probe_ptr->entered.get_future();
         std::thread canceller([&] {
-            std::this_thread::sleep_for(std::chrono::milliseconds(50));
-            agent.request_cancel();
+            if (entered.wait_for(std::chrono::seconds(10)) == std::future_status::ready)
+                agent.request_cancel();
         });
         (void)agent.run("go");
         canceller.join();

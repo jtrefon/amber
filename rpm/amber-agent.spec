@@ -1,5 +1,5 @@
 Name:           amber-agent
-Version:        0.8.0
+Version:        0.9.0
 Release:        1%{?dist}
 Summary:        AI agent harness with a terminal interface and a headless CLI
 
@@ -103,5 +103,8 @@ rm -rf %{buildroot}%{_datadir}/doc/%{name}
 %{_mandir}/man1/amber-bench.1*
 
 %changelog
+* Tue Dec 22 2026 Jacek Trefon <hello@trefon.com> - 0.9.0-1
+- Update to Amber 0.9.0.
+
 * Fri Oct 30 2026 Jacek Trefon <hello@trefon.com> - 0.8.0-1
 - First release published from the signed apt and rpm repositories.
