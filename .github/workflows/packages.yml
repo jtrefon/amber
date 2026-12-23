@@ -218,13 +218,22 @@ jobs:
           mkdir -p "$out"
           find "$top/RPMS" "$top/SRPMS" -name '*.rpm' -exec cp {} "$out/" \;
           ls -l "$out"
+      # A dispatch can repair lint policy without changing the tagged package sources.
+      - name: Read RPM lint policy from the workflow revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: lint-policy
+          sparse-checkout: rpm/amber-agent.rpmlintrc
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
       - name: Lint the packages
         run: |
           # Only errors fail: rpmlint's warnings move between Fedora releases,
           # and a gate that fails on a new warning gets switched off rather than
           # fixed. rpm/amber-agent.rpmlintrc filters exact technical tokens, not
           # whole checks.
-          rpmlint -r rpm/amber-agent.rpmlintrc dist/rpm/*.rpm > /tmp/rpmlint.log 2>&1 || true
+          rpmlint -r lint-policy/rpm/amber-agent.rpmlintrc dist/rpm/*.rpm > /tmp/rpmlint.log 2>&1 || true
           cat /tmp/rpmlint.log
           if grep -q ': E: ' /tmp/rpmlint.log; then
             echo "error: rpmlint reported errors"
