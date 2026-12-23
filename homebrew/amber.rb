@@ -16,7 +16,7 @@ class Amber < Formula
   version "0.9.0"
 
   url "https://github.com/jtrefon/amber/releases/download/v#{version}/amber-#{version}-darwin-arm64.tar.gz"
-  sha256 "0000000000000000000000000000000000000000000000000000000000000000"
+  sha256 "7d0b02d8b92180643618a72806dd9c068d1226a2006a7939934989eb62e92ca2"
 
   depends_on "curl"
   depends_on "ncurses"
