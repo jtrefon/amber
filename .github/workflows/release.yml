@@ -240,13 +240,18 @@ jobs:
           shopt -s nullglob
           for file in dist/*; do
             case "$file" in
-              *.sha256|*.tar.gz|*.spdx.json|*.sig|*.pem) ;;
+              *.sha256|*.tar.gz|*.spdx.json) ;;
               *) continue ;;
             esac
-            cosign sign-blob --yes \
-              --output-signature "${file}.sig" \
-              --output-certificate "${file}.pem" \
-              "$file"
+            bundle="${file}.sigstore.json"
+            cosign sign-blob --yes --bundle "$bundle" "$file"
+            cosign verify-blob --bundle "$bundle" \
+              --certificate-identity "https://github.com/${GITHUB_WORKFLOW_REF}" \
+              --certificate-oidc-issuer https://token.actions.githubusercontent.com "$file"
+            # Preserve the detached files used by existing release consumers.
+            jq -er '.messageSignature.signature' "$bundle" > "${file}.sig"
+            jq -er '.verificationMaterial.certificate.rawBytes' "$bundle" \
+              | base64 --decode | openssl x509 -inform DER -out "${file}.pem"
           done
 
       - name: Create GitHub Release
@@ -262,6 +267,7 @@ jobs:
           files: |
             dist/*.tar.gz
             dist/*.spdx.json
+            dist/*.sigstore.json
             dist/*.sig
             dist/*.pem
             dist/*.sha256
