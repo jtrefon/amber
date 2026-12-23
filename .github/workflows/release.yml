@@ -167,7 +167,8 @@ jobs:
       - name: Generate SBOM (SPDX)
         uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
         with:
-          path: dist/${{ steps.tar.outputs.name }}.tar.gz
+          # The archive contains exactly this tree. Syft path mode expects a directory.
+          path: stage
           format: spdx-json
           output-file: dist/${{ steps.tar.outputs.name }}.spdx.json
           upload-artifact: false
@@ -354,7 +355,8 @@ jobs:
       - name: Generate SBOM (SPDX)
         uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
         with:
-          path: dist/${{ steps.tar.outputs.name }}.tar.gz
+          # The archive contains exactly this tree. Syft path mode expects a directory.
+          path: stage
           format: spdx-json
           output-file: dist/${{ steps.tar.outputs.name }}.spdx.json
           upload-artifact: false

@@ -14,3 +14,4 @@ addFilter("devel-file-in-non-devel-package /usr/share/amber-bench")
 # nobody can distribute. Filtered per file so an unstripped library still shows.
 addFilter("static-library-without-debuginfo /usr/lib64/libagent_core.a")
 addFilter("static-library-without-debuginfo /usr/lib64/libagent_tools.a")
+addFilter(r"static-library-without-debuginfo /usr/lib64/libagent_plugins\.a$")
