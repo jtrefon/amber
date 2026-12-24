@@ -202,7 +202,7 @@ struct Tui {
             return;
         const std::string path = "/tmp/amber-pty-sample-" + std::to_string(pid) + ".txt";
         const std::string command =
-            "sample " + std::to_string(pid) + " 1 -file " + path + " >/dev/null 2>&1";
+            "/usr/bin/sample " + std::to_string(pid) + " 1 -file " + path + " >/dev/null 2>&1";
         if (std::system(command.c_str()) != 0)
             return;
         std::ifstream in(path);

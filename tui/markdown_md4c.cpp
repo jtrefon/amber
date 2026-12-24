@@ -178,16 +178,20 @@ bool all_ascii_rule(const std::vector<std::string>& cps) {
 
 // Case (b): a single glyph repeated over >=80% of the line.
 bool is_dominant_glyph_line(const std::vector<std::string>& cps) {
-    int best = 0;
-    std::string dom;
-    for (const auto& a : cps) {
-        const int n = static_cast<int>(std::count(cps.begin(), cps.end(), a));
-        if (n > best) {
-            best = n;
-            dom = a;
-        }
+    // Any glyph at 80% is a strict majority. Cancel unequal pairs to find
+    // the only possible candidate, then verify its frequency in one pass.
+    std::string_view candidate;
+    size_t votes = 0;
+    for (const auto& cp : cps) {
+        if (votes == 0)
+            candidate = cp;
+        if (candidate == cp)
+            ++votes;
+        else
+            --votes;
     }
-    return best * 5 >= static_cast<int>(cps.size()) * 4 && !dom.empty();
+    const auto count = static_cast<size_t>(std::count(cps.begin(), cps.end(), candidate));
+    return !candidate.empty() && count >= cps.size() - cps.size() / 5;
 }
 
 bool is_separator_line(const Line& l) {

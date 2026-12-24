@@ -30,6 +30,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <deque>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -1699,6 +1700,13 @@ TEST(gallery_dev_screen_renders_switches_and_quits) {
 // Ctrl+W edits the prompt, ESC+m toggles mouse reporting, and a bare ESC on an
 // idle prompt toggles scroll mode. None of them may insert their bytes.
 TEST(keybinding_actions_edit_and_toggle_the_shell) {
+    RestoreFile restore_settings(agent::Workspace::settings_path());
+    bench::EndpointReply reply;
+    reply.content = "EDIT-ACCEPTED";
+    bench::ScriptedEndpoint api(std::deque<bench::EndpointReply>{reply});
+    ASSERT(api.start());
+    ASSERT(write_file(agent::Workspace::settings_path(),
+                      "api_base=" + api.base_url() + "\nmodel=pty-test\nstream=0\n"));
     Tui tui;
     tui.name = "keybinding_actions_edit_and_toggle_the_shell";
     ASSERT(tui.start(fixture().binary, fixture().workspace));
@@ -1719,16 +1727,21 @@ TEST(keybinding_actions_edit_and_toggle_the_shell) {
     tui.pump(500);
     tui.send("\x17"); // Ctrl+W
     tui.pump(300);
-    // The input line is diffed by ncurses, so the repaint carries only changed
-    // cells. Submit instead: the new transcript line is painted whole, which is
-    // the observable result of the edit.
+    // ncurses can reuse cells even on the transcript row. Check what actually
+    // left the composer, including the space before the final punctuation.
     tui.send("!\r");
-    if (!require(tui.wait_for("> one !", 8000), "Ctrl+W did not leave the prefix", tui))
+    std::string submitted;
+    for (int ms = 0; ms < 8000 && submitted.empty(); ms += 100) {
+        tui.pump(100);
+        for (const auto& request : api.requests())
+            for (const auto& message : request.messages)
+                if (message.role == "user")
+                    submitted = message.content;
+    }
+    if (!require(!submitted.empty(), "the edit was not submitted", tui))
         return;
-    require(tui.text().find("> one two") == std::string::npos, "Ctrl+W did not delete the word",
-            tui);
-    tui.send("\x03"); // cancel the turn
-    tui.pump(500);
+    require(submitted.find("two") == std::string::npos, "Ctrl+W left the deleted word", tui);
+    require(submitted == "one !", "unexpected Ctrl+W submission: " + submitted, tui);
 }
 
 // The resource viewer is a real window, not a modal: it attaches to a live
