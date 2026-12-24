@@ -16,44 +16,28 @@ class Amber < Formula
   version "0.9.0"
 
   url "https://github.com/jtrefon/amber/releases/download/v#{version}/amber-#{version}-darwin-arm64.tar.gz"
-  sha256 "0000000000000000000000000000000000000000000000000000000000000000"
+  sha256 "7d0b02d8b92180643618a72806dd9c068d1226a2006a7939934989eb62e92ca2"
 
-  depends_on "curl"
   depends_on "ncurses"
 
   def install
-    # Binaries.
-    bin.install "bin/amber"
-    bin.install "bin/amber-cli"
-    bin.install "bin/amber-bench"
-
-    # Static libs + headers (for downstream linking / plugin development).
-    lib.install "lib/libagent_core.a"
-    lib.install "lib/libagent_tools.a"
-    lib.install "lib/libagent_plugins.a"
-    (include/"agent").install Dir["include/agent/*.h"]
-    (include/"nlohmann").install "include/nlohmann/json.hpp"
-
-    # Data files (prompts, completions, keybindings, shelf tables).
-    share.install "share/amber"
-
-    # Notices required by Apache-2.0 and the bundled MIT components. The
-    # staged tarball carries these under share/doc/amber-agent; install them
-    # even when the formula is used on a tarball built before that split.
-    if Dir.exist?("share/doc/amber-agent")
-      (doc/"amber-agent").install Dir["share/doc/amber-agent/*"]
+    # Homebrew normally removes the single usr directory during extraction.
+    root = Pathname("usr/local").directory? ? Pathname("usr/local") : Pathname("local")
+    bin.install (root/"bin").children
+    lib.install (root/"lib").children
+    include.install root/"include/amber-agent"
+    libexec.install root/"libexec/amber"
+    share.install root/"share/amber", root/"share/amber-bench"
+    (share/"doc/amber-agent").install (root/"share/doc/amber-agent").children
+    man1.install (root/"share/man/man1").children
+    Dir[lib/"pkgconfig/*.pc"].each do |pc|
+      inreplace pc, "/usr/local", prefix.to_s
     end
-
-    # Plugin executables moved out of share/ into libexec/ with the 0.8.0
-    # install split, because they are architecture-dependent; the bench corpus
-    # moved beside the data tree. Both are guarded so this formula still
-    # installs a tarball built before that split.
-    libexec.install "libexec/amber" if Dir.exist?("libexec/amber")
-    share.install "share/amber-bench" if Dir.exist?("share/amber-bench")
-    man1.install Dir["share/man/man1/*.1"] unless Dir["share/man/man1/*.1"].empty?
   end
 
   test do
-    system bin/"amber-cli", "--version"
+    assert_match version.to_s, shell_output("#{bin}/amber-cli --version")
+    assert_path_exists include/"amber-agent/agent/agent.h"
+    assert_path_exists share/"doc/amber-agent/THIRD_PARTY_LICENSES"
   end
 end
