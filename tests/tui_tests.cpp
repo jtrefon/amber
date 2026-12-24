@@ -533,6 +533,19 @@ TEST(markdown_table_alignment) {
     ASSERT_TRUE(body[pb + 1] == ' ');
 }
 
+TEST(markdown_dominant_glyph_counts_codepoints_at_the_eighty_percent_boundary) {
+    auto rule = [](const std::string& text) {
+        const auto lines = tui::md::render(text);
+        return lines.size() == 1 && lines.front().is_hr;
+    };
+    ASSERT_TRUE(rule("x7777"));
+    ASSERT_TRUE(rule("ééxéé"));
+    ASSERT_FALSE(rule("ééxé"));
+    ASSERT_FALSE(rule("7777xy"));
+    ASSERT_FALSE(rule("abcdabcd"));
+    ASSERT_FALSE(rule("777"));
+}
+
 TEST(markdown_splits_embedded_separator_rule) {
     // Regression: a model sometimes glues a fake rule (long run of box-drawing
     // dashes) onto the end of a code line. It must be split onto its own line
