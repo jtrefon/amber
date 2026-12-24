@@ -146,7 +146,7 @@ void ResearchPlugin::close_owner(const std::string& owner_id) {
     if (!owner_closed(owner_id))
         closed_owners_.push_back(owner_id);
     (void)research::ResearchHostEngine(effective_root()).close_owner(owner_id, current_port());
-    active_work_ = false;
+    active_work_ = research::ResearchHostEngine(effective_root()).open_attempts() > 0;
     refresh();
 }
 

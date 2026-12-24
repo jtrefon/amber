@@ -217,6 +217,7 @@ TaskService::EventKind TaskService::transition_locked(Entry& entry, TaskState to
 std::string TaskService::create(TaskRecord record, std::string* error) {
     normalize(record);
     std::string id = record.id;
+    const bool correlated = !record.correlation_id.empty();
     {
         std::scoped_lock lk(mtx_);
         if (over_limit_locked(record)) {
@@ -227,7 +228,15 @@ std::string TaskService::create(TaskRecord record, std::string* error) {
         tasks_[id] = Entry{std::move(record), {}};
         ++generation_;
     }
-    persist(id);
+    if (!persist(id) && correlated) {
+        // The executor has not received an id yet, so no worker can have started.
+        std::scoped_lock lk(mtx_);
+        tasks_.erase(id);
+        ++generation_;
+        if (error)
+            *error = "could not persist host task before execution";
+        return {};
+    }
     return id;
 }
 
@@ -633,19 +642,19 @@ bool TaskService::mark_delivered(const std::string& id, std::int64_t at_ms) {
     return true;
 }
 
-void TaskService::persist(const std::string& id) {
+bool TaskService::persist(const std::string& id) {
     if (!store_)
-        return;
+        return true;
     std::scoped_lock store_lk(store_mtx_);
     std::optional<TaskRecord> snapshot;
     {
         std::scoped_lock lk(mtx_);
         auto it = tasks_.find(id);
         if (it == tasks_.end())
-            return;
+            return false;
         snapshot = it->second.record;
     }
-    store_->save(*snapshot);
+    return store_->save(*snapshot);
 }
 
 } // namespace agent

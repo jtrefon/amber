@@ -106,6 +106,7 @@ public:
             snapshot.found = true;
             snapshot.task_id = result.task_id;
             snapshot.owner_id = request.owner_id;
+            snapshot.correlation_id = request.correlation_id;
             snapshot.state = agent::HostWorkState::Running;
             snapshots[result.task_id] = std::move(snapshot);
         }
@@ -215,6 +216,7 @@ TEST(research_plugin_launch_and_reconcile_use_the_host_port) {
     port.snapshots["task_1"].usage_measured = true;
     port.snapshots["task_1"].prompt_tokens = 5;
     port.snapshots["task_1"].completion_tokens = 2;
+    plugin.close_owner("different-window");
     plugin.tick();
     const AttemptScan scan = AttemptLedger(temp.root).scan("res-cache-prefill");
     ASSERT_EQ(scan.records.size(), 1u);

@@ -53,6 +53,7 @@ struct SpawnRequest {
     // Optional upper bound on the child's AgentMode. A host admission port
     // uses Write so a Yolo host config cannot bypass inherited approvals.
     std::optional<AgentMode> mode_ceiling;
+    std::string correlation_id = {};
 };
 
 class SubAgentExecutor {

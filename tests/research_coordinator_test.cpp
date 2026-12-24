@@ -10,6 +10,7 @@
 #include "agent/sha256.h"
 #include "agent/subagent.h"
 #include "agent/task.h"
+#include "agent/task_store.h"
 #include "agent/workspace.h"
 
 #include <nlohmann/json.hpp>
@@ -1047,6 +1048,7 @@ public:
             snapshot.found = true;
             snapshot.task_id = result.task_id;
             snapshot.owner_id = request.owner_id;
+            snapshot.correlation_id = request.correlation_id;
             snapshot.state = agent::HostWorkState::Running;
             snapshots[result.task_id] = std::move(snapshot);
         }
@@ -2033,6 +2035,7 @@ TEST(research_host_reconcile_edges) {
     agent::HostWorkSnapshot snapshot;
     snapshot.found = true;
     snapshot.task_id = "task_1";
+    snapshot.correlation_id = "res-cache-prefill:leg-baseline:attempt-1:1";
     snapshot.owner_id = "window-1";
     snapshot.state = agent::HostWorkState::Succeeded;
     revision_port.snapshots["task_1"] = snapshot;
@@ -2111,7 +2114,7 @@ TEST(research_host_reconcile_edges) {
     ASSERT_TRUE(legacy_record.has_value());
     ASSERT_TRUE(legacy_record->outcome == AttemptOutcome::Succeeded);
     ASSERT_EQ(legacy_record->prompt_tokens, 0u);
-    ASSERT_EQ(legacy_record->completion_tokens, 2u);
+    ASSERT_FALSE(legacy_record->usage_known);
     fs::remove_all(legacy_root);
 }
 
@@ -2217,6 +2220,7 @@ TEST(research_host_stop_edges) {
     agent::HostWorkSnapshot snapshot;
     snapshot.found = true;
     snapshot.task_id = "task_1";
+    snapshot.correlation_id = "res-cache-prefill:leg-baseline:attempt-1:1";
     snapshot.owner_id = "window-1";
     snapshot.state = agent::HostWorkState::Succeeded;
     terminal_port.snapshots["task_1"] = snapshot;
@@ -2478,6 +2482,7 @@ TEST(research_host_reconcile_rejects_a_tampered_binding) {
     agent::HostWorkSnapshot snapshot;
     snapshot.found = true;
     snapshot.task_id = "task_1";
+    snapshot.correlation_id = "res-cache-prefill:leg-baseline:attempt-1:1";
     snapshot.owner_id = "window-1";
     snapshot.state = agent::HostWorkState::Succeeded;
     port.snapshots["task_1"] = snapshot;
@@ -2560,4 +2565,168 @@ TEST(research_attempt_refuses_a_directory_it_cannot_create) {
     AttemptLedger ledger(root);
     ASSERT_TRUE(ledger.reserve(*session, intent, {}, 0).status == DomainStatus::Refused);
     fs::remove_all(root);
+}
+
+namespace {
+struct DurableWorker {
+    agent::TaskStore store;
+    agent::EventBus events;
+    agent::TaskService tasks{events};
+    agent::ToolRegistry tools;
+    agent::HostAdmission admission;
+    agent::SubAgentExecutor executor;
+
+    explicit DurableWorker(const fs::path& dir)
+        : store((dir / "state").string(), (dir / "cache").string()) {
+        tasks.attach_store(&store);
+        tasks.restore_from_store();
+        agent::Config config;
+        config.stream = false;
+        config.system_prompt_path = "prompts/system.md";
+        config.tools_prompt_path = "prompts/tools.md";
+        config.log_path = (dir / "trial.log").string();
+        executor.set_config(config);
+        executor.set_tasks(&tasks);
+        executor.set_factory([](const agent::Config&) {
+            auto client = std::make_unique<agent_test::FakeLLMClient>();
+            agent_test::FakeReply reply;
+            reply.content = "durable fixture";
+            reply.prompt_tokens = 4;
+            reply.completion_tokens = 2;
+            client->script.push_back(std::move(reply));
+            return client;
+        });
+        admission.attach(tasks, executor, tools);
+    }
+};
+} // namespace
+
+TEST(research_host_restores_real_task_after_lost_completion_without_inbox_ack) {
+    HostAdmissionWorkspace workspace;
+    const auto root = workspace.dir / "research";
+    fs::create_directory(root);
+    const auto session = executing_fixture();
+    ASSERT_TRUE(session.has_value());
+    ASSERT_TRUE(agent::plugins::research::ResearchStore(root).save(*session).ok());
+    auto context = host_context("window-1", workspace.dir.string());
+    context.tools.clear();
+    std::string id;
+    {
+        DurableWorker host(workspace.dir);
+        auto report = ResearchHostEngine(root).launch(*session, "leg-baseline", "attempt-1",
+                                                      context, &host.admission);
+        ASSERT_TRUE(report.result.ok());
+        id = report.task_id;
+        ASSERT_TRUE(agent::test::wait_until(
+            [&] { return host.admission.snapshot(id, context.owner_id).terminal(); }));
+    }
+    DurableWorker restarted(workspace.dir);
+    ASSERT_EQ(restarted.tasks.all().size(), 1u);
+    ASSERT_TRUE(ResearchHostEngine(root).reconcile_all(&restarted.admission).ok());
+    ASSERT_TRUE(ResearchHostEngine(root).reconcile_all(&restarted.admission).ok());
+    const auto row = record_of(root, "attempt-1");
+    ASSERT_TRUE(row.has_value());
+    const auto restored = restarted.admission.snapshot(id, context.owner_id);
+    ASSERT_EQ(restored.error, std::string());
+    ASSERT_EQ(restored.correlation_id, std::string("res-cache-prefill:leg-baseline:attempt-1:1"));
+    ASSERT_TRUE(restored.usage_measured);
+    ASSERT_EQ(row->reason, std::string());
+    ASSERT_TRUE(row->succeeded && row->usage_known);
+    ASSERT_EQ(row->prompt_tokens, 4u);
+    ASSERT_EQ(row->completion_tokens, 2u);
+    ASSERT_EQ(row->task_id, id);
+    const auto task = restarted.tasks.get(id);
+    ASSERT_TRUE(task.has_value());
+    ASSERT_EQ(task->delivered_at_ms, 0);
+    ASSERT_EQ(restarted.tasks.all().size(), 1u);
+}
+
+TEST(research_host_refuses_same_owner_wrong_task_or_correlation) {
+    HostAdmissionWorkspace workspace;
+    const auto session = executing_fixture();
+    ASSERT_TRUE(session.has_value());
+    for (bool wrong_id : {true, false}) {
+        const auto root = workspace.dir / (wrong_id ? "id" : "correlation");
+        FakeHostPort port;
+        ResearchHostEngine engine(root);
+        auto context = host_context("window-1", workspace.dir.string());
+        auto report = engine.launch(*session, "leg-baseline", "attempt-1", context, &port);
+        ASSERT_TRUE(report.result.ok());
+        auto& snapshot = port.snapshots.at(report.task_id);
+        snapshot.state = agent::HostWorkState::Succeeded;
+        if (wrong_id)
+            snapshot.task_id = "other";
+        else
+            snapshot.correlation_id += "-changed";
+        ASSERT_TRUE(engine.reconcile_attempt(*session, "attempt-1", &port).ok());
+        const auto row = record_of(root, "attempt-1");
+        ASSERT_TRUE(row.has_value());
+        ASSERT_TRUE(row->outcome == AttemptOutcome::Unknown && !row->retryable);
+        ASSERT_FALSE(
+            engine.launch(*session, "leg-baseline", "attempt-2", context, &port).result.ok());
+        ASSERT_EQ(port.requests.size(), 1u);
+    }
+}
+
+TEST(research_host_refuses_unwritable_task_store_before_spawn) {
+    HostAdmissionWorkspace workspace;
+    std::ofstream(workspace.dir / "state") << "blocked";
+    DurableWorker host(workspace.dir);
+    auto request = base_host_request(workspace.dir.string());
+    request.tools.clear();
+    ASSERT_FALSE(host.admission.submit(request).accepted);
+    ASSERT_TRUE(host.tasks.all().empty());
+}
+
+TEST(research_host_crash_before_or_after_binding_never_replays_running_task) {
+    HostAdmissionWorkspace workspace;
+    auto session = executing_fixture();
+    ASSERT_TRUE(session.has_value());
+    for (bool bound : {false, true}) {
+        const auto root = workspace.dir / (bound ? "bound" : "unbound");
+        fs::create_directory(root);
+        ASSERT_TRUE(agent::plugins::research::ResearchStore(root).save(*session).ok());
+        AttemptLedger ledger(root);
+        auto intent = host_intent("leg-baseline", "attempt-1");
+        ASSERT_TRUE(ledger.reserve(*session, intent, {}, 0).ok());
+        {
+            DurableWorker previous(root);
+            agent::TaskRecord task;
+            task.kind = agent::TaskKind::Worker;
+            task.owner.owner_id = intent.owner_id;
+
+            task.correlation_id = "res-cache-prefill:leg-baseline:attempt-1:1";
+            auto id = previous.tasks.create(task);
+            ASSERT_FALSE(id.empty());
+            ASSERT_TRUE(previous.tasks.started(id, 1));
+            if (bound)
+                ASSERT_TRUE(
+                    ledger.bind(intent.research_id, intent.attempt_id, id, intent.owner_id).ok());
+        }
+        DurableWorker restored(root);
+        ASSERT_EQ(restored.tasks.all().size(), 1u);
+        ASSERT_TRUE(restored.tasks.all().front().state == agent::TaskState::Unknown);
+        ResearchHostEngine engine(root);
+        ASSERT_TRUE(engine.reconcile_all(&restored.admission).ok());
+        auto row = record_of(root, intent.attempt_id);
+        ASSERT_TRUE(row.has_value());
+        ASSERT_TRUE(row->outcome == AttemptOutcome::Unknown && !row->retryable &&
+                    !row->usage_known);
+        ASSERT_FALSE(ledger.reserve(*session, host_intent("leg-baseline", "retry"), {}, 1).ok());
+    }
+}
+
+TEST(research_host_damaged_settlement_blocks_new_worker) {
+    HostAdmissionWorkspace workspace;
+    const auto session = executing_fixture();
+    ASSERT_TRUE(session.has_value());
+    AttemptLedger ledger(workspace.dir);
+    auto intent = host_intent("leg-baseline", "attempt-1");
+    ASSERT_TRUE(ledger.reserve(*session, intent, {}, 0).ok());
+    std::ofstream(workspace.dir / intent.research_id / "attempts" / "attempt-1.result.json") << "{";
+    FakeHostPort port;
+    auto context = host_context(intent.owner_id, workspace.dir.string());
+    ResearchHostEngine engine(workspace.dir);
+    ASSERT_FALSE(engine.launch(*session, intent.leg_id, "attempt-2", context, &port).result.ok());
+    ASSERT_TRUE(port.requests.empty());
 }
