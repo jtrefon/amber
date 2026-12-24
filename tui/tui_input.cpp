@@ -3495,6 +3495,9 @@ void SlashDispatcher::open_resource(const std::string& kind, const std::string& 
     }
     if (!tui_.window_manager_->focus_resource(kind, id))
         tui_.window_manager_->new_resource_window(kind, id, kind + " " + id);
+    // Explicit attachment takes ownership even if the viewer already existed.
+    tui_.win().automatic_viewer = false;
+    tui_.win().review_pending = false;
     tui_.refresh_active_resource();
     tui_.draw();
 }

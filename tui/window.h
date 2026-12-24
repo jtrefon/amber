@@ -6,6 +6,8 @@
 #include "agent/extensions.h"
 
 #include <atomic>
+#include <chrono>
+#include <optional>
 #include <memory>
 #include <string>
 #include <utility>
@@ -44,9 +46,11 @@ struct Window {
     std::string session_id;         // set once persisted / loaded
     std::atomic<bool> dirty{false}; // has unsaved changes since last save
     bool read_only = false;         // welcome / log window: typing spawns chat
-    // Resource viewers only: set once the user has actually looked at the
-    // window, so a terminal state keeps the final output instead of closing
-    // under them.
+    // Only automatically created viewers may expire.
+    bool automatic_viewer = false;
+    bool review_pending = false;
+    std::optional<std::chrono::steady_clock::time_point> review_deadline;
+    int review_seconds = 0;
     bool ever_focused = false;
     bool welcome_art = false; // renders via welcome::render() instead of lines
 

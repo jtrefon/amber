@@ -129,8 +129,37 @@ Window& WindowManager::new_background_resource_window(const std::string& kind,
     w->read_only = true;
     w->resource_kind = kind;
     w->resource_id = id;
+    w->automatic_viewer = true;
     windows_.push_back(std::move(w));
     return *windows_.back();
+}
+
+void WindowManager::finish_viewer(const std::string& kind, const std::string& id) {
+    for (auto& window : windows_)
+        if (window->automatic_viewer && window->resource_kind == kind && window->resource_id == id)
+            window->review_pending = true;
+}
+
+void WindowManager::tick_viewers(std::chrono::steady_clock::time_point now) {
+    using namespace std::chrono;
+    for (size_t i = windows_.size(); i > 0; --i) {
+        const auto index = i - 1;
+        auto& viewer = *windows_[index];
+        if (!viewer.review_pending || index == active_)
+            continue;
+        if (!viewer.review_deadline)
+            viewer.review_deadline = now + seconds(10);
+        const auto left = ceil<seconds>(*viewer.review_deadline - now).count();
+        if (left > 0) {
+            viewer.review_seconds = static_cast<int>(left);
+            continue;
+        }
+        windows_.erase(windows_.begin() + static_cast<std::ptrdiff_t>(index));
+        if (index < active_)
+            --active_;
+        if (index < last_chat_)
+            --last_chat_;
+    }
 }
 
 bool WindowManager::close_resource_window(const std::string& kind, const std::string& id) {
@@ -143,6 +172,8 @@ bool WindowManager::close_resource_window(const std::string& kind, const std::st
             return false; // never leave the manager without a window
         const bool focused = active_ == i;
         windows_.erase(windows_.begin() + static_cast<std::ptrdiff_t>(i));
+        if (i < last_chat_)
+            --last_chat_;
         if (i < active_)
             --active_;
         else if (focused)
@@ -156,6 +187,8 @@ void WindowManager::set_active(size_t idx) noexcept {
     active_ = idx;
     if (idx >= windows_.size())
         return;
+    windows_[idx]->review_deadline.reset();
+    windows_[idx]->review_seconds = 0;
     windows_[idx]->ever_focused = true;
     windows_[idx]->attention = Window::Attention::None;
     if (windows_[idx]->kind == Window::Kind::Chat)
