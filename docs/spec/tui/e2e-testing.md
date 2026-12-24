@@ -107,7 +107,7 @@ The 28 journeys are:
 | `approval-allowed` | the dialog's allow path runs the command and writes its marker |
 | `cancel` | `/stop` cancels a slow tool; no partial artifact; the next turn works |
 | `background-tab` | a worker window keeps its own result; it does not leak into tab 1 |
-| `tab-switch-live` | a tab switch does not freeze the UI; the in-flight result survives |
+| `switch` (alias `tab-switch-live`) | Switch away from a live request, verify the exact saved draft, then switch back during a 4,096-chunk response and require the final result without a wheel event. |
 | `restart` | a second process resumes the saved session and its context |
 | `checkpoint` | history, diff, undo (including the empty-history path), rollback by turn, the private ref, and the user's HEAD/branch unchanged |
 | `usage` | a provider that splits out reasoning tokens shows `thinking N` without inflating `down`; a provider that reports none shows no fabricated breakdown |

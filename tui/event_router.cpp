@@ -6,6 +6,7 @@
 #include "textutil.h"
 
 #include <iterator>
+#include <unordered_set>
 #include <utility>
 
 namespace tui {
@@ -251,13 +252,29 @@ bool EventRouter::drain_events() {
     if (batch.empty())
         return false;
 
+    // Wrapping a growing Markdown preview for every delta blocks input even
+    // when the stream belongs to a background tab. Keep delta accounting and
+    // ordering, but settle the viewport only once per window per stream burst.
+    std::unordered_set<size_t> pending;
+    auto settle = [&](Window& w) {
+        if (pending.erase(w.id))
+            w.scroll_top = tui_.render_engine_->max_scroll(w);
+    };
     for (auto& ev : batch) {
         Window* w = route_event(tui_.window_manager_->all(), ev, tui_.window_manager_->active());
+        if (w && (ev.type == AgentEvent::Token ||
+                  (ev.type == AgentEvent::Reasoning && tui_.render_engine_->show_reasoning())))
+            pending.insert(w->id);
+        // Each stream chunk also emits a state change. It has no transcript row.
+        else if (w && ev.type != AgentEvent::StateChange)
+            settle(*w); // A following status line needs the previous live edge.
         if (handle_window_event(w, ev))
             continue;
         defer_event(std::move(ev));
     }
 
+    for (const auto& window : tui_.window_manager_->all())
+        settle(*window);
     pump_pending_approvals();
     pump_pending_api_keys();
     pump_pending_asks();
@@ -460,7 +477,6 @@ void EventRouter::on_reasoning(Window* w, const AgentEvent& ev) {
     if (!tui_.render_engine_->show_reasoning())
         return;
     w->reason.append(ev.text);
-    w->scroll_top = tui_.render_engine_->max_scroll(*w);
 }
 
 void EventRouter::on_token(Window* w, const AgentEvent& ev) {
@@ -471,7 +487,6 @@ void EventRouter::on_token(Window* w, const AgentEvent& ev) {
     w->stream_color = P_ASSISTANT;
     w->stream_buf += ev.text;
     w->live_ctx_offset += (static_cast<long>(ev.text.size()) / 4) + 1;
-    w->scroll_top = tui_.render_engine_->max_scroll(*w);
 }
 
 void EventRouter::on_tool_call(Window* w, const AgentEvent& ev) {

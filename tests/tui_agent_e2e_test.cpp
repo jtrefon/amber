@@ -10,6 +10,7 @@
 #include <atomic>
 #include <cctype>
 #include <cerrno>
+#include <chrono>
 #include <cstdlib>
 #include <csignal>
 #include <cstdio>
@@ -18,6 +19,7 @@
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <future>
 #include <iterator>
 #include <memory>
 #include <string>
@@ -657,15 +659,55 @@ void journey_background_tab_keeps_its_result(const std::string& binary) {
     journey.finish("background-tab");
 }
 
-// #621: switching tabs while an agent is still working must leave the UI
-// live. No mouse input is sent anywhere in this journey: if a wheel tick is
-// what restarts rendering, the prompt echo below never arrives.
+// Hold the worker while we switch away. Then deliver a burst large enough
+// to stall the old per-token Markdown layout on the background window.
+bench::EndpointReply switch_burst(const bench::EndpointRequest& request,
+                                  const std::shared_future<void>& ready) {
+    bench::EndpointReply reply;
+    if (request.path != "/v1/chat/completions") {
+        reply.handled = false;
+        return reply;
+    }
+    if (!request.stream || ready.wait_for(std::chrono::seconds(60)) != std::future_status::ready)
+        return answer("SWITCH-NO-STREAM");
+    reply.sse_chunks.assign(4096, R"(data: {"choices":[{"index":0,"delta":{"content":"word "}}]})"
+                                  "\n\n");
+    reply.sse_chunks.emplace_back(
+        R"(data: {"choices":[{"index":0,"delta":{"content":"\nSWITCH-TAB-DONE"},"finish_reason":"stop"}]})"
+        "\n\n");
+    reply.sse_chunks.emplace_back("data: [DONE]\n\n");
+    return reply;
+}
+
+bool switch_to_first_tab(Journey& journey) {
+    // The endpoint is waiting: switch away by clicking the first tab,
+    // exactly the path in the report. Mouse reporting is off by default (the
+    // terminal's own selection needs it off); Alt+M turns it on, then a press
+    // and a release are both required.
+    journey.tui.send("\x1bm");
+    if (!require(journey.tui.wait_for("mouse: on", 5000) &&
+                     journey.tui.raw.find("\x1b[?1006;") != std::string::npos,
+                 "the app never enabled SGR mouse reporting", journey.tui))
+        return false;
+    journey.tui.send("\x1b[<0;5;1M"); // SGR columns are 1-based: x=4
+    journey.tui.send("\x1b[<0;5;1m");
+    journey.tui.pump(500);
+    const size_t list_mark = journey.tui.raw.size();
+    journey.tui.send("/window list");
+    journey.tui.pump(250);
+    journey.tui.send("\x07");
+    return require(wait_since(journey.tui, list_mark, "1:amber*", 8000),
+                   "clicking the tab did not switch sessions", journey.tui);
+}
+
 void journey_tab_switch_stays_live(const std::string& binary) {
     Journey journey;
-    bench::EndpointReply slow = answer("SWITCH-TAB-DONE");
-    slow.delay_ms = 4000;
-    if (!require(journey.start(binary, "tab-switch-live", {slow}), "the TUI did not start",
-                 journey.tui))
+    std::promise<void> release;
+    auto respond = [ready = release.get_future().share()](const bench::EndpointRequest& request) {
+        return switch_burst(request, ready);
+    };
+    if (!require(journey.start(binary, "tab-switch-live", respond, "stream=1\n"),
+                 "the TUI did not start", journey.tui))
         return;
     if (!require(wait_ready(journey.tui, fs::path(journey.root).filename().string()),
                  "the UI never came up", journey.tui))
@@ -676,43 +718,29 @@ void journey_tab_switch_stays_live(const std::string& binary) {
                  journey.tui))
         return;
     journey.tui.send("Run the slow task. SWITCH-TAB\r");
-    if (!require(journey.tui.wait_for("> Run the slow task", 8000), "the prompt was not submitted",
-                 journey.tui))
+    for (int ms = 0; ms < 8000 && !journey.endpoint->chat_calls(); ms += 100)
+        journey.tui.pump(100);
+    if (!require(journey.endpoint->chat_calls() == 1, "the worker did not start", journey.tui))
         return;
 
-    // The endpoint is still sleeping: switch away by clicking the first tab,
-    // exactly the path in the report. Mouse reporting is off by default (the
-    // terminal's own selection needs it off); Alt+M turns it on, then a press
-    // and a release are both required.
-    journey.tui.send("\x1bm");
-    journey.tui.pump(250);
-    if (!require(journey.tui.raw.find("\x1b[?1006;") != std::string::npos,
-                 "the app never enabled SGR mouse reporting", journey.tui))
+    if (!switch_to_first_tab(journey))
         return;
-    journey.tui.send("\x1b[<0;5;1M"); // SGR columns are 1-based: x=4
-    journey.tui.send("\x1b[<0;5;1m");
-    journey.tui.pump(500);
-    const size_t list_mark = journey.tui.raw.size();
-    journey.tui.send("/window list");
-    journey.tui.pump(250);
-    journey.tui.send("\x07");
-    journey.tui.pump(500);
-    if (!require(agent::test::pty::text_since(journey.tui, list_mark).find("1:amber*") !=
-                     std::string::npos,
-                 "clicking the tab did not switch sessions", journey.tui))
-        return;
+    // The incremental PTY output showed "liveness-p robe" on both archived macOS runs.
+    // The saved draft proves exact input and an idle tick after switching.
     journey.tui.send("liveness-probe");
-    // The coverage runner instruments the binary; an echo can take several
-    // times longer there than in a normal build.
-    if (!require(journey.tui.wait_for("liveness-probe", 15000),
-                 "the UI stopped accepting input after the tab switch", journey.tui))
+    const auto draft = fs::path(journey.root) / ".amber/draft";
+    for (int ms = 0; ms < 15000 && read_text(draft) != "liveness-probe"; ms += 100)
+        journey.tui.pump(100);
+    if (!require(read_text(draft) == "liveness-probe", "no live draft after switch", journey.tui))
         return;
-    journey.tui.send("\x07"); // drop the probe before issuing another command
-
+    journey.tui.send("\x15"); // Ctrl+U clears the draft. Ctrl+G would submit it.
+    release.set_value();
+    journey.tui.pump(200);
     journey.tui.send("/window set 2\r");
     if (!require(journey.tui.wait_for("SWITCH-TAB-DONE", 10000),
                  "the in-flight result was lost across the switch", journey.tui))
         return;
+    require(journey.endpoint->chat_calls() == 1, "the probe was submitted", journey.tui);
     journey.finish("tab-switch-live");
 }
 
@@ -2760,30 +2788,35 @@ void journey_profile_switch(const std::string& binary) {
         std::string error;
         return agent::save_profile(p, &error);
     };
-    auto chat_seq = std::make_shared<int>(0);
-    const auto responder = [chat_seq](const bench::EndpointRequest& request) {
-        bench::EndpointReply reply;
-        if (request.path.find("/models") != std::string::npos) {
-            reply.body = R"({"data":[{"id":"journey-default","context_length":8192},)"
-                         R"({"id":"journey-work","context_length":8192}]})";
-            return reply;
-        }
-        const bool work = request.path.find("/work/") != std::string::npos;
-        reply.body =
-            std::string(R"({"id":"chatcmpl-profile","object":"chat.completion","created":1,)") +
-            R"("model":"journey-test","choices":[{"index":0,"message":{"role":"assistant",)"
-            R"("content":")" +
-            (work ? "WORK-PROFILE-DONE" : "DEFAULT-PROFILE-DONE") +
-            R"("},"finish_reason":"stop"}],)"
-            R"("usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}})";
-        // The turn that receives a queued switch must still be running when the
-        // command arrives; the echo alone is not enough to prove that.
-        if ((*chat_seq)++ == 2)
-            reply.delay_ms = 1500;
-        return reply;
-    };
-
+    std::atomic<bool> busy{false};
     Journey journey;
+    std::promise<void> release;
+    const auto responder =
+        [&busy, ready = release.get_future().share()](const bench::EndpointRequest& request) {
+            bench::EndpointReply reply;
+            if (request.path.find("/models") != std::string::npos) {
+                reply.body = R"({"data":[{"id":"journey-default","context_length":8192},)"
+                             R"({"id":"journey-work","context_length":8192}]})";
+                return reply;
+            }
+            const bool work = request.path.find("/work/") != std::string::npos;
+            reply.body =
+                std::string(R"({"id":"chatcmpl-profile","object":"chat.completion","created":1,)") +
+                R"("model":"journey-test","choices":[{"index":0,"message":{"role":"assistant",)"
+                R"("content":")" +
+                (work ? "WORK-PROFILE-DONE" : "DEFAULT-PROFILE-DONE") +
+                R"("},"finish_reason":"stop"}],)"
+                R"("usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}})";
+            // A fixed delay can expire while a loaded PTY is still typing the
+            // switch. Hold just the marked turn until the queue is observable.
+            if (request.body.find("BUSY-TURN") != std::string::npos) {
+                busy = true;
+                if (ready.wait_for(std::chrono::seconds(30)) != std::future_status::ready)
+                    return answer("PROFILE-TIMEOUT");
+            }
+            return reply;
+        };
+
     {
         auto server = std::make_unique<bench::ScriptedEndpoint>(responder);
         if (!require(server->start(), "the loopback endpoint did not start", journey.tui))
@@ -2829,13 +2862,16 @@ void journey_profile_switch(const std::string& binary) {
     // A switch asked while the next turn is running must queue, not replace the
     // client that turn is using.
     journey.tui.send("Reply slowly. BUSY-TURN\r");
-    if (!require(journey.tui.wait_for("> Reply slowly. BUSY-TURN", 10000),
-                 "the busy turn was not submitted", journey.tui))
+    // The echo can precede worker admission when the last turn is finishing.
+    for (int ms = 0; ms < 10000 && !busy; ms += 100)
+        journey.tui.pump(100);
+    if (!require(busy, "the busy turn did not reach the endpoint", journey.tui))
         return;
     journey.tui.send("/profile switch default\r");
     if (!require(journey.tui.wait_for("profile: switch to default queued", 10000),
                  "the busy switch was not queued", journey.tui))
         return;
+    release.set_value();
     if (!require(journey.tui.wait_for("profile: default (custom, journey-default)", 30000),
                  "the queued switch never landed", journey.tui))
         return;
@@ -2958,64 +2994,75 @@ int main(int argc, char** argv) {
     }
     const std::string binary = fs::absolute(binary_arg).lexically_normal().string();
     const char* only = std::getenv("AMBER_TUI_JOURNEY");
+    if (only && std::strcmp(only, "tab-switch-live") == 0)
+        only = "switch";
+    bool ran = false;
+    auto run = [&](void (*journey)(const std::string&)) {
+        ran = true;
+        journey(binary);
+    };
     if (!only || std::string(only) == "context")
-        journey_second_turn_carries_context(binary);
+        run(journey_second_turn_carries_context);
     if (!only || std::string(only) == "markdown-table")
-        journey_markdown_table(binary);
+        run(journey_markdown_table);
     if (!only || std::string(only) == "approval")
-        journey_approval_denied_falls_back(binary);
+        run(journey_approval_denied_falls_back);
     if (!only || std::string(only) == "approval-allowed")
-        journey_approval_allowed(binary);
+        run(journey_approval_allowed);
     if (!only || std::string(only) == "cancel")
-        journey_cancel_slow_tool(binary);
+        run(journey_cancel_slow_tool);
     if (!only || std::string(only) == "tab")
-        journey_background_tab_keeps_its_result(binary);
+        run(journey_background_tab_keeps_its_result);
     if (!only || std::string(only) == "switch")
-        journey_tab_switch_stays_live(binary);
+        run(journey_tab_switch_stays_live);
     if (!only || std::string(only) == "restart")
-        journey_restart_resumes_session(binary);
+        run(journey_restart_resumes_session);
     if (!only || std::string(only) == "checkpoint")
-        journey_checkpoint_lifecycle(binary);
+        run(journey_checkpoint_lifecycle);
     if (!only || std::string(only) == "subagent")
-        journey_subagent_reports_back(binary);
+        run(journey_subagent_reports_back);
     if (!only || std::string(only) == "skill")
-        journey_skill_activation(binary);
+        run(journey_skill_activation);
     if (!only || std::string(only) == "skills-manage")
-        journey_skills_management(binary);
+        run(journey_skills_management);
     if (!only || std::string(only) == "management-surface")
-        journey_management_surface(binary);
+        run(journey_management_surface);
     if (!only || std::string(only) == "settings-surface")
-        journey_settings_surface(binary);
+        run(journey_settings_surface);
     if (!only || std::string(only) == "coding-library")
-        journey_coding_library(binary);
+        run(journey_coding_library);
     if (!only || std::string(only) == "workspace-files")
-        journey_workspace_files(binary);
+        run(journey_workspace_files);
     if (!only || std::string(only) == "worktree-lifecycle")
-        journey_worktree_lifecycle(binary);
+        run(journey_worktree_lifecycle);
     if (!only || std::string(only) == "tasks-control")
-        journey_tasks_control(binary);
+        run(journey_tasks_control);
     if (!only || std::string(only) == "project-index")
-        journey_project_index(binary);
+        run(journey_project_index);
     if (!only || std::string(only) == "workspace-tools")
-        journey_workspace_tools(binary);
+        run(journey_workspace_tools);
     if (!only || std::string(only) == "watch-surface")
-        journey_watch_surface(binary);
+        run(journey_watch_surface);
     if (!only || std::string(only) == "mcp")
-        journey_mcp_tool_call(binary);
+        run(journey_mcp_tool_call);
     if (!only || std::string(only) == "plugin")
-        journey_plugin_tool(binary);
+        run(journey_plugin_tool);
     if (!only || std::string(only) == "provider")
-        journey_provider_dialect(binary);
+        run(journey_provider_dialect);
     if (!only || std::string(only) == "capability")
-        journey_capability_ingestion(binary);
+        run(journey_capability_ingestion);
     if (!only || std::string(only) == "usage")
-        journey_usage_reasoning_tokens(binary);
+        run(journey_usage_reasoning_tokens);
     if (!only || std::string(only) == "profile")
-        journey_profile_switch(binary);
+        run(journey_profile_switch);
     if (!only || std::string(only) == "compression")
-        journey_compression_keeps_ui_responsive(binary);
+        run(journey_compression_keeps_ui_responsive);
     if (!only)
-        journey_read_edit_verify(binary);
+        run(journey_read_edit_verify);
+    if (!ran) {
+        std::cerr << "Unknown AMBER_TUI_JOURNEY: " << only << "\n";
+        return 2;
+    }
     report_process_failures();
     if (failed)
         std::cout << "FAILED (" << failed << " failures)\n";
