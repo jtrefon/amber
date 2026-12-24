@@ -149,3 +149,58 @@ TEST(research_empirical_reproduces_selection_across_independent_stores) {
     for (const auto& pair : report["runs"][1]["pairs"])
         ASSERT_TRUE(pair["candidate"] == 100);
 }
+
+TEST(research_service_empirical_resumes_by_id_and_enters_review) {
+    Trial t;
+    ASSERT_TRUE(t.begin(t.experiment.charter(t.id)));
+    ASSERT_TRUE(t.service.advance_empirical(t.id).ok());
+    ASSERT_TRUE(t.service.pause(t.id).ok());
+    res::ResearchService restarted(t.root);
+    ASSERT_FALSE(restarted.advance_empirical(t.id).ok());
+    ASSERT_TRUE(restarted.resume(t.id).ok());
+    ASSERT_TRUE(restarted.advance_empirical(t.id).ok());
+    auto stored = restarted.load(t.id);
+    ASSERT_TRUE(stored.session.has_value());
+    ASSERT_TRUE(stored.session->phase() == res::ResearchPhase::Review);
+    ASSERT_FALSE(restarted.advance_empirical(t.id).ok());
+    ASSERT_EQ(res::AttemptLedger(t.root).scan(t.id).records.size(), 2u);
+    ASSERT_TRUE(json::parse(t.record("holdout").excerpt)["runs"][0]["threshold"] == 50);
+}
+
+TEST(research_service_empirical_reviews_negative_without_using_holdout) {
+    Trial t;
+    t.experiment = res::ThresholdExperiment(0, 30);
+    ASSERT_TRUE(t.begin(t.experiment.charter(t.id)));
+    ASSERT_TRUE(t.service.advance_empirical(t.id).ok());
+    auto stored = t.service.load(t.id);
+    ASSERT_TRUE(stored.session.has_value());
+    ASSERT_TRUE(stored.session->phase() == res::ResearchPhase::Review);
+    ASSERT_FALSE(std::filesystem::exists(t.root / t.id / "holdout.json"));
+}
+
+TEST(research_service_empirical_recovers_settled_holdout_without_rerunning) {
+    Trial t;
+    ASSERT_TRUE(t.begin(t.experiment.charter(t.id)));
+    ASSERT_TRUE(t.experiment.step(t.root, t.id, 0).ok());
+    ASSERT_TRUE(t.experiment.step(t.root, t.id, 1).ok());
+    auto before = t.record("holdout");
+    ASSERT_TRUE(res::ResearchService(t.root).advance_empirical(t.id).ok());
+    ASSERT_EQ(t.record("holdout").content_sha256, before.content_sha256);
+    ASSERT_EQ(res::AttemptLedger(t.root).scan(t.id).records.size(), 2u);
+}
+
+TEST(research_service_empirical_refuses_missing_or_corrupt_clock_and_full_study) {
+    Trial t;
+    ASSERT_TRUE(t.begin(t.experiment.charter(t.id)));
+    auto file = t.root / t.id / ".wall";
+    std::ofstream(file) << "bad";
+    ASSERT_FALSE(t.service.advance_empirical(t.id).ok());
+    std::filesystem::remove(file);
+    ASSERT_FALSE(res::ResearchService(t.root).advance_empirical(t.id).ok());
+    ASSERT_TRUE(res::AttemptLedger(t.root).scan(t.id).records.empty());
+    Trial full;
+    ASSERT_TRUE(full.begin(full.experiment.charter(full.id)));
+    std::ofstream(full.root / full.id / "source.bin") << std::string(65536, 'x');
+    ASSERT_FALSE(full.service.advance_empirical(full.id).ok());
+    ASSERT_FALSE(std::filesystem::exists(full.root / full.id / "tuning.json"));
+}

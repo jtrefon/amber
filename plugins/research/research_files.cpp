@@ -7,6 +7,28 @@
 
 namespace agent::plugins::research {
 
+bool fits_storage(const std::filesystem::path& dir, std::uint64_t budget, std::uint64_t extra) {
+    namespace fs = std::filesystem;
+    if (extra > budget)
+        return false;
+    auto remaining = budget - extra;
+    std::error_code ec;
+    fs::recursive_directory_iterator it(dir, ec);
+    while (!ec && it != fs::recursive_directory_iterator{}) {
+        const auto status = it->symlink_status(ec);
+        if (ec || (!fs::is_directory(status) && !fs::is_regular_file(status)))
+            return false;
+        if (fs::is_regular_file(status)) {
+            const auto bytes = it->file_size(ec);
+            if (ec || bytes > remaining)
+                return false;
+            remaining -= bytes;
+        }
+        it.increment(ec);
+    }
+    return !ec;
+}
+
 bool commit_exclusive(const std::filesystem::path& path, const std::string& bytes) {
     const std::filesystem::path temporary(path.string() + ".tmp");
     const bool wrote = agent::write_private_file(temporary.string(), bytes);

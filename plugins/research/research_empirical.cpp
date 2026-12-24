@@ -200,12 +200,13 @@ std::optional<int> frozen_winner(const EvidenceLedger& ledger, const ResearchCha
 }
 
 DomainResult finish(const AttemptLedger& attempts, const EvidenceLedger& ledger,
-                    const EvidenceRecord& record) {
-    const auto saved = ledger.put(record);
+                    const EvidenceRecord& record, std::uint64_t budget) {
+    const auto saved = ledger.put(record, budget);
     AttemptAccounting accounting;
     accounting.usage_known = true;
     accounting.retryable = false;
     accounting.reason = saved.reason;
+    accounting.summary = record.content_sha256;
     if (saved.ok())
         accounting.artifact_path = record.provenance;
     auto outcome = saved.ok() ? AttemptOutcome::Succeeded : AttemptOutcome::Failed;
@@ -220,7 +221,7 @@ ResearchCharter ThresholdExperiment::charter(const std::string& id) const {
     c.id = id;
     c.question = "Can either approved threshold improve accuracy?";
     c.objective = "Maximize correct classifications per 100.";
-    c.scope = "In-memory classifier, threshold only (0..99): " + Json(thresholds_).dump();
+    c.scope = Json{{"thresholds", thresholds_}, {"target", "in-memory classifier (0..99)"}}.dump();
     c.methodology =
         "Paired seeds 17,29,43 then 101,127,149. All deltas >1 or all <-1, else inconclusive.";
     c.evidence_inclusion = "Record paired scores, range, revisions and invalid attempts.";
@@ -273,6 +274,77 @@ DomainResult ThresholdExperiment::step(const std::filesystem::path& root, const 
         return reserved;
     const auto data = dataset(final ? kFinal : kTune);
     return finish(attempts, ledger,
-                  evidence(session.charter(), data, compare(data, candidates), stage));
+                  evidence(session.charter(), data, compare(data, candidates), stage),
+                  session.charter().limits.storage_bytes);
+}
+namespace {
+std::optional<ThresholdExperiment> approved_trial(const ResearchCharter& charter) {
+    const auto scope = Json::parse(charter.scope, nullptr, false);
+    if (!scope.contains("thresholds"))
+        return std::nullopt;
+    const auto& values = scope.at("thresholds");
+    if (!values.is_array() || values.size() != 2 || !values[0].is_number_integer() ||
+        !values[1].is_number_integer())
+        return std::nullopt;
+    ThresholdExperiment trial(values[0].get<int>(), values[1].get<int>());
+    if (!(trial.charter(charter.id) == charter))
+        return std::nullopt;
+    return trial;
+}
+
+bool verified_record(const std::filesystem::path& root, const std::string& id,
+                     const AttemptRecord& row, EvidenceRecord& record) {
+    return row.succeeded && row.owner_id == "fixture" && row.attempt_id == row.leg_id &&
+           row.charter_revision == 1 && EvidenceLedger(root).get(id, row.attempt_id, record).ok() &&
+           record.kind == EvidenceKind::Measurement && record.leg_id == row.leg_id &&
+           record.attempt_id == row.attempt_id && record.charter_revision == row.charter_revision &&
+           row.summary == agent::sha256_hex(record.excerpt) && row.summary == record.content_sha256;
+}
+
+// The settlement binds the evidence digest. A crash between settlement and
+// saving Review must never trigger another holdout evaluation.
+bool ready_for_review(const std::filesystem::path& root, const std::string& id) {
+    const auto scan = AttemptLedger(root).scan(id);
+    if (scan.unreadable || scan.records.empty() || scan.records.size() > 2)
+        return false;
+    bool final = false;
+    bool tuning = false;
+    for (const auto& row : scan.records) {
+        EvidenceRecord record;
+        if (!verified_record(root, id, row, record))
+            return false;
+        if (row.leg_id == "holdout")
+            final = true;
+        if (row.leg_id == "tuning") {
+            tuning = true;
+            const auto body = Json::parse(record.excerpt, nullptr, false);
+            if (body.is_object() && !body.contains("selected"))
+                final = true;
+        }
+    }
+    return tuning && final;
+}
+} // namespace
+
+DomainResult ResearchService::advance_empirical(std::string_view id) {
+    const auto stored = load(id);
+    if (!stored.session)
+        return stored.result;
+    const auto& session = *stored.session;
+    const auto trial = approved_trial(session.charter());
+    if (!trial || session.phase() != ResearchPhase::Execute || !session.approval() ||
+        !(session.plan() == ThresholdExperiment::plan()))
+        return DomainResult::refused("approved empirical execution required");
+    const auto& key = session.charter().id;
+    if (!ready_for_review(root_, key)) {
+        auto result = trial->step(root_, key, 0);
+        if (!result.ok() || !ready_for_review(root_, key))
+            return result;
+    }
+    return mutate(id, [&session](ResearchSession& current) {
+        if (!(current == session))
+            return DomainResult::stale("empirical study changed before review");
+        return current.begin_review();
+    });
 }
 } // namespace agent::plugins::research

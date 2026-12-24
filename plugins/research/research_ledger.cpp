@@ -1,4 +1,5 @@
 #include "plugins/research/research_ledger.h"
+#include <limits>
 
 #include "agent/private_file.h"
 #include "agent/sha256.h"
@@ -353,6 +354,10 @@ std::string earlier_copy(const std::vector<EvidenceRecord>& records, const Evide
 EvidenceLedger::EvidenceLedger(fs::path root) : root_(std::move(root)) {}
 
 DomainResult EvidenceLedger::put(const EvidenceRecord& record) const {
+    return put(record, std::numeric_limits<std::uint64_t>::max());
+}
+
+DomainResult EvidenceLedger::put(const EvidenceRecord& record, std::uint64_t budget) const {
     DomainResult valid = validate_evidence(record);
     if (!valid.ok())
         return valid;
@@ -361,6 +366,9 @@ DomainResult EvidenceLedger::put(const EvidenceRecord& record) const {
     if (!directory)
         return DomainResult::refused("evidence directory could not be created");
     const std::string bytes = envelope(record);
+    if (budget != std::numeric_limits<std::uint64_t>::max() &&
+        !fits_storage(path.parent_path(), budget, bytes.size()))
+        return DomainResult::refused("evidence exceeds research storage budget");
     const bool stored = commit_exclusive(path, bytes);
     if (!stored)
         return DomainResult::refused("evidence id is already stored");

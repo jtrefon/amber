@@ -322,7 +322,8 @@ TEST(research_attempt_stops_when_wall_time_is_spent_or_unknown) {
                 DomainStatus::Refused);
     AttemptIntent inside = over;
     inside.attempt_id = "attempt-inside";
-    ASSERT_TRUE(ledger.reserve(*session, inside, {}, 10).ok());
+    ASSERT_FALSE(ledger.reserve(*session, inside, {}, 10).ok());
+    ASSERT_TRUE(ledger.reserve(*session, inside, {}, 9).ok());
     fs::remove_all(root);
 }
 
@@ -1535,6 +1536,7 @@ TEST(research_attempt_budget_uses_recorded_usage_or_keeps_reserve) {
     const std::optional<ResearchSession> session = executing_fixture(charter);
     ASSERT_TRUE(session.has_value());
     AttemptLedger ledger(root);
+    ASSERT_TRUE(ledger.start_budget(*session).ok());
     // Charges: 5 + 10 + 10 + 10 + 10 + 10 + 10 = 65; a 10-token reservation fits.
     AttemptIntent fits = host_intent("leg-candidate", "attempt-7", "window-1", 10);
     ASSERT_TRUE(ledger.reserve(*session, fits, {"leg-baseline"}, 0).ok());
@@ -2608,6 +2610,7 @@ TEST(research_host_restores_real_task_after_lost_completion_without_inbox_ack) {
     const auto session = executing_fixture();
     ASSERT_TRUE(session.has_value());
     ASSERT_TRUE(agent::plugins::research::ResearchStore(root).save(*session).ok());
+    ASSERT_TRUE(AttemptLedger(root).start_budget(*session).ok());
     auto context = host_context("window-1", workspace.dir.string());
     context.tools.clear();
     std::string id;
@@ -2686,6 +2689,7 @@ TEST(research_host_crash_before_or_after_binding_never_replays_running_task) {
         const auto root = workspace.dir / (bound ? "bound" : "unbound");
         fs::create_directory(root);
         ASSERT_TRUE(agent::plugins::research::ResearchStore(root).save(*session).ok());
+        ASSERT_TRUE(AttemptLedger(root).start_budget(*session).ok());
         AttemptLedger ledger(root);
         auto intent = host_intent("leg-baseline", "attempt-1");
         ASSERT_TRUE(ledger.reserve(*session, intent, {}, 0).ok());
@@ -2729,4 +2733,70 @@ TEST(research_host_damaged_settlement_blocks_new_worker) {
     ResearchHostEngine engine(workspace.dir);
     ASSERT_FALSE(engine.launch(*session, intent.leg_id, "attempt-2", context, &port).result.ok());
     ASSERT_TRUE(port.requests.empty());
+}
+
+TEST(research_expired_wall_survives_restart_and_stops_owned_task) {
+    HostAdmissionWorkspace workspace;
+    const auto session = executing_fixture();
+    ASSERT_TRUE(session.has_value());
+    auto root = workspace.dir;
+    auto id = session->charter().id;
+    ASSERT_TRUE(agent::plugins::research::ResearchStore(root).save(*session).ok());
+    ASSERT_TRUE(AttemptLedger(root).start_budget(*session).ok());
+    FakeHostPort port;
+    auto context = host_context("window-1", root.string());
+    ASSERT_TRUE(ResearchHostEngine(root)
+                    .launch(*session, "leg-baseline", "attempt-1", context, &port)
+                    .result.ok());
+    write_envelope(root / id / ".wall", {{"started", 1}, {"id", id}});
+    ResearchHostEngine restored(root);
+    ASSERT_TRUE(restored.reconcile_all(&port).ok());
+    ASSERT_EQ(port.cancel_calls, 1);
+    ASSERT_FALSE(
+        restored.launch(*session, "leg-baseline", "attempt-2", context, &port).result.ok());
+    ASSERT_EQ(port.requests.size(), 1u);
+    ASSERT_TRUE(restored.reconcile_all(&port).ok());
+    ASSERT_EQ(port.cancel_calls, 1);
+}
+
+TEST(research_overflowing_usage_cannot_restore_token_budget) {
+    HostAdmissionWorkspace workspace;
+    const auto session = executing_fixture();
+    ASSERT_TRUE(session.has_value());
+    AttemptLedger ledger(workspace.dir);
+    auto first = host_intent("leg-baseline", "attempt-1");
+    ASSERT_TRUE(ledger.reserve(*session, first, {}, 0).ok());
+    agent::plugins::research::AttemptAccounting usage;
+    usage.usage_known = true;
+    usage.prompt_tokens = std::numeric_limits<std::uint64_t>::max();
+    usage.completion_tokens = 1;
+    ASSERT_TRUE(
+        ledger.settle_attempt(first.research_id, first.attempt_id, AttemptOutcome::Failed, usage)
+            .ok());
+    ASSERT_FALSE(ledger.reserve(*session, host_intent("leg-baseline", "attempt-2"), {}, 0).ok());
+}
+
+TEST(research_live_worker_stops_at_measured_token_reservation) {
+    HostAdmissionWorkspace workspace;
+    const auto session = executing_fixture();
+    ASSERT_TRUE(session.has_value());
+    FakeHostPort port;
+    auto context = host_context("window-1", workspace.dir.string(), 0);
+    ResearchHostEngine engine(workspace.dir);
+    ASSERT_FALSE(engine.launch(*session, "leg-baseline", "attempt-1", context, &port).result.ok());
+    context.token_reserve = 10;
+    auto report = engine.launch(*session, "leg-baseline", "attempt-1", context, &port);
+    ASSERT_TRUE(report.result.ok());
+    auto& snapshot = port.snapshots.at(report.task_id);
+    snapshot.usage_measured = true;
+    snapshot.prompt_tokens = 7;
+    snapshot.completion_tokens = 2;
+    ASSERT_TRUE(engine.reconcile_attempt(*session, "attempt-1", &port).ok());
+    ASSERT_EQ(port.cancel_calls, 0);
+    snapshot.completion_tokens = 3;
+    ASSERT_TRUE(engine.reconcile_attempt(*session, "attempt-1", &port).ok());
+    ASSERT_EQ(port.cancel_calls, 1);
+    auto row = record_of(workspace.dir, "attempt-1");
+    ASSERT_TRUE(row.has_value());
+    ASSERT_TRUE(row->outcome == AttemptOutcome::Cancelled && row->usage_known);
 }

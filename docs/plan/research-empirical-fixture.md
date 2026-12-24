@@ -1,8 +1,8 @@
 # Empirical research fixture for #766
 
-Run `make test` to build the suite, then `./run_tests research_empirical` to repeat the six cases. The fixture links only into the tests. Each case creates and removes its own temporary research store.
+Run `make test` to build the suite, then `./run_tests research_empirical` to repeat the evaluator cases and `./run_tests research_service_empirical` for service recovery. The fixture links only into the tests. Each case creates and removes its own temporary research store.
 
-The trusted test driver uses ResearchService to submit and approve the exact charter, adopt the plan and enter execution. It calls ThresholdExperiment::step serially with cumulative elapsed seconds, once per stage. The driver owns the store and clock. Pause and cancellation take effect between calls. An unsettled reservation blocks replay after interruption.
+The trusted test driver uses ResearchService to submit and approve the exact charter, adopt the plan and enter execution. The coordinator calls `ResearchService::advance_empirical(id)` once per stage. A restarted caller needs only the study ID and store. The service reconstructs the thresholds from the approved charter and verifies the entire protocol and plan. The persisted clock continues across restarts. A negative tuning result enters Review directly. An improving result enables one held-out evaluation. A settled evidence digest allows recovery of the Review transition without repeating that evaluation. Pause and cancellation take effect between calls. An unsettled reservation blocks replay after interruption.
 
 The evaluator accepts two integer thresholds. It creates a fresh classifier per arm in memory. It owns the labels, sample generator and metric. No candidate code executes. This tests the evaluation protocol on synthetic data and provides no isolation for running external programs.
 

@@ -34,6 +34,8 @@ public:
     DomainResult adopt_plan(std::string_view id, const ResearchPlan& plan,
                             std::uint32_t expected_revision);
     DomainResult start_execution(std::string_view id);
+    // Advance one approved fixture stage or recover a pending review transition.
+    DomainResult advance_empirical(std::string_view id);
     DomainResult pause(std::string_view id);
     DomainResult resume(std::string_view id);
     DomainResult cancel(std::string_view id, const std::string& reason);

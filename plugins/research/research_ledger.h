@@ -31,6 +31,7 @@ public:
     EvidenceListing recent(std::string_view research_id, std::size_t limit) const;
 
     DomainResult put(const EvidenceRecord& record) const;
+    DomainResult put(const EvidenceRecord& record, std::uint64_t budget) const;
     DomainResult get(std::string_view research_id, std::string_view evidence_id,
                      EvidenceRecord& out) const;
     std::vector<EvidenceRecord> find(std::string_view research_id, std::string_view leg_id,

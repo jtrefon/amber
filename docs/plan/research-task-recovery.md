@@ -14,4 +14,12 @@ Both the headless host and the TUI restore their TaskService inventory before pl
 
 Run `./run_tests research_host` and `./run_tests research_plugin` after building the tests. The restart tests recreate the store and service, including a real worker using a scripted model. They simulate missing writes and lost completion notifications. They do not simulate a filesystem losing acknowledged writes during power failure.
 
-The threshold evaluator remains a controlled, separate experiment. A worker's generated summary cannot certify its scores. A persistent wall-time budget, additional evidence acquisition and user-facing activation still require work.
+## Budget enforcement
+
+Entering execution writes a checksummed start time to `.wall` before saving the executing session. Pause and process downtime count. Admission checks the stored clock independently of caller timing and refuses an expired limit, a clock earlier than the recorded start, or a missing or invalid record. This assumes a trusted system clock and local store. Older executing studies without a clock require review. Recovery cannot infer their elapsed time.
+
+Reservation checks run under a nonblocking advisory directory lock. Open or unknown usage retains the reservation. Measured prompt and completion tokens replace the estimate, with saturating arithmetic. On reconciliation the coordinator requests cancellation for a live worker at its reservation or on expiry. An already terminal result is recorded. Cancellation cannot preempt a provider request or enforce a dollar limit. Keep live execution disabled until the host can independently enforce the required limits.
+
+Admission counts the study directory, including evidence and snapshots. The ledger checks space again before binding, publishing empirical evidence and settling. A write that cannot fit leaves the last durable state available for inspection. This is a single-writer check on study files, not a filesystem quota on external artifacts, temporary files or concurrent writers.
+
+The empirical service uses the same durable coordinator and a fixed in-memory evaluator. A worker's generated summary cannot certify its scores. Observational acquisition and user-facing activation remain separate work.

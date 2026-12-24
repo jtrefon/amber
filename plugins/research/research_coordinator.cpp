@@ -6,7 +6,11 @@
 
 #include <nlohmann/json.hpp>
 
+#include <chrono>
 #include <cmath>
+#include <sys/file.h>
+#include <fcntl.h>
+#include <unistd.h>
 
 #include <algorithm>
 #include <fstream>
@@ -220,6 +224,8 @@ std::optional<json> payload_of(const fs::path& path) {
     const bool object = body.is_object();
     if (!object)
         return std::nullopt;
+    if (!body.contains("schema") || !body["schema"].is_number_integer())
+        return std::nullopt;
     const int schema = body.value("schema", 0);
     if (schema != kSchema)
         return std::nullopt;
@@ -297,6 +303,11 @@ std::string attempt_id_of(const std::string& reservation_name) {
     return reservation_name.substr(0, reservation_name.size() - kSuffix);
 }
 
+std::uint64_t add_charge(std::uint64_t total, std::uint64_t extra) {
+    constexpr auto max = std::numeric_limits<std::uint64_t>::max();
+    return extra > max - total ? max : total + extra;
+}
+
 std::optional<std::uint64_t> observed_charge(const json& result) {
     const bool known = result.value("usage_known", false);
     if (!known)
@@ -307,7 +318,7 @@ std::optional<std::uint64_t> observed_charge(const json& result) {
         return std::nullopt;
     if (!prompt->is_number_unsigned() || !completion->is_number_unsigned())
         return std::nullopt;
-    return prompt->get<std::uint64_t>() + completion->get<std::uint64_t>();
+    return add_charge(prompt->get<std::uint64_t>(), completion->get<std::uint64_t>());
 }
 
 std::uint64_t reservation_charge(const fs::path& dir, const ReservationFile& file) {
@@ -317,9 +328,11 @@ std::uint64_t reservation_charge(const fs::path& dir, const ReservationFile& fil
         if (observed.has_value())
             return *observed;
     }
+    if (!file.payload.contains("leg_id"))
+        return 0;
     const auto reserve = file.payload.find("token_reserve");
     if (reserve == file.payload.end() || !reserve->is_number_unsigned())
-        return 0;
+        return std::numeric_limits<std::uint64_t>::max();
     return reserve->get<std::uint64_t>();
 }
 
@@ -329,7 +342,7 @@ std::uint64_t reserved_tokens(const fs::path& root, std::string_view research_id
     std::uint64_t spent = 0;
     std::size_t index = 0;
     while (index < files.size()) {
-        spent += reservation_charge(dir, files[index]);
+        spent = add_charge(spent, reservation_charge(dir, files[index]));
         ++index;
     }
     return spent;
@@ -375,25 +388,38 @@ bool leg_settled(const fs::path& root, std::string_view research_id, std::string
     });
 }
 
-std::uint64_t directory_bytes(const fs::path& dir) {
-    std::uint64_t total = 0;
-    const std::vector<fs::directory_entry> entries = entries_in(dir);
-    std::size_t index = 0;
-    while (index < entries.size()) {
-        const fs::directory_entry& entry = entries[index];
-        ++index;
-        const bool regular = entry.is_regular_file();
-        if (!regular)
-            continue;
-        total += static_cast<std::uint64_t>(fs::file_size(entry.path()));
+class AdmissionLock {
+public:
+    explicit AdmissionLock(const fs::path& dir)
+        : fd_(::open(dir.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW)) {}
+    ~AdmissionLock() {
+        if (fd_ >= 0)
+            ::close(fd_);
     }
-    return total;
+    AdmissionLock(const AdmissionLock&) = delete;
+    AdmissionLock& operator=(const AdmissionLock&) = delete;
+    bool acquire() const { return fd_ >= 0 && ::flock(fd_, LOCK_EX | LOCK_NB) == 0; }
+
+private:
+    int fd_;
+};
+
+std::int64_t now_ms() {
+    using namespace std::chrono;
+    return duration_cast<milliseconds>(system_clock::now().time_since_epoch()).count();
 }
 
-bool fits_storage(const fs::path& root, std::string_view research_id, std::uint64_t budget,
-                  std::uint64_t extra) {
-    const std::uint64_t used = directory_bytes(root / std::string(research_id) / "attempts");
-    return extra <= budget && used <= budget - extra;
+bool clock_valid(const fs::path& file, const ResearchCharter& charter) {
+    std::error_code ec;
+    if (!fs::is_regular_file(fs::symlink_status(file, ec)) || fs::file_size(file, ec) > 1024 || ec)
+        return false;
+    const auto clock = payload_of(file);
+    if (!clock || !clock->contains("started") || !clock->at("started").is_number_unsigned())
+        return false;
+    const auto start = clock->at("started").get<std::int64_t>();
+    const auto now = now_ms();
+    return clock->contains("id") && clock->at("id") == charter.id && start > 0 && now >= start &&
+           static_cast<std::uint64_t>((now - start) / 1000) < charter.limits.wall_seconds;
 }
 
 DomainResult commit_reservation(const fs::path& root, const fs::path& path,
@@ -403,10 +429,11 @@ DomainResult commit_reservation(const fs::path& root, const fs::path& path,
     payload["charter_revision"] = intent.charter_revision;
     payload["owner_id"] = intent.owner_id;
     payload["token_reserve"] = intent.token_reserve;
+    payload["storage_bytes"] = budget;
     payload["leg_id"] = intent.leg_id;
     payload["research_id"] = intent.research_id;
     const std::string body = envelope(std::move(payload));
-    const bool room = fits_storage(root, intent.research_id, budget, body.size());
+    const bool room = fits_storage(root / intent.research_id, budget, body.size());
     if (!room)
         return DomainResult::refused("research storage budget is exhausted");
     const bool stored = commit_exclusive(path, body);
@@ -459,6 +486,25 @@ bool has_control_or_empty(std::string_view text, std::size_t cap) {
                        [](unsigned char c) { return c < 0x20 || c == 0x7f; });
 }
 
+bool ensure_clock(const AttemptLedger& ledger, const ResearchSession& session,
+                  const fs::path& dir) {
+    if (ledger.time_available(session))
+        return true;
+    // In-memory coordinator fixtures have no service to start their clock.
+    return !fs::exists(dir.parent_path() / "snapshot.json") && reservations(dir).empty() &&
+           ledger.start_budget(session).ok();
+}
+
+bool publish_attempt(const fs::path& reserved, const fs::path& path, const std::string& bytes) {
+    const auto intent = payload_of(reserved);
+    if (!intent || !intent->contains("storage_bytes") ||
+        !intent->at("storage_bytes").is_number_unsigned())
+        return false;
+    const auto budget = intent->at("storage_bytes").get<std::uint64_t>();
+    return fits_storage(reserved.parent_path().parent_path(), budget, bytes.size()) &&
+           commit_exclusive(path, bytes);
+}
+
 bool same_binding_payload(const json& payload, std::string_view task_id,
                           std::string_view owner_id) {
     if (payload.value("task_id", std::string()) != task_id)
@@ -470,6 +516,24 @@ bool same_binding_payload(const json& payload, std::string_view task_id,
 
 AttemptLedger::AttemptLedger(std::filesystem::path root) : root_(std::move(root)) {}
 
+DomainResult AttemptLedger::start_budget(const ResearchSession& session) const {
+    const auto& charter = session.charter();
+    const auto file = root_ / charter.id / ".wall";
+    if (fs::exists(file))
+        return time_available(session)
+                   ? DomainResult::accepted()
+                   : DomainResult::refused("research clock is invalid or expired");
+    const auto body = envelope({{"id", charter.id}, {"started", now_ms()}});
+    if (!fits_storage(file.parent_path(), charter.limits.storage_bytes, body.size()) ||
+        !commit_exclusive(file, body))
+        return DomainResult::refused("cannot persist research clock");
+    return DomainResult::accepted();
+}
+
+bool AttemptLedger::time_available(const ResearchSession& session) const {
+    return clock_valid(root_ / session.charter().id / ".wall", session.charter());
+}
+
 DomainResult AttemptLedger::reserve(const ResearchSession& session, const AttemptIntent& intent,
                                     const std::vector<std::string>& completed_legs,
                                     std::optional<std::uint64_t> elapsed_seconds) const {
@@ -479,12 +543,15 @@ DomainResult AttemptLedger::reserve(const ResearchSession& session, const Attemp
     if (!elapsed_seconds.has_value())
         return DomainResult::refused("research wall time is unknown");
     const std::uint64_t elapsed = *elapsed_seconds;
-    if (elapsed > session.charter().limits.wall_seconds)
+    if (elapsed >= session.charter().limits.wall_seconds)
         return DomainResult::refused("research wall time is exhausted");
     const fs::path dir = root_ / intent.research_id / "attempts";
     const bool directory = agent::ensure_private_dir(dir.string());
     if (!directory)
         return DomainResult::refused("research attempt directory cannot be created");
+    AdmissionLock lock(dir);
+    if (!lock.acquire())
+        return DomainResult::refused("research admission is busy");
     const auto admitted = static_cast<std::uint32_t>(open(intent.research_id).size());
     DomainResult decision = ResearchCoordinator{}.admit(session, intent, completed_legs, admitted);
     if (!decision.ok())
@@ -499,6 +566,8 @@ DomainResult AttemptLedger::reserve(const ResearchSession& session, const Attemp
         return DomainResult::refused("research leg retry limit is reached");
     if (leg_nonretryable(root_, intent.research_id, intent.leg_id))
         return DomainResult::refused("research leg has a nonretryable failure");
+    if (!ensure_clock(*this, session, dir))
+        return DomainResult::refused("research wall time is exhausted or unavailable");
     const fs::path path = attempt_file(root_, intent.research_id, intent.attempt_id, false);
     return commit_reservation(root_, path, intent, session.charter().limits.storage_bytes);
 }
@@ -519,8 +588,8 @@ DomainResult AttemptLedger::settle(std::string_view research_id, std::string_vie
     if (!succeeded)
         accounting.reason = "research attempt failed";
     const AttemptOutcome outcome = succeeded ? AttemptOutcome::Succeeded : AttemptOutcome::Failed;
-    const bool written =
-        commit_exclusive(result, envelope(result_payload(attempt_id, outcome, accounting)));
+    const bool written = publish_attempt(reserved, result,
+                                         envelope(result_payload(attempt_id, outcome, accounting)));
     if (!written)
         return DomainResult::refused("research attempt result cannot be stored");
     return DomainResult::accepted();
@@ -546,8 +615,8 @@ DomainResult AttemptLedger::settle_attempt(std::string_view research_id,
             return DomainResult::refused("research attempt result already exists");
         return DomainResult::accepted();
     }
-    const bool written =
-        commit_exclusive(result, envelope(result_payload(attempt_id, outcome, accounting)));
+    const bool written = publish_attempt(reserved, result,
+                                         envelope(result_payload(attempt_id, outcome, accounting)));
     if (!written)
         return DomainResult::refused("research attempt result cannot be stored");
     return DomainResult::accepted();
@@ -581,7 +650,8 @@ DomainResult AttemptLedger::bind(std::string_view research_id, std::string_view 
     payload["charter_revision"] = reservation->value("charter_revision", std::uint32_t{0});
     payload["task_id"] = std::string(task_id);
     payload["owner_id"] = std::string(owner_id);
-    if (!commit_exclusive(path, envelope(std::move(payload))))
+    if (!publish_attempt(attempt_file(root_, research_id, attempt_id, false), path,
+                         envelope(std::move(payload))))
         return DomainResult::refused("research task binding cannot be stored");
     return DomainResult::accepted();
 }
@@ -697,6 +767,7 @@ AttemptRead read_attempt_outcome(const fs::path& result, AttemptRecord& out) {
     out.completion_tokens = outcome->value("completion_tokens", std::uint64_t{0});
     out.artifact_path = outcome->value("artifact_path", std::string());
     out.reason = outcome->value("reason", std::string());
+    out.summary = outcome->value("summary", std::string());
     return AttemptRead::Record;
 }
 

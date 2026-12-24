@@ -172,6 +172,20 @@ AttemptReservation reservation_of_record(const std::string& research_id,
     return reservation;
 }
 
+DomainResult stop_one(const fs::path& root, const std::string& research_id,
+                      const AttemptReservation& reservation, const std::string& reason,
+                      agent::HostAdmissionPort* port);
+
+bool spent_reservation(const HostWorkSnapshot& snapshot, std::uint64_t reserve) {
+    if (!snapshot.usage_measured)
+        return false;
+    if (snapshot.prompt_tokens < 0 || snapshot.completion_tokens < 0)
+        return true;
+    const auto prompt = static_cast<std::uint64_t>(snapshot.prompt_tokens);
+    return prompt >= reserve ||
+           static_cast<std::uint64_t>(snapshot.completion_tokens) >= reserve - prompt;
+}
+
 DomainResult reconcile_one(const fs::path& root, const std::string& research_id,
                            std::uint32_t charter_revision, const std::string& attempt_id,
                            agent::HostAdmissionPort* port) {
@@ -200,9 +214,12 @@ DomainResult reconcile_one(const fs::path& root, const std::string& research_id,
     if (!matches_task(*binding, snapshot))
         return settle_unknown(ledger, research_id, attempt_id, binding->task_id,
                               "research task is missing or owned by another session");
-    if (!snapshot.terminal())
-        return DomainResult::accepted();
-    return settle_snapshot(ledger, research_id, *binding, snapshot);
+    if (snapshot.terminal())
+        return settle_snapshot(ledger, research_id, *binding, snapshot);
+    if (spent_reservation(snapshot, found->token_reserve))
+        return stop_one(root, research_id, reservation_of_record(research_id, *found),
+                        "worker token reservation exhausted", port);
+    return DomainResult::accepted();
 }
 
 AttemptAccounting cancelled_accounting(const AttemptBinding& binding,
@@ -273,6 +290,10 @@ const ResearchLeg* validate_launch(const ResearchSession& session, const std::st
                                    const agent::HostAdmissionPort* port, DomainResult& error) {
     if (!port) {
         error = DomainResult::unavailable("host admission is unavailable");
+        return nullptr;
+    }
+    if (!context.token_reserve) {
+        error = DomainResult::refused("host work requires a token reservation");
         return nullptr;
     }
     if (context.owner_closed) {
@@ -405,6 +426,13 @@ HostLaunchReport ResearchHostEngine::launch(const ResearchSession& session,
 DomainResult ResearchHostEngine::reconcile_attempt(const ResearchSession& session,
                                                    std::string_view attempt_id,
                                                    agent::HostAdmissionPort* port) const {
+    AttemptLedger ledger(root_);
+    if (!ledger.time_available(session)) {
+        const auto row = ledger.reservation(session.charter().id, attempt_id);
+        if (row && !row->settled && row->intent.charter_revision == session.charter().revision)
+            return stop_one(root_, session.charter().id, *row, "wall budget unavailable or expired",
+                            port);
+    }
     return reconcile_one(root_, session.charter().id, session.charter().revision,
                          std::string(attempt_id), port);
 }
@@ -415,10 +443,9 @@ DomainResult ResearchHostEngine::reconcile_all(agent::HostAdmissionPort* port) c
         AttemptLedger ledger(root_);
         const StoredResearch stored = store.load(research_id);
         if (stored.session.has_value()) {
-            const std::uint32_t revision = stored.session->charter().revision;
             for (const AttemptReservation& reservation : ledger.open(research_id)) {
-                const DomainResult result = reconcile_one(root_, research_id, revision,
-                                                          reservation.intent.attempt_id, port);
+                const DomainResult result =
+                    reconcile_attempt(*stored.session, reservation.intent.attempt_id, port);
                 if (!result.ok())
                     return result;
             }
