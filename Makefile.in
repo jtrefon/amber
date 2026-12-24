@@ -446,6 +446,7 @@ $(BUILD_DIR)/tests/capability_snapshot_test.o \
 $(BUILD_DIR)/tests/research_domain_test.o \
 $(BUILD_DIR)/tests/research_evidence_test.o \
 $(BUILD_DIR)/tests/research_coordinator_test.o \
+$(BUILD_DIR)/tests/research_empirical_test.o \
 $(BUILD_DIR)/tests/research_view_test.o \
 $(BUILD_DIR)/tests/research_consultation_test.o \
 $(BUILD_DIR)/tests/research_service_test.o \
