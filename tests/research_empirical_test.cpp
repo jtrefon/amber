@@ -5,6 +5,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <stdexcept>
 #include <nlohmann/json.hpp>
 
 namespace {
@@ -12,13 +13,21 @@ namespace res = agent::plugins::research;
 using json = nlohmann::json;
 
 struct Trial {
-    char dir[64] = "/tmp/amber-empirical-XXXXXX";
-    std::filesystem::path root{::mkdtemp(dir)};
+    static std::filesystem::path scratch() {
+        char dir[64] = "/tmp/amber-empirical-XXXXXX";
+        if (!::mkdtemp(dir))
+            throw std::runtime_error("cannot create empirical scratch directory");
+        return dir;
+    }
+    std::filesystem::path root{scratch()};
     std::string id = "threshold-study";
     res::ResearchService service{root};
     res::ThresholdExperiment experiment{50, 105};
 
-    ~Trial() { std::filesystem::remove_all(root); }
+    ~Trial() {
+        std::error_code ec;
+        std::filesystem::remove_all(root, ec);
+    }
 
     bool begin(const res::ResearchCharter& charter) {
         return service.start(charter).ok() &&
@@ -46,6 +55,9 @@ TEST(research_empirical_matches_arms_and_resumes_with_one_frozen_holdout) {
     ASSERT_TRUE(data["runs"][0]["class"] == "improvement");
     ASSERT_TRUE(data["runs"][1]["class"] == "invalid");
     ASSERT_EQ(data["runs"][0]["pairs"].size(), 3u);
+    const auto& pairs = data["runs"][0]["pairs"];
+    ASSERT_TRUE(pairs[0]["baseline"] == 82 && pairs[1]["baseline"] == 80 &&
+                pairs[2]["baseline"] == 81);
     ASSERT_TRUE(t.service.pause(t.id).ok());
     ASSERT_FALSE(t.experiment.step(t.root, t.id, 1).ok());
     ASSERT_TRUE(res::ResearchService(t.root).resume(t.id).ok());
@@ -56,6 +68,9 @@ TEST(research_empirical_matches_arms_and_resumes_with_one_frozen_holdout) {
     ASSERT_EQ(report["runs"].size(), 1u);
     ASSERT_TRUE(report["runs"][0]["threshold"] == 50);
     ASSERT_TRUE(report["runs"][0]["class"] == "improvement");
+    const auto& held = report["runs"][0]["pairs"];
+    ASSERT_TRUE(held[0]["baseline"] == 76 && held[1]["baseline"] == 81 &&
+                held[2]["baseline"] == 80);
     ASSERT_TRUE(final.empirical->dataset_fingerprint != tuning.empirical->dataset_fingerprint);
     ASSERT_TRUE(final.empirical->seed != tuning.empirical->seed);
     ASSERT_FALSE(restarted.step(t.root, t.id, 3).ok());
@@ -98,4 +113,39 @@ TEST(research_empirical_rejects_changed_evaluator_and_damaged_evidence) {
     std::ofstream(clean.root / clean.id / "tuning.json") << "{}";
     ASSERT_FALSE(clean.experiment.step(clean.root, clean.id, 1).ok());
     ASSERT_EQ(res::AttemptLedger(clean.root).scan(clean.id).records.size(), 1u);
+}
+
+TEST(research_empirical_reservation_survives_crash_without_replay) {
+    Trial t;
+    auto c = t.experiment.charter(t.id);
+    ASSERT_TRUE(t.service.start(c).ok());
+    ASSERT_FALSE(t.experiment.step(t.root, t.id, 0).ok());
+    ASSERT_TRUE(t.service.approve(t.id, {1, res::charter_digest(c)}).ok());
+    ASSERT_TRUE(t.service.adopt_plan(t.id, t.experiment.plan(), 0).ok());
+    ASSERT_TRUE(t.service.start_execution(t.id).ok());
+    auto stored = t.service.load(t.id);
+    ASSERT_TRUE(stored.session.has_value());
+    res::AttemptLedger attempts(t.root);
+    ASSERT_TRUE(
+        attempts.reserve(*stored.session, {t.id, "tuning", "tuning", 1, 0, "fixture"}, {}, 0).ok());
+    ASSERT_FALSE(t.experiment.step(t.root, t.id, 1).ok());
+    ASSERT_EQ(attempts.scan(t.id).records.size(), 1u);
+    ASSERT_EQ(res::EvidenceLedger(t.root).recent(t.id, 1).total, 0u);
+}
+
+TEST(research_empirical_reproduces_selection_across_independent_stores) {
+    Trial a, b;
+    for (auto* trial : {&a, &b}) {
+        trial->experiment = res::ThresholdExperiment(40, 50);
+        ASSERT_TRUE(trial->begin(trial->experiment.charter(trial->id)));
+        ASSERT_TRUE(trial->experiment.step(trial->root, trial->id, 0).ok());
+        ASSERT_TRUE(trial->experiment.step(trial->root, trial->id, 1).ok());
+    }
+    ASSERT_EQ(a.record("tuning").excerpt, b.record("tuning").excerpt);
+    ASSERT_EQ(a.record("holdout").excerpt, b.record("holdout").excerpt);
+    auto report = json::parse(a.record("tuning").excerpt);
+    ASSERT_TRUE(report["selected"] == 50);
+    ASSERT_TRUE(report["runs"][0]["class"] == "improvement");
+    for (const auto& pair : report["runs"][1]["pairs"])
+        ASSERT_TRUE(pair["candidate"] == 100);
 }

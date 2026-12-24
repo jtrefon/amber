@@ -1,0 +1,278 @@
+#include "plugins/research/research_empirical.h"
+#include "agent/sha256.h"
+#include "plugins/research/research_service.h"
+
+#include <sys/utsname.h>
+
+#include <algorithm>
+#include <vector>
+#include <nlohmann/json.hpp>
+
+namespace agent::plugins::research {
+namespace {
+using Json = nlohmann::json;
+using Seeds = std::array<std::uint32_t, 3>;
+constexpr Seeds kTune{17, 29, 43};
+constexpr Seeds kFinal{101, 127, 149};
+constexpr int kBaseline = 30;
+constexpr char kEvaluator[] = "threshold-accuracy-v1";
+
+// This scratch target is data only. There is no candidate callback or path.
+// Labels, scores and the split are computed exclusively by the evaluator.
+struct Classifier {
+    int threshold;
+    bool predict(int input) const { return input >= threshold; }
+};
+
+struct Split {
+    Seeds seeds;
+    std::array<std::array<int, 100>, 3> samples{};
+    std::string fingerprint;
+};
+
+Split dataset(const Seeds& seeds) {
+    Split data{seeds, {}, {}};
+    for (size_t i = 0; i < seeds.size(); ++i) {
+        auto state = seeds[i];
+        for (auto& sample : data.samples[i]) {
+            state = state * 1664525u + 1013904223u;
+            sample = static_cast<int>((state >> 8) % 100);
+        }
+    }
+    data.fingerprint = agent::sha256_hex(Json{seeds, data.samples, "label=x>=50"}.dump());
+    return data;
+}
+
+int accuracy(Classifier target, const std::array<int, 100>& samples) {
+    return static_cast<int>(std::count_if(samples.begin(), samples.end(), [target](int x) {
+        return target.predict(x) == (x >= 50);
+    }));
+}
+
+struct Run {
+    Json record;
+    int gain = 0;
+    int low = 101;
+    int high = -101;
+};
+
+Run measure(const Split& data, int threshold) {
+    Run run;
+    run.record = {{"threshold", threshold},
+                  {"diff", "-threshold=30\n+threshold=" + std::to_string(threshold)},
+                  {"class", "invalid"},
+                  {"pairs", Json::array()}};
+    if (threshold < 0 || threshold > 99) {
+        run.record["reason"] = "threshold outside 0..99";
+        return run;
+    }
+    for (size_t i = 0; i < data.seeds.size(); ++i) {
+        const int baseline = accuracy({kBaseline}, data.samples[i]);
+        const int score = accuracy({threshold}, data.samples[i]);
+        const int delta = score - baseline;
+        run.record["pairs"].push_back(
+            {{"seed", data.seeds[i]}, {"baseline", baseline}, {"candidate", score}});
+        run.low = std::min(run.low, delta);
+        run.high = std::max(run.high, delta);
+        run.gain += delta;
+    }
+    run.record["delta_range"] = {run.low, run.high};
+    run.record["class"] = "inconclusive";
+    if (classify_measurement(0, run.low, 1, true) == MeasurementClass::Improvement)
+        run.record["class"] = "improvement";
+    if (classify_measurement(0, run.high, 1, true) == MeasurementClass::Regression)
+        run.record["class"] = "regression";
+    return run;
+}
+
+struct Report {
+    Json runs = Json::array();
+    std::optional<int> selected;
+    int best_gain = 0;
+};
+
+Report compare(const Split& data, const std::vector<int>& candidates) {
+    Report report;
+    for (int threshold : candidates) {
+        Run run = measure(data, threshold);
+        if (run.record["class"] == "improvement" && run.gain > report.best_gain) {
+            report.selected = threshold;
+            report.best_gain = run.gain;
+        }
+        report.runs.push_back(std::move(run.record));
+    }
+    return report;
+}
+
+std::string environment() {
+    struct utsname host {};
+    if (::uname(&host) != 0)
+        return "unknown hardware; integer fixture";
+    return std::string(host.sysname) + " " + host.release + " " + host.machine;
+}
+
+EvidenceRecord evidence(const ResearchCharter& charter, const Split& split, const Report& report,
+                        const std::string& stage) {
+    EvidenceRecord out;
+    out.id = out.attempt_id = out.leg_id = stage;
+    out.research_id = charter.id;
+    out.charter_revision = charter.revision;
+    out.kind = EvidenceKind::Measurement;
+    out.provenance = stage + ".json";
+    out.locator = "runs";
+    out.quality = "Synthetic paired accuracy per 100. Human review required.";
+    out.uncertainty = "Observed min/max paired gain over three seeds, no population claim.";
+    out.source_independent = false;
+    EmpiricalRecord protocol;
+    protocol.evaluator_id = kEvaluator;
+    protocol.baseline_revision = agent::sha256_hex(charter.baseline);
+    protocol.config_digest = charter_binding_sha256(charter);
+    Json revisions = Json::array();
+    for (const auto& run : report.runs)
+        revisions.push_back(run.at("diff"));
+    protocol.candidate_revision = agent::sha256_hex(revisions.dump());
+    protocol.dataset_split = stage;
+    protocol.dataset_fingerprint = split.fingerprint;
+    protocol.seed = Json(split.seeds).dump();
+    protocol.environment = environment();
+    protocol.token_count = 0;
+    out.empirical = protocol;
+    Json body = {{"protocol", protocol.config_digest},
+                 {"dataset", split.fingerprint},
+                 {"split", stage},
+                 {"runs", report.runs},
+                 {"metric", "correct per 100"},
+                 {"acceptance", "gain >1 on every seed"},
+                 {"review", "human"}};
+    if (report.selected)
+        body["selected"] = *report.selected;
+    out.excerpt = body.dump();
+    out.content_sha256 = agent::sha256_hex(out.excerpt);
+    return out;
+}
+
+bool completed_tuning(const AttemptScan& scan) {
+    if (scan.records.size() != 1 || scan.unreadable)
+        return false;
+    const AttemptRecord& row = scan.records.front();
+    return row.attempt_id == "tuning" && row.leg_id == "tuning" && row.settled &&
+           row.outcome == AttemptOutcome::Succeeded && row.charter_revision == 1;
+}
+
+DomainResult admit(const ResearchSession& session, const ResearchCharter& expected,
+                   std::optional<std::uint64_t> elapsed_seconds) {
+    if (!(session.charter() == expected) || !(session.plan() == ThresholdExperiment::plan()))
+        return DomainResult::stale("empirical protocol changed");
+    if (session.phase() != ResearchPhase::Execute || !session.approval())
+        return DomainResult::refused("experiment requires approved execution");
+    if (!elapsed_seconds || *elapsed_seconds >= session.charter().limits.wall_seconds)
+        return DomainResult::refused("experiment has no remaining time");
+    return {};
+}
+
+bool matches_protocol(const EmpiricalRecord& actual, const EmpiricalRecord& expected) {
+    return actual.baseline_revision == expected.baseline_revision &&
+           actual.candidate_revision == expected.candidate_revision &&
+           actual.dataset_split == "tuning" && actual.seed == expected.seed &&
+           actual.token_count == expected.token_count &&
+           actual.config_digest == expected.config_digest &&
+           actual.dataset_fingerprint == expected.dataset_fingerprint &&
+           actual.evaluator_id == kEvaluator;
+}
+
+// Recompute selection solely from frozen tuning inputs. Never accept a score
+// or a winner supplied by a caller, even in a structurally valid evidence file.
+std::optional<int> frozen_winner(const EvidenceLedger& ledger, const ResearchCharter& charter,
+                                 const std::array<int, 2>& candidates) {
+    EvidenceRecord saved;
+    if (!ledger.get(charter.id, "tuning", saved).ok() || !saved.empirical)
+        return std::nullopt;
+    const Split data = dataset(kTune);
+    const Report report = compare(data, {candidates[0], candidates[1]});
+    const auto expected = evidence(charter, data, report, "tuning");
+    if (!expected.empirical || saved.kind != expected.kind || saved.access != expected.access ||
+        saved.charter_revision != charter.revision || saved.leg_id != expected.leg_id ||
+        saved.attempt_id != expected.attempt_id || saved.provenance != expected.provenance ||
+        saved.excerpt != expected.excerpt || saved.content_sha256 != expected.content_sha256 ||
+        !matches_protocol(*saved.empirical, *expected.empirical))
+        return std::nullopt;
+    return report.selected;
+}
+
+DomainResult finish(const AttemptLedger& attempts, const EvidenceLedger& ledger,
+                    const EvidenceRecord& record) {
+    const auto saved = ledger.put(record);
+    AttemptAccounting accounting;
+    accounting.usage_known = true;
+    accounting.retryable = false;
+    accounting.reason = saved.reason;
+    if (saved.ok())
+        accounting.artifact_path = record.provenance;
+    auto outcome = saved.ok() ? AttemptOutcome::Succeeded : AttemptOutcome::Failed;
+    auto settled =
+        attempts.settle_attempt(record.research_id, record.attempt_id, outcome, accounting);
+    return settled.ok() ? saved : settled;
+}
+} // namespace
+
+ResearchCharter ThresholdExperiment::charter(const std::string& id) const {
+    ResearchCharter c;
+    c.id = id;
+    c.question = "Can either approved threshold improve accuracy?";
+    c.objective = "Maximize correct classifications per 100.";
+    c.scope = "In-memory classifier, threshold only (0..99): " + Json(thresholds_).dump();
+    c.methodology =
+        "Paired seeds 17,29,43 then 101,127,149. All deltas >1 or all <-1, else inconclusive.";
+    c.evidence_inclusion = "Record paired scores, range, revisions and invalid attempts.";
+    c.evidence_exclusion = "No candidate-supplied scores or holdout feedback during selection.";
+    c.stopping_criteria =
+        "One tuning round. Highest improving sum, first on ties. One final holdout. Human review.";
+    c.evaluator = kEvaluator;
+    c.baseline = "threshold=30";
+    c.deliverables = {"Matched tuning evidence and, if eligible, one holdout report."};
+    c.limits = {2, 1, 60, 1, 65536};
+    return c;
+}
+
+ResearchPlan ThresholdExperiment::plan() {
+    return {1, 1, {{"tuning", {}, kEvaluator}, {"holdout", {"tuning"}, kEvaluator}}};
+}
+
+DomainResult ThresholdExperiment::step(const std::filesystem::path& root, const std::string& id,
+                                       std::optional<std::uint64_t> elapsed_seconds) const {
+    auto stored = ResearchService(root).load(id);
+    if (!stored.session)
+        return stored.result;
+    const auto& session = *stored.session;
+    auto admitted = admit(session, charter(id), elapsed_seconds);
+    if (!admitted.ok())
+        return admitted;
+    AttemptLedger attempts(root);
+    EvidenceLedger ledger(root);
+    const auto scan = attempts.scan(id);
+    const bool final = !scan.records.empty();
+    std::vector<int> candidates{thresholds_[0], thresholds_[1]};
+    std::vector<std::string> completed;
+    std::error_code ec;
+    const auto target = root / id / (final ? "holdout.json" : "tuning.json");
+    if (std::filesystem::symlink_status(target, ec).type() != std::filesystem::file_type::not_found)
+        return DomainResult::refused("evidence already exists or is inaccessible");
+    if (scan.unreadable || (final && !completed_tuning(scan)))
+        return DomainResult::refused("attempt already reserved or unusable");
+    if (final) {
+        auto selected = frozen_winner(ledger, session.charter(), thresholds_);
+        if (!selected)
+            return DomainResult::refused("no verified improvement for holdout");
+        candidates = {*selected};
+        completed.emplace_back("tuning");
+    }
+    const std::string stage = final ? "holdout" : "tuning";
+    AttemptIntent intent{id, stage, stage, 1, 0, "fixture"};
+    auto reserved = attempts.reserve(session, intent, completed, elapsed_seconds);
+    if (!reserved.ok())
+        return reserved;
+    const auto data = dataset(final ? kFinal : kTune);
+    return finish(attempts, ledger,
+                  evidence(session.charter(), data, compare(data, candidates), stage));
+}
+} // namespace agent::plugins::research
