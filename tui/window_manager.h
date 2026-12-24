@@ -1,6 +1,7 @@
 #ifndef AMBER_TUI_WINDOW_MANAGER_H
 #define AMBER_TUI_WINDOW_MANAGER_H
 
+#include <chrono>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -33,6 +34,8 @@ public:
                                            const std::string& title);
     // Close a viewer; focus returns to the last chat window when it was active.
     bool close_resource_window(const std::string& kind, const std::string& id);
+    void finish_viewer(const std::string& kind, const std::string& id);
+    void tick_viewers(std::chrono::steady_clock::time_point now);
     bool focus_resource(const std::string& kind, const std::string& id);
     Window& open_welcome_window();
     // Attach the window's owner, shaping queue, policy and observability after

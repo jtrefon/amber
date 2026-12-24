@@ -2197,7 +2197,7 @@ TEST(auto_attach_plan_does_not_reopen_attached_work) {
     ASSERT(tui::plan_auto_attach("jobs", {running}, {}, attached, none).empty());
 }
 
-TEST(auto_attach_plan_forgets_a_focused_viewer_and_closes_an_unfocused_one) {
+TEST(auto_attach_plan_reviews_finished_jobs_regardless_of_prior_focus) {
     agent::JobInfo done;
     done.id = "1";
     done.state = agent::JobState::Done;
@@ -2206,10 +2206,10 @@ TEST(auto_attach_plan_forgets_a_focused_viewer_and_closes_an_unfocused_one) {
     const auto unfocused = [](const std::string&, const std::string&) { return false; };
     const auto kept = tui::plan_auto_attach("jobs", {done}, {}, attached, focused);
     ASSERT_EQ(kept.size(), 1u);
-    ASSERT(kept[0].action == tui::AutoAttachStep::Action::Forget);
+    ASSERT(kept[0].action == tui::AutoAttachStep::Action::Review);
     const auto closed = tui::plan_auto_attach("jobs", {done}, {}, attached, unfocused);
     ASSERT_EQ(closed.size(), 1u);
-    ASSERT(closed[0].action == tui::AutoAttachStep::Action::Close);
+    ASSERT(closed[0].action == tui::AutoAttachStep::Action::Review);
 }
 
 TEST(auto_attach_plan_ignores_terminal_work_it_never_opened) {
@@ -2245,6 +2245,39 @@ TEST(window_manager_creates_and_focuses_resource_viewers) {
     ASSERT_EQ(wm.count(), 1u);
     ASSERT(wm.focus_resource("job", "3"));
     ASSERT(!wm.focus_resource("job", "4"));
+}
+
+TEST(window_manager_expires_only_unfocused_automatic_viewers) {
+    using namespace std::chrono;
+    agent::Config cfg;
+    agent::ToolRegistry reg;
+    tui::WindowManager wm(cfg, reg);
+    wm.new_window("first");
+    wm.new_background_resource_window("job", "7", "job");
+    auto& agent_tab = wm.new_background_resource_window("agent", "a", "worker");
+    auto& manual = wm.new_resource_window("agent", "a", "manual");
+    auto& chat = wm.new_window("last");
+    const auto now = steady_clock::time_point{};
+    wm.finish_viewer("job", "7");
+    wm.finish_viewer("agent", "a");
+    wm.tick_viewers(now);
+    wm.tick_viewers(now + seconds(9));
+    ASSERT_EQ(agent_tab.review_seconds, 1);
+    ASSERT(wm.focus_resource("agent", "a"));
+    wm.tick_viewers(now + seconds(30));
+    ASSERT_EQ(wm.count(), 4u);
+    ASSERT(&wm.win() == &agent_tab);
+    ASSERT_EQ(agent_tab.review_seconds, 0);
+    wm.set_active(3);
+    wm.tick_viewers(now + seconds(31));
+    ASSERT_EQ(agent_tab.review_seconds, 10);
+    wm.tick_viewers(now + seconds(41));
+    ASSERT_EQ(wm.count(), 3u);
+    ASSERT(&wm.win() == &chat);
+    ASSERT(wm.focus_resource("agent", "a"));
+    ASSERT(&wm.win() == &manual);
+    ASSERT(wm.close_resource_window("agent", "a"));
+    ASSERT(&wm.win() == &chat);
 }
 
 TEST(window_manager_background_resource_does_not_steal_focus) {

@@ -122,4 +122,8 @@ No action silently kills work by closing its view.
   agent event.
 - **WS-09** `work.auto_attach` still opens viewers for newly running jobs and
   sub-agents without moving focus; the task inventory is the status/board
-  source, not a second wake path.
+  source. Finished automatic job and agent tabs count down for ten seconds
+  before closing. Alt+number keeps the selected tab open while you read it.
+  Leaving the tab starts a fresh ten seconds. An explicit `/window attach`
+  keeps the viewer open. Closing a viewer preserves task output and history.
+  Watch viewers retain their existing focus policy.

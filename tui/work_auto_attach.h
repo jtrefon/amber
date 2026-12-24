@@ -14,7 +14,7 @@ namespace tui {
 // One change the tick should apply: open a background viewer for newly running
 // work, or close the viewer of work that reached a terminal state.
 struct AutoAttachStep {
-    enum class Action { Open, Close, Forget };
+    enum class Action { Open, Close, Forget, Review };
     Action action = Action::Open;
     std::string kind; // "job" | "agent" | "watch"
     std::string id;
@@ -24,7 +24,7 @@ struct AutoAttachStep {
 
 // Pure decision table for `work.auto_attach`:
 //   - newly running work opens one background viewer;
-//   - terminal work drops its bookkeeping; it closes the viewer only when the
+//   - terminal jobs and agents enter timed review. A watch closes only when the
 //     user never looked at it (`ever_focused`), otherwise it is left standing
 //     with the final output.
 // Focus is never part of a step, by construction.
