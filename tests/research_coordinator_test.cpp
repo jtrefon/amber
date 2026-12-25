@@ -2919,3 +2919,22 @@ TEST(research_observation_requires_unprivileged_read_tool) {
     ASSERT_FALSE(permits_observation(ProbeWriteTool{}, agent::json::object()));
     ASSERT_EQ(ran.load(), 0);
 }
+
+TEST(research_attempt_rejects_symlinked_reservation_and_study_directory) {
+    HostAdmissionWorkspace workspace;
+    auto session=executing_fixture();
+    ASSERT_TRUE(session.has_value());
+    auto intent=host_intent("leg-baseline","attempt-1");
+    AttemptLedger ledger(workspace.dir);
+    ASSERT_TRUE(ledger.reserve(*session,intent,{},0).ok());
+    auto study=workspace.dir/intent.research_id;
+    auto path=study/"attempts"/"attempt-1.json";
+    fs::rename(path,workspace.dir/"original");
+    fs::create_symlink(workspace.dir/"original",path);
+    ASSERT_TRUE(ledger.scan(intent.research_id).unreadable>0);
+    fs::remove(path);
+    fs::rename(workspace.dir/"original",path);
+    fs::rename(study,workspace.dir/"moved");
+    fs::create_directory_symlink(workspace.dir/"moved",study);
+    ASSERT_FALSE(ledger.time_available(*session));
+}
