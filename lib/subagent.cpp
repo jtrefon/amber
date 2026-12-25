@@ -242,6 +242,7 @@ std::string SubAgentExecutor::create_worker_record(const SpawnRequest& request,
     record.label =
         clip(request.label.empty() ? head_of(request.goal, 80) : request.label, kLabelCap);
     record.goal = request.goal;
+    record.correlation_id = request.correlation_id;
     record.cwd = owner.worktree.empty() ? owner.project_root : owner.worktree;
     record.notify = TaskNotify::Auto;
     return tasks_->create(std::move(record), &err);

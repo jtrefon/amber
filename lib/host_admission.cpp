@@ -126,6 +126,7 @@ HostAdmissionResult HostAdmission::submit(const HostWorkRequest& request) {
     if (!allowed.accepted)
         return allowed;
     SpawnRequest spawn;
+    spawn.correlation_id = request.correlation_id;
     spawn.goal = request.goal;
     spawn.context = request.context;
     spawn.expect = request.expect;
@@ -162,6 +163,7 @@ HostWorkSnapshot HostAdmission::snapshot(const std::string& task_id,
         return out;
     out.found = true;
     out.task_id = record->id;
+    out.correlation_id = record->correlation_id;
     out.owner_id = record->owner.owner_id;
     out.state = host_state_of(record->state);
     out.prompt_tokens = record->prompt_tokens;

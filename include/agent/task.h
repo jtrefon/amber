@@ -79,6 +79,7 @@ struct TaskRecord {
     long prompt_tokens = 0;
     long completion_tokens = 0;
     bool usage_measured = false;
+    std::string correlation_id = {};
 };
 
 // Injected at construction; v1 has no config keys for these.
@@ -206,7 +207,7 @@ private:
     EventKind transition_locked(Entry& entry, TaskState to, EventKind event) noexcept;
     // The newest snapshot of `id`, saved under store_mtx_. Never called while
     // mtx_ is held: save() is I/O and must not block a reader or a transition.
-    void persist(const std::string& id);
+    bool persist(const std::string& id);
 
     mutable std::mutex mtx_;
     mutable std::condition_variable cv_;

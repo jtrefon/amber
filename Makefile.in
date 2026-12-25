@@ -360,9 +360,13 @@ UNITTEST_OBJ = $(BUILD_DIR)/tests/run_tests.o \
               $(BUILD_DIR)/plugins/research/research_ledger.o \
               $(BUILD_DIR)/plugins/research/research_files.o \
               $(BUILD_DIR)/plugins/research/research_coordinator.o \
+              $(BUILD_DIR)/plugins/research/research_empirical.o \
+              $(BUILD_DIR)/plugins/research/research_observation.o \
+              $(BUILD_DIR)/plugins/research/research_sources.o \
               $(BUILD_DIR)/plugins/research/research_view.o \
               $(BUILD_DIR)/plugins/research/research_consultation.o \
               $(BUILD_DIR)/plugins/research/research_service.o \
+              $(BUILD_DIR)/plugins/research/research_review.o \
               $(BUILD_DIR)/plugins/research/research_host.o \
               $(BUILD_DIR)/plugins/research/research_commands.o \
               $(BUILD_DIR)/plugins/research/research_plugin.o \
@@ -446,6 +450,8 @@ $(BUILD_DIR)/tests/capability_snapshot_test.o \
 $(BUILD_DIR)/tests/research_domain_test.o \
 $(BUILD_DIR)/tests/research_evidence_test.o \
 $(BUILD_DIR)/tests/research_coordinator_test.o \
+$(BUILD_DIR)/tests/research_empirical_test.o \
+$(BUILD_DIR)/tests/research_observation_test.o \
 $(BUILD_DIR)/tests/research_view_test.o \
 $(BUILD_DIR)/tests/research_consultation_test.o \
 $(BUILD_DIR)/tests/research_service_test.o \

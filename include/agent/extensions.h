@@ -383,6 +383,7 @@ struct HostWorkSnapshot {
     std::int64_t ended_ms = 0;
 
     bool terminal() const noexcept;
+    std::string correlation_id = {};
 };
 
 enum class HostCancelOutcome : std::uint8_t {

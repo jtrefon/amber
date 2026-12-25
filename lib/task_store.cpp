@@ -110,6 +110,7 @@ nlohmann::json to_json(const TaskRecord& record) {
                   {"worktree", record.owner.worktree}};
     j["command"] = record.command;
     j["goal"] = record.goal;
+    j["correlation_id"] = record.correlation_id;
     j["cwd"] = record.cwd;
     j["created_ms"] = record.created_ms;
     j["started_ms"] = record.started_ms;
@@ -166,6 +167,7 @@ std::optional<TaskRecord> from_json(const nlohmann::json& j) {
     read_owner(j, record.owner);
     record.command = j.value("command", std::string());
     record.goal = j.value("goal", std::string());
+    record.correlation_id = j.value("correlation_id", std::string());
     record.cwd = j.value("cwd", std::string());
     record.created_ms = j.value("created_ms", 0LL);
     record.started_ms = j.value("started_ms", 0LL);

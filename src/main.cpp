@@ -583,6 +583,7 @@ struct CliHost {
     agent::PluginRuntime plugin_runtime;
     // Declared before the job service so a completion sink can finish its task
     // while the jobs are still being torn down.
+    agent::TaskStore task_store{agent::Workspace::state_dir(), agent::cache_dir()};
     agent::TaskService tasks;
     agent::JobService jobs;
     agent::TodoStore todos;
@@ -619,6 +620,9 @@ struct CliHost {
         subagents.set_max(cfg.subagent_max);
         subagents.set_tasks(&tasks);
         subagents.set_artifact_root(agent::task_artifacts_dir(agent::cache_dir()));
+        // Restore before plugins reconcile in bind_services().
+        tasks.attach_store(&task_store);
+        tasks.restore_from_store();
         admission.attach(tasks, subagents, registry);
     }
 };
@@ -923,12 +927,10 @@ std::int64_t wall_now_ms() {
         .count();
 }
 
-// Attach the durable inventory, restore the previous process's records, prune,
+// The inventory was restored before plugin activation. Prune records,
 // and seed the inbox. The watch producer is acked through the same hook the TUI
 // uses, so a completion is delivered once and its journal agrees.
 void restore_cli_tasks(CliHost& host, agent::TaskStore& store, agent::TaskInbox& inbox) {
-    host.tasks.attach_store(&store);
-    host.tasks.restore_from_store();
     store.prune(wall_now_ms());
     if (auto* watch =
             dynamic_cast<agent::plugins::WatchPlugin*>(host.plugin_runtime.find("watch"))) {
@@ -1010,13 +1012,8 @@ int finish_cli_run(CliHost& host, agent::Config& cfg, agent::Agent& agent, agent
 int run_agent_turn(agent::Config& cfg, CliHost& host, const agent::AgentHooks& hooks,
                    const std::vector<std::string>& prompts, const CliArgs& args,
                    RunTelemetry* telemetry) {
-    // The headless restart contract. The store is local to the run: a one-shot
-    // process attaches it, restores the previous inventory, and marks what is
-    // still running on the way out. A hermetic host attaches no store, so bench
-    // and probe runs write nothing.
-    agent::TaskStore store(agent::Workspace::state_dir(), agent::cache_dir());
     agent::TaskInbox inbox(host.plugin_runtime.events(), host.tasks);
-    restore_cli_tasks(host, store, inbox);
+    restore_cli_tasks(host, host.task_store, inbox);
     try {
         agent::Agent agent(cfg, host.registry, hooks, take_cli_deps(host));
         agent.policy().init(agent::Workspace::policy_path());

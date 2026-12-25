@@ -1,4 +1,5 @@
 #include "plugins/research/research_ledger.h"
+#include <limits>
 
 #include "agent/private_file.h"
 #include "agent/sha256.h"
@@ -350,17 +351,29 @@ std::string earlier_copy(const std::vector<EvidenceRecord>& records, const Evide
 
 } // namespace
 
+std::string evidence_digest(const EvidenceRecord& record) {
+    return agent::sha256_hex(encode_record(record).dump());
+}
+
 EvidenceLedger::EvidenceLedger(fs::path root) : root_(std::move(root)) {}
 
 DomainResult EvidenceLedger::put(const EvidenceRecord& record) const {
+    return put(record, std::numeric_limits<std::uint64_t>::max());
+}
+
+DomainResult EvidenceLedger::put(const EvidenceRecord& record, std::uint64_t budget) const {
     DomainResult valid = validate_evidence(record);
     if (!valid.ok())
         return valid;
     const fs::path path = root_ / std::string(record.research_id) / (record.id + ".json");
-    const bool directory = agent::ensure_private_dir((root_ / record.research_id).string());
+    const auto dir = path.parent_path();
+    const bool directory = agent::ensure_private_dir(dir.string());
     if (!directory)
         return DomainResult::refused("evidence directory could not be created");
     const std::string bytes = envelope(record);
+    if (budget != std::numeric_limits<std::uint64_t>::max() &&
+        !fits_storage(dir, budget, bytes.size()))
+        return DomainResult::refused("evidence exceeds research storage budget");
     const bool stored = commit_exclusive(path, bytes);
     if (!stored)
         return DomainResult::refused("evidence id is already stored");

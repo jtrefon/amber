@@ -653,6 +653,15 @@ DomainResult ResearchSession::interrupt(const std::string& reason) {
     return DomainResult::refused("research in this state has no interruption point");
 }
 
+DomainResult ResearchSession::complete(const std::string& conclusion) {
+    if (is_blank(conclusion) || conclusion.size() > kMaxReasonBytes)
+        return DomainResult::invalid("conclusion is empty or too long");
+    auto result = complete();
+    if (result.ok())
+        outcome_reason_ = conclusion;
+    return result;
+}
+
 DomainResult ResearchSession::complete() {
     if (terminal())
         return DomainResult::refused("research is in a terminal state");

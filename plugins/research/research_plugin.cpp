@@ -98,7 +98,7 @@ research::HostLaunchContext ResearchPlugin::launch_context() const {
     const std::size_t raw_tokens = cfg ? cfg->max_tokens : 0;
     const std::uint64_t max_tokens = raw_tokens > 0 ? static_cast<std::uint64_t>(raw_tokens) : 1;
     context.token_reserve = max_tokens * static_cast<std::uint64_t>(context.max_turns);
-    context.elapsed_seconds = 0;
+    // The coordinator independently checks the persisted study clock.
     context.owner_closed = !admission_open_ || owner_closed(context.owner_id);
     return context;
 }
@@ -146,7 +146,7 @@ void ResearchPlugin::close_owner(const std::string& owner_id) {
     if (!owner_closed(owner_id))
         closed_owners_.push_back(owner_id);
     (void)research::ResearchHostEngine(effective_root()).close_owner(owner_id, current_port());
-    active_work_ = false;
+    active_work_ = research::ResearchHostEngine(effective_root()).open_attempts() > 0;
     refresh();
 }
 

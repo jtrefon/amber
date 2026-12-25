@@ -115,6 +115,7 @@ struct AttemptRecord {
     std::uint64_t completion_tokens = 0;
     std::string artifact_path;
     std::string reason;
+    std::string summary = {};
 };
 
 // A full, deterministic read of one research record's attempts, ordered by
@@ -129,11 +130,12 @@ class AttemptLedger {
 public:
     explicit AttemptLedger(std::filesystem::path root);
 
+    DomainResult start_budget(const ResearchSession& session) const;
+    bool time_available(const ResearchSession& session) const;
     AttemptScan scan(std::string_view research_id) const;
 
     // elapsed_seconds is the caller's measured time and is always supplied:
-    // an empty value is unknown and is refused; the ledger does not read a clock
-    // and does not assume zero, so there is no default to fall back to.
+    // unknown values are refused. The durable wall clock is checked as well.
     DomainResult reserve(const ResearchSession& session, const AttemptIntent& intent,
                          const std::vector<std::string>& completed_legs,
                          std::optional<std::uint64_t> elapsed_seconds) const;

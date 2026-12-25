@@ -41,10 +41,28 @@ std::string prompt_context(const ResearchCharter& charter, const ResearchLeg& le
     return clip(std::move(out), kContextCap);
 }
 
+std::string correlation(const std::string& id, const std::string& leg, const std::string& attempt,
+                        std::uint32_t revision) {
+    return id + ":" + leg + ":" + attempt + ":" + std::to_string(revision);
+}
+
+bool valid_usage(const HostWorkSnapshot& snapshot) {
+    return snapshot.usage_measured && snapshot.prompt_tokens >= 0 &&
+           snapshot.completion_tokens >= 0;
+}
+
+bool matches_task(const AttemptBinding& binding, const HostWorkSnapshot& snapshot) {
+    const auto expected = correlation(binding.research_id, binding.leg_id, binding.attempt_id,
+                                      binding.charter_revision);
+    return snapshot.found && snapshot.task_id == binding.task_id &&
+           snapshot.owner_id == binding.owner_id && snapshot.correlation_id == expected;
+}
+
 HostWorkRequest work_request(const ResearchSession& session, const ResearchLeg& leg,
                              const std::string& attempt_id, const HostLaunchContext& context) {
     HostWorkRequest request;
-    request.correlation_id = session.charter().id + ":" + leg.id + ":" + attempt_id;
+    request.correlation_id =
+        correlation(session.charter().id, leg.id, attempt_id, session.charter().revision);
     request.owner_id = context.owner_id;
     request.project_root = context.project_root;
     request.worktree = context.worktree;
@@ -57,10 +75,11 @@ HostWorkRequest work_request(const ResearchSession& session, const ResearchLeg& 
     return request;
 }
 
-std::vector<std::string> completed_legs(const AttemptScan& scan) {
+std::vector<std::string> completed_legs(const AttemptScan& scan, std::uint32_t revision) {
     std::vector<std::string> done;
     for (const AttemptRecord& record : scan.records) {
-        if (!record.settled || record.outcome != AttemptOutcome::Succeeded)
+        if (record.charter_revision != revision || !record.settled ||
+            record.outcome != AttemptOutcome::Succeeded)
             continue;
         if (std::find(done.begin(), done.end(), record.leg_id) == done.end())
             done.push_back(record.leg_id);
@@ -122,8 +141,8 @@ DomainResult settle_snapshot(const AttemptLedger& ledger, const std::string& res
     const AttemptOutcome outcome = outcome_of(snapshot.state, retryable);
     AttemptAccounting accounting;
     accounting.task_id = binding.task_id;
-    accounting.usage_known = snapshot.usage_measured;
-    if (snapshot.usage_measured) {
+    accounting.usage_known = valid_usage(snapshot);
+    if (accounting.usage_known) {
         const long prompt = std::max(0L, snapshot.prompt_tokens);
         const long completion = std::max(0L, snapshot.completion_tokens);
         accounting.prompt_tokens = static_cast<std::uint64_t>(prompt);
@@ -157,6 +176,20 @@ AttemptReservation reservation_of_record(const std::string& research_id,
     return reservation;
 }
 
+DomainResult stop_one(const fs::path& root, const std::string& research_id,
+                      const AttemptReservation& reservation, const std::string& reason,
+                      agent::HostAdmissionPort* port);
+
+bool spent_reservation(const HostWorkSnapshot& snapshot, std::uint64_t reserve) {
+    if (!snapshot.usage_measured)
+        return false;
+    if (!valid_usage(snapshot))
+        return true;
+    const auto prompt = static_cast<std::uint64_t>(snapshot.prompt_tokens);
+    return prompt >= reserve ||
+           static_cast<std::uint64_t>(snapshot.completion_tokens) >= reserve - prompt;
+}
+
 DomainResult reconcile_one(const fs::path& root, const std::string& research_id,
                            std::uint32_t charter_revision, const std::string& attempt_id,
                            agent::HostAdmissionPort* port) {
@@ -182,12 +215,15 @@ DomainResult reconcile_one(const fs::path& root, const std::string& research_id,
         return settle_unknown(ledger, research_id, attempt_id, binding->task_id,
                               "host admission is unavailable");
     const agent::HostWorkSnapshot snapshot = port->snapshot(binding->task_id, binding->owner_id);
-    if (!snapshot.found || snapshot.owner_id != binding->owner_id)
+    if (!matches_task(*binding, snapshot))
         return settle_unknown(ledger, research_id, attempt_id, binding->task_id,
                               "research task is missing or owned by another session");
-    if (!snapshot.terminal())
-        return DomainResult::accepted();
-    return settle_snapshot(ledger, research_id, *binding, snapshot);
+    if (snapshot.terminal())
+        return settle_snapshot(ledger, research_id, *binding, snapshot);
+    if (spent_reservation(snapshot, found->token_reserve))
+        return stop_one(root, research_id, reservation_of_record(research_id, *found),
+                        "worker token reservation exhausted", port);
+    return DomainResult::accepted();
 }
 
 AttemptAccounting cancelled_accounting(const AttemptBinding& binding,
@@ -197,10 +233,10 @@ AttemptAccounting cancelled_accounting(const AttemptBinding& binding,
     accounting.task_id = binding.task_id;
     accounting.retryable = true;
     accounting.reason = reason;
-    if (!after.found)
+    if (!matches_task(binding, after))
         return accounting;
-    accounting.usage_known = after.usage_measured;
-    if (after.usage_measured) {
+    accounting.usage_known = valid_usage(after);
+    if (accounting.usage_known) {
         accounting.prompt_tokens = static_cast<std::uint64_t>(std::max(0L, after.prompt_tokens));
         accounting.completion_tokens =
             static_cast<std::uint64_t>(std::max(0L, after.completion_tokens));
@@ -224,7 +260,7 @@ DomainResult stop_one(const fs::path& root, const std::string& research_id,
         return settle_unknown(ledger, research_id, attempt_id, binding->task_id,
                               reason + ": host admission is unavailable");
     const agent::HostWorkSnapshot snapshot = port->snapshot(binding->task_id, binding->owner_id);
-    if (!snapshot.found || snapshot.owner_id != binding->owner_id)
+    if (!matches_task(*binding, snapshot))
         return settle_unknown(ledger, research_id, attempt_id, binding->task_id,
                               reason + ": task is missing or owned by another session");
     if (snapshot.terminal())
@@ -257,6 +293,10 @@ const ResearchLeg* validate_launch(const ResearchSession& session, const std::st
                                    const agent::HostAdmissionPort* port, DomainResult& error) {
     if (!port) {
         error = DomainResult::unavailable("host admission is unavailable");
+        return nullptr;
+    }
+    if (!context.token_reserve) {
+        error = DomainResult::refused("host work requires a token reservation");
         return nullptr;
     }
     if (context.owner_closed) {
@@ -367,9 +407,13 @@ HostLaunchReport ResearchHostEngine::launch(const ResearchSession& session,
     }
     AttemptLedger ledger(root_);
     const AttemptScan scan = ledger.scan(session.charter().id);
+    if (scan.unreadable) {
+        report.result = DomainResult::refused("research attempt history is damaged");
+        return report;
+    }
     const DomainResult reserved =
         ledger.reserve(session, launch_intent(session, leg_id, attempt_id, context),
-                       completed_legs(scan), context.elapsed_seconds);
+                       completed_legs(scan, session.charter().revision), context.elapsed_seconds);
     if (!reserved.ok()) {
         report.result = reserved;
         return report;
@@ -385,6 +429,13 @@ HostLaunchReport ResearchHostEngine::launch(const ResearchSession& session,
 DomainResult ResearchHostEngine::reconcile_attempt(const ResearchSession& session,
                                                    std::string_view attempt_id,
                                                    agent::HostAdmissionPort* port) const {
+    AttemptLedger ledger(root_);
+    if (!ledger.time_available(session)) {
+        const auto row = ledger.reservation(session.charter().id, attempt_id);
+        if (row && !row->settled && row->intent.charter_revision == session.charter().revision)
+            return stop_one(root_, session.charter().id, *row, "wall budget unavailable or expired",
+                            port);
+    }
     return reconcile_one(root_, session.charter().id, session.charter().revision,
                          std::string(attempt_id), port);
 }
@@ -395,10 +446,9 @@ DomainResult ResearchHostEngine::reconcile_all(agent::HostAdmissionPort* port) c
         AttemptLedger ledger(root_);
         const StoredResearch stored = store.load(research_id);
         if (stored.session.has_value()) {
-            const std::uint32_t revision = stored.session->charter().revision;
             for (const AttemptReservation& reservation : ledger.open(research_id)) {
-                const DomainResult result = reconcile_one(root_, research_id, revision,
-                                                          reservation.intent.attempt_id, port);
+                const DomainResult result =
+                    reconcile_attempt(*stored.session, reservation.intent.attempt_id, port);
                 if (!result.ok())
                     return result;
             }
