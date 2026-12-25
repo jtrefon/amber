@@ -193,3 +193,53 @@ TEST(research_cli_propose_and_decide) {
                   temp.root, out),
               3);
 }
+
+TEST(research_cli_rejects_bad_inputs_and_preserves_existing_output) {
+    TempRoot t;
+    std::string out;
+    ASSERT_EQ(run({"help"}, t.root, out), 0);
+    ASSERT_TRUE(out.find("--allow-local") != std::string::npos);
+    ASSERT_EQ(run({}, t.root, out), 2);
+    ASSERT_EQ(run({"status", "--json-out", "-"}, t.root, out), 2);
+    ASSERT_EQ(nlohmann::json::parse(out).at("exit_code").get<int>(), 2);
+    ASSERT_EQ(run({"start", "--research-id", "a", "--study"}, t.root, out), 2);
+    auto file = t.write("study.json", {{"strategy", "empirical"}, {"thresholds", {50, 105}}});
+    const std::vector<std::string> create{"start", "--research-id", "a", "--study", file.string()};
+    auto blocked = create;
+    blocked.insert(blocked.end(), {"--json-out", file.string()});
+    ASSERT_EQ(run(blocked, t.root, out), 6);
+    ASSERT_FALSE(fs::exists(t.root / "a"));
+    auto path = t.root / "answer.json";
+    auto ok = create;
+    ok.insert(ok.end(), {"--json-out", path.string()});
+    ASSERT_EQ(run(ok, t.root, out), 0);
+    ASSERT_TRUE(out.empty());
+    ASSERT_TRUE(nlohmann::json::parse(std::ifstream(path)).at("ok").get<bool>());
+    ASSERT_EQ(run({"inspect", "--research-id", "a"}, t.root, out), 0);
+    ASSERT_FALSE(nlohmann::json::parse(out).at("approved").get<bool>());
+    ASSERT_EQ(run({"review", "--research-id", "a"}, t.root, out), 3);
+    ASSERT_EQ(run({"approve", "--research-id", "a", "--revision", "4294967297", "--digest", "x"},
+                  t.root, out),
+              2);
+    ASSERT_EQ(run({"approve", "--research-id", "a", "--revision", "1"}, t.root, out), 2);
+    ASSERT_EQ(run({"decide", "--research-id", "a", "--accept", "--reject"}, t.root, out), 2);
+}
+
+TEST(research_cli_rejects_malformed_or_ambiguous_studies) {
+    TempRoot t;
+    std::string out;
+    const auto path = t.root / "input";
+    const std::vector<std::string> start{"start", "--research-id", "trial", "--study",
+                                         path.string()};
+    for (
+        const auto* raw :
+        {"{", R"({"strategy":"empirical","thresholds":[1]})",
+         R"({"strategy":"empirical","thresholds":[1.1,2]})", R"({"strategy":"unknown"})",
+         R"({"strategy":"observational","question":"q","support":"a","contradict":"b","sources":[{"path":"../file","publisher":"p"}]})"}) {
+        std::ofstream(path) << raw;
+        ASSERT_EQ(run(start, t.root, out), 2);
+    }
+    std::ofstream(path) << std::string(kMaxCharterBytes + 1, 'x');
+    ASSERT_EQ(run(start, t.root, out), 2);
+    ASSERT_FALSE(fs::exists(t.root / "trial"));
+}

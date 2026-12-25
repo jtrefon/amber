@@ -1,461 +1,584 @@
 #include "plugins/research/research_cli.h"
-
+#include "agent/private_file.h"
 #include "agent/workspace.h"
 #include "plugins/research/research_commands.h"
+#include "plugins/research/research_empirical.h"
 #include "plugins/research/research_service.h"
-#include "plugins/research/research_view.h"
 
-#include <nlohmann/json.hpp>
-
-#include <cstdint>
+#include <algorithm>
+#include <charconv>
+#include <climits>
 #include <filesystem>
 #include <fstream>
-#include <optional>
-#include <string>
-#include <system_error>
+#include <map>
+#include <set>
+#include <stdexcept>
+#include <fcntl.h>
+#include <sys/file.h>
+#include <unistd.h>
+#include <nlohmann/json.hpp>
 
 namespace agent {
 namespace {
-
 using namespace plugins::research;
+namespace fs = std::filesystem;
+using Json = nlohmann::json;
 
-constexpr int kOk = 0;
-constexpr int kInvalid = 2;
-constexpr int kRefused = 3;
-constexpr int kStale = 4;
-constexpr int kNotFound = 5;
-constexpr int kUnavailable = 6;
+constexpr const char* kHelp = R"(amber-cli --research VERB --research-id ID [--json-out -]
+  start --study FILE         Submit an empirical or observational study
+  inspect | status | legs    Read the current charter, budget and progress
+  evidence --evidence-id ID  Read a cited record and measurement details
+  approve --revision N --digest DIGEST
+  plan --study FILE          Adopt the matching study plan
+  run                        Start the wall clock and enter execution
+  review                     Show evidence, next action and token
+  step --token TOKEN [--allow-local PATH]   Run one approved stage
+  conclude --token TOKEN | stop --token TOKEN             Confirm the recommended outcome
+  followup --study FILE --token TOKEN      Propose a revised observation
+  decide --revision N --accept|--reject --reason TEXT
+  pause | resume
+  cancel --reason TEXT
+  export --to DIR            Write bibliography and status
+  Advanced input: start --charter FILE, plan --plan FILE, propose --proposal FILE
+)";
 
 struct Options {
     std::string verb;
     std::string id;
-    std::string charter;
-    std::string plan;
-    std::string proposal;
-    std::string digest;
-    std::string reason;
-    std::string to;
-    std::string json_out;
-    std::uint32_t revision = 0;
-    bool have_revision = false;
-    bool accept = false;
-    bool reject = false;
+    std::map<std::string, std::string> flags;
+    std::string get(const std::string& flag) const {
+        auto it = flags.find(flag);
+        return it == flags.end() ? std::string{} : it->second;
+    }
+    std::string require(const std::string& flag) const {
+        if (!flags.count(flag))
+            throw std::invalid_argument(flag + " is required");
+        return flags.at(flag);
+    }
+    std::uint32_t revision() const {
+        const auto text = require("--revision");
+        std::uint32_t n = 0;
+        const auto end = text.data() + text.size();
+        auto result = std::from_chars(text.data(), end, n);
+        if (result.ec != std::errc{} || result.ptr != end || !n)
+            throw std::invalid_argument("expected a positive revision");
+        return n;
+    }
 };
 
-int exit_code(const DomainResult& result) {
-    if (result.ok())
-        return kOk;
-    switch (result.status) {
-    case DomainStatus::Invalid:
-        return result.reason.find("missing") != std::string::npos ? kNotFound : kInvalid;
-    case DomainStatus::Refused:
-        return kRefused;
-    case DomainStatus::Stale:
-        return kStale;
-    case DomainStatus::Unavailable:
-        return kUnavailable;
-    case DomainStatus::Ok:
-        break;
-    }
-    return kUnavailable;
+const std::map<std::string, std::set<std::string>>& verb_options() {
+    static const std::map<std::string, std::set<std::string>> verbs{
+        {"evidence", {"--evidence-id"}},
+        {"status", {}},
+        {"legs", {}},
+        {"inspect", {}},
+        {"review", {}},
+        {"pause", {}},
+        {"resume", {}},
+        {"run", {}},
+        {"start", {"--charter", "--study"}},
+        {"plan", {"--plan", "--study"}},
+        {"approve", {"--revision", "--digest"}},
+        {"cancel", {"--reason"}},
+        {"export", {"--to"}},
+        {"decide", {"--revision", "--accept", "--reject", "--reason"}},
+        {"propose", {"--proposal"}},
+        {"step", {"--token", "--allow-local"}},
+        {"followup", {"--study", "--token"}},
+        {"conclude", {"--token"}},
+        {"stop", {"--token"}}};
+    return verbs;
 }
 
-std::optional<std::string> take_value(const std::vector<std::string>& args, std::size_t& i,
-                                      std::ostream& err) {
-    if (i + 1 >= args.size()) {
-        err << "error: " << args[i] << " needs a value\n";
-        return std::nullopt;
-    }
-    return args[++i];
-}
-
-bool apply_text_option(Options& options, const std::string& flag, const std::string& value) {
-    if (flag == "--research-id")
-        options.id = value;
-    else if (flag == "--charter")
-        options.charter = value;
-    else if (flag == "--plan")
-        options.plan = value;
-    else if (flag == "--proposal")
-        options.proposal = value;
-    else if (flag == "--digest")
-        options.digest = value;
-    else if (flag == "--reason")
-        options.reason = value;
-    else if (flag == "--to")
-        options.to = value;
-    else if (flag == "--json-out")
-        options.json_out = value;
-    else
-        return false;
-    return true;
-}
-
-bool apply_revision(Options& options, const std::string& value, std::ostream& err) {
-    try {
-        options.revision = static_cast<std::uint32_t>(std::stoul(value));
-    } catch (const std::exception&) {
-        err << "error: --revision is not a number\n";
-        return false;
-    }
-    options.have_revision = true;
-    return true;
-}
-
-std::optional<Options> parse_options(const std::vector<std::string>& args, std::ostream& err) {
-    if (args.empty()) {
-        err << "error: --research needs a verb\n";
-        return std::nullopt;
-    }
-    Options options;
-    options.verb = args[0];
+Options parse(const std::vector<std::string>& args) {
+    const auto& verbs = verb_options();
+    Options o;
+    if (args.empty() || !verbs.count(args.front()))
+        throw std::invalid_argument("expected a research verb (see --research help)");
+    o.verb = args.front();
+    auto allowed = verbs.at(o.verb);
+    allowed.insert({"--research-id", "--json-out"});
     for (std::size_t i = 1; i < args.size(); ++i) {
-        const std::string& flag = args[i];
-        if (flag == "--accept") {
-            options.accept = true;
-            continue;
-        }
-        if (flag == "--reject") {
-            options.reject = true;
-            continue;
-        }
-        const std::optional<std::string> value = take_value(args, i, err);
-        if (!value)
-            return std::nullopt;
-        if (flag == "--revision") {
-            if (!apply_revision(options, *value, err))
-                return std::nullopt;
-            continue;
-        }
-        if (!apply_text_option(options, flag, *value)) {
-            err << "error: unknown option " << flag << "\n";
-            return std::nullopt;
+        auto flag = args[i];
+        if (!allowed.erase(flag))
+            throw std::invalid_argument("unknown or repeated option " + flag);
+        if (flag == "--accept" || flag == "--reject")
+            o.flags[flag] = "yes";
+        else {
+            ++i;
+            if (i == args.size() || args[i].empty() || args[i].find("--") == 0)
+                throw std::invalid_argument(flag + " needs a value");
+            o.flags[flag] = args[i];
         }
     }
-    return options;
+    o.id = o.get("--research-id");
+    if (o.verb != "start" || !o.flags.count("--charter"))
+        o.require("--research-id");
+    return o;
 }
 
-std::string legs_text(const ResearchView& view) {
-    std::string out;
-    for (const LegView& leg : view.legs) {
-        out += "leg " + leg.id + ": " + leg_state_name(leg.state) + ", attempts " +
-               std::to_string(leg.attempts);
-        if (!leg.open_attempt_id.empty())
-            out += ", open " + leg.open_attempt_id;
-        out += "\n";
-    }
-    if (view.legs.empty())
-        out = "no plan adopted\n";
-    return out;
+std::string input(const std::string& file) {
+    std::error_code ec;
+    if (!fs::is_regular_file(file, ec))
+        throw std::invalid_argument("expected a regular input file");
+    std::ifstream in(file, std::ios::binary);
+    std::string text(kMaxCharterBytes + 1, '\0');
+    in.read(text.data(), static_cast<std::streamsize>(text.size()));
+    if (!in.eof() || in.bad())
+        throw std::invalid_argument("unreadable or oversized input file");
+    text.resize(static_cast<std::size_t>(in.gcount()));
+    return text;
 }
 
-std::string inspect_text(const ResearchSession& session) {
-    std::string out = "question: " + session.charter().question + "\n";
-    out += "objective: " + session.charter().objective + "\n";
-    out += "scope: " + session.charter().scope + "\n";
-    out += "stopping: " + session.charter().stopping_criteria + "\n";
-    out += "decisions: " + std::to_string(session.decisions().size()) + "\n";
-    const std::optional<ResearchProposal>& proposal = session.proposal();
-    if (proposal.has_value())
-        out +=
-            "proposal rev " + std::to_string(proposal->revision) + ": " + proposal->summary + "\n";
-    return out;
-}
-
-nlohmann::json view_json(const ResearchView& view) {
-    nlohmann::json legs = nlohmann::json::array();
-    for (const LegView& leg : view.legs) {
-        legs.push_back({{"id", leg.id},
-                        {"state", leg_state_name(leg.state)},
-                        {"attempts", leg.attempts},
-                        {"depends_on", leg.depends_on},
-                        {"open_attempt", leg.open_attempt_id}});
-    }
-    return {{"id", view.status.id},
-            {"state", state_name(view.status.state)},
-            {"terminal", view.status.terminal},
-            {"charter_revision", view.status.charter_revision},
-            {"charter_digest", view.status.charter_digest},
-            {"decisions", view.status.decision_count},
-            {"evidence_count", view.evidence_count},
-            {"budget",
-             {{"token_budget", view.budget.token_budget},
-              {"reserved_tokens", view.budget.reserved_tokens},
-              {"storage_budget", view.budget.storage_budget}}},
-            {"legs", legs}};
-}
-
-bool emit_json(const std::string& target, const nlohmann::json& document, std::ostream& out,
-               std::ostream& err) {
-    if (target == "-") {
-        out << document.dump(2) << "\n";
-        return true;
-    }
-    std::ofstream file(target);
-    if (!file) {
-        err << "error: cannot write " << target << "\n";
-        return false;
-    }
-    file << document.dump(2) << "\n";
-    return true;
-}
-
-std::filesystem::path resolve_root(const std::string& root) {
-    if (!root.empty())
-        return root;
-    return std::filesystem::path(Workspace::state_dir()) / kServiceRootName;
-}
-
-bool require_id(const Options& options, std::ostream& err) {
-    if (!options.id.empty())
-        return true;
-    err << "error: --research-id is required\n";
-    return false;
-}
-
-int status_or_legs(ResearchService& service, const Options& options, bool legs, std::ostream& out,
-                   std::ostream& err) {
-    if (!require_id(options, err))
-        return kInvalid;
-    StoredResearch stored = service.load(options.id);
-    if (!stored.result.ok()) {
-        err << "error: " << stored.result.reason << "\n";
-        return exit_code(stored.result);
-    }
-    if (!stored.session) {
-        err << "error: the session snapshot is missing\n";
-        return kInvalid;
-    }
-    const ResearchView view = service.view(*stored.session);
-    if (!legs && options.json_out.empty()) {
-        out << service.status_text(*stored.session);
-        return kOk;
-    }
-    if (!options.json_out.empty())
-        return emit_json(options.json_out, view_json(view), out, err) ? kOk : kInvalid;
-    out << legs_text(view);
-    return kOk;
-}
-
-int inspect(ResearchService& service, const Options& options, std::ostream& out,
-            std::ostream& err) {
-    if (!require_id(options, err))
-        return kInvalid;
-    StoredResearch stored = service.load(options.id);
-    if (!stored.result.ok()) {
-        err << "error: " << stored.result.reason << "\n";
-        return exit_code(stored.result);
-    }
-    if (!stored.session) {
-        err << "error: the session snapshot is missing\n";
-        return kInvalid;
-    }
-    out << inspect_text(*stored.session);
-    return kOk;
-}
-
-int start(ResearchService& service, const Options& options, std::ostream& out, std::ostream& err) {
-    if (options.charter.empty()) {
-        err << "error: --charter is required\n";
-        return kInvalid;
-    }
-    const std::optional<std::string> bytes = read_bounded_file(options.charter, kMaxCharterBytes);
-    if (!bytes) {
-        err << "error: the charter file is missing or too large\n";
-        return kInvalid;
-    }
+struct Study {
     ResearchCharter charter;
-    const DomainResult parsed = parse_charter_json(*bytes, charter);
-    if (!parsed.ok()) {
-        err << "error: " << parsed.reason << "\n";
-        return exit_code(parsed);
-    }
-    const DomainResult started = service.start(charter);
-    if (!started.ok()) {
-        err << "error: " << started.reason << "\n";
-        return exit_code(started);
-    }
-    out << "research " << charter.id << ": awaiting approval\n";
-    return kOk;
-}
-
-int approve(ResearchService& service, const Options& options, std::ostream& out,
-            std::ostream& err) {
-    if (!require_id(options, err))
-        return kInvalid;
-    if (!options.have_revision || options.digest.empty()) {
-        err << "error: --revision and --digest are required\n";
-        return kInvalid;
-    }
-    const DomainResult approved = service.approve(options.id, {options.revision, options.digest});
-    if (!approved.ok()) {
-        err << "error: " << approved.reason << "\n";
-        return exit_code(approved);
-    }
-    out << "approved charter revision " << options.revision << "\n";
-    return kOk;
-}
-
-int adopt_plan(ResearchService& service, const Options& options, std::ostream& out,
-               std::ostream& err) {
-    if (!require_id(options, err))
-        return kInvalid;
-    if (options.plan.empty()) {
-        err << "error: --plan is required\n";
-        return kInvalid;
-    }
-    const std::optional<std::string> bytes = read_bounded_file(options.plan, kMaxCharterBytes);
-    if (!bytes) {
-        err << "error: the plan file is missing or too large\n";
-        return kInvalid;
-    }
     ResearchPlan plan;
-    const DomainResult parsed = parse_plan_json(*bytes, plan);
-    if (!parsed.ok()) {
-        err << "error: " << parsed.reason << "\n";
-        return exit_code(parsed);
-    }
-    StoredResearch stored = service.load(options.id);
-    if (!stored.result.ok()) {
-        err << "error: " << stored.result.reason << "\n";
-        return exit_code(stored.result);
-    }
-    if (!stored.session) {
-        err << "error: the session snapshot is missing\n";
-        return kInvalid;
-    }
-    const std::optional<ResearchPlan>& current_plan = stored.session->plan();
-    const std::uint32_t expected = current_plan.has_value() ? current_plan->revision : 0;
-    const DomainResult adopted = service.adopt_plan(options.id, plan, expected);
-    if (!adopted.ok()) {
-        err << "error: " << adopted.reason << "\n";
-        return exit_code(adopted);
-    }
-    out << "adopted plan revision " << plan.revision << "\n";
-    return kOk;
+    ObservationStudy observation;
+};
+
+int threshold(const Json& value) {
+    if (!value.is_number_integer() || value.get<double>() < INT_MIN ||
+        value.get<double>() > INT_MAX)
+        throw std::invalid_argument("expected integer thresholds");
+    return value.get<int>();
 }
 
-int propose(ResearchService& service, const Options& options, std::ostream& out,
-            std::ostream& err) {
-    if (!require_id(options, err))
-        return kInvalid;
-    if (options.proposal.empty()) {
-        err << "error: --proposal is required\n";
-        return kInvalid;
+Study study_file(const Options& o, std::uint32_t revision) {
+    auto doc = Json::parse(input(o.require("--study")));
+    if (doc.at("strategy") == "empirical") {
+        const auto& values = doc.at("thresholds");
+        if (doc.size() != 2 || !values.is_array() || values.size() != 2)
+            throw std::invalid_argument("expected exactly two thresholds");
+        ThresholdExperiment trial(threshold(values.at(0)), threshold(values.at(1)));
+        return {trial.charter(o.id), ThresholdExperiment::plan(), {}};
     }
-    const std::optional<std::string> bytes = read_bounded_file(options.proposal, kMaxCharterBytes);
-    if (!bytes) {
-        err << "error: the proposal file is missing or too large\n";
-        return kInvalid;
+    if (doc.at("strategy") != "observational" || doc.size() != 5 || !doc.at("sources").is_array())
+        throw std::invalid_argument("expected a local observational study");
+    ObservationStudy study{doc.at("question").get<std::string>(),
+                           doc.at("support").get<std::string>(),
+                           doc.at("contradict").get<std::string>(),
+                           {}};
+    for (const auto& item : doc.at("sources")) {
+        if (item.size() != 2)
+            throw std::invalid_argument("expected path and publisher only");
+        study.sources.push_back({SourceKind::Local, item.at("path").get<std::string>(),
+                                 item.at("publisher").get<std::string>()});
     }
-    ResearchProposal proposal;
-    const DomainResult parsed = parse_proposal_json(*bytes, proposal);
-    if (!parsed.ok()) {
-        err << "error: " << parsed.reason << "\n";
-        return exit_code(parsed);
-    }
-    const DomainResult submitted = service.propose(options.id, proposal);
-    if (!submitted.ok()) {
-        err << "error: " << submitted.reason << "\n";
-        return exit_code(submitted);
-    }
-    out << "proposed revision " << proposal.revision << "\n";
-    return kOk;
+    auto charter = study.charter(o.id);
+    if (!charter)
+        throw std::invalid_argument("invalid observation charter or source");
+    charter->revision = revision;
+    return {*charter, study.plan(revision), study};
 }
 
-int decide(ResearchService& service, const Options& options, std::ostream& out, std::ostream& err) {
-    if (!require_id(options, err))
-        return kInvalid;
-    if (!options.have_revision || options.accept == options.reject || options.reason.empty()) {
-        err << "error: --revision, --reason and exactly one of --accept/--reject are required\n";
-        return kInvalid;
+DomainResult start(ResearchService& service, Options& o, const fs::path& root) {
+    ResearchCharter charter;
+    if (o.flags.count("--study") == o.flags.count("--charter"))
+        return DomainResult::invalid("supply exactly one study or charter");
+    if (o.flags.count("--study"))
+        charter = study_file(o, 1).charter;
+    else {
+        auto parsed = parse_charter_json(input(o.require("--charter")), charter);
+        if (!parsed.ok())
+            return parsed;
+        if (!o.id.empty() && o.id != charter.id)
+            return DomainResult::invalid("charter id mismatch");
+        o.id = charter.id;
     }
-    const DomainResult recorded =
-        service.decide(options.id, {options.revision, options.accept, options.reason});
-    if (!recorded.ok()) {
-        err << "error: " << recorded.reason << "\n";
-        return exit_code(recorded);
-    }
-    out << "decision recorded: " << (options.accept ? "accepted" : "rejected") << " revision "
-        << options.revision << "\n";
-    return kOk;
+    auto valid = validate_research_id(o.id);
+    if (!valid.ok())
+        return valid;
+    std::error_code ec;
+    if (fs::symlink_status(root / o.id, ec).type() != fs::file_type::not_found)
+        return DomainResult::refused("study directory already exists or is inaccessible");
+    return service.start(charter);
 }
 
-int export_session(ResearchService& service, const Options& options, std::ostream& out,
-                   std::ostream& err) {
-    if (!require_id(options, err))
-        return kInvalid;
-    if (options.to.empty()) {
-        err << "error: --to is required\n";
-        return kInvalid;
+DomainResult plan(ResearchService& service, const Options& o, const ResearchSession& session) {
+    ResearchPlan next;
+    if (o.flags.count("--study") == o.flags.count("--plan"))
+        return DomainResult::invalid("supply exactly one study or plan");
+    if (o.flags.count("--study")) {
+        auto study = study_file(o, session.charter().revision);
+        if (!(study.charter == session.charter()))
+            return DomainResult::stale("study differs from charter");
+        next = study.plan;
+    } else {
+        auto parsed = parse_plan_json(input(o.require("--plan")), next);
+        if (!parsed.ok())
+            return parsed;
     }
-    const DomainResult exported = service.export_session(options.id, options.to);
-    if (!exported.ok()) {
-        err << "error: " << exported.reason << "\n";
-        return exit_code(exported);
-    }
-    out << "exported " << options.id << " to " << options.to << "\n";
-    return kOk;
+    return service.adopt_plan(o.id, next, session.plan() ? session.plan()->revision : 0);
 }
 
-int control(ResearchService& service, const Options& options, std::ostream& out,
-            std::ostream& err) {
-    if (!require_id(options, err))
-        return kInvalid;
+std::string action_name(ReviewAction action) {
+    switch (action) {
+    case ReviewAction::Continue:
+        return "step";
+    case ReviewAction::Pivot:
+        return "pivot";
+    case ReviewAction::Replan:
+        return "replan";
+    case ReviewAction::Stop:
+        return "stop";
+    case ReviewAction::Conclude:
+        return "conclude";
+    }
+    return "unknown";
+}
+
+std::optional<ObservationSource> next_source(const ResearchSession& s, const ResearchReview& r) {
+    if (s.charter().evaluator != "observation-v1" || r.action != ReviewAction::Continue)
+        return std::nullopt;
+    const auto scope = Json::parse(s.charter().scope);
+    const auto& sources = scope.at("sources");
+    if (r.evidence.size() >= sources.size())
+        return std::nullopt;
+    const auto& row = sources.at(r.evidence.size());
+    return ObservationSource{row.at(0).get<SourceKind>(), row.at(1).get<std::string>(),
+                             row.at(2).get<std::string>(), row.at(3).get<std::string>()};
+}
+
+DomainResult act(ResearchService& service, const Options& o, const ResearchSession& s) {
+    auto token = o.require("--token");
+    auto review = service.review(o.id);
+    if (!review || review->token != token)
+        return DomainResult::stale("review no longer matches study");
+    if (o.verb == "followup") {
+        auto study = study_file(o, s.charter().revision);
+        return service.propose_followup(o.id, token, study.observation);
+    }
+    if (action_name(review->action) != o.verb)
+        return DomainResult::refused("action differs from review");
+    ObservationAccess access;
+    auto source = next_source(s, *review);
+    if (source) {
+        if (source->kind != SourceKind::Local || o.get("--allow-local") != source->locator)
+            return DomainResult::refused("grant the next local file explicitly with --allow-local");
+        access.approved.push_back(*source);
+    } else if (o.flags.count("--allow-local"))
+        return DomainResult::invalid("no local source requested");
+    return service.act(o.id, token, access);
+}
+
+DomainResult steering(ResearchService& service, const Options& o) {
+    if (o.verb == "propose") {
+        ResearchProposal proposal;
+        auto parsed = parse_proposal_json(input(o.require("--proposal")), proposal);
+        return parsed.ok() ? service.propose(o.id, proposal) : parsed;
+    }
+    if (o.flags.count("--accept") == o.flags.count("--reject"))
+        return DomainResult::invalid("choose accept or reject");
+    return service.decide(o.id,
+                          {o.revision(), o.flags.count("--accept") != 0, o.require("--reason")});
+}
+
+DomainResult dispatch(ResearchService& service, const Options& o, const ResearchSession& s) {
+    if (o.verb == "approve")
+        return service.approve(o.id, {o.revision(), o.require("--digest")});
+    if (o.verb == "plan")
+        return plan(service, o, s);
+    if (o.verb == "run")
+        return service.start_execution(o.id);
+    if (o.verb == "pause")
+        return service.pause(o.id);
+    if (o.verb == "resume")
+        return service.resume(o.id);
+    if (o.verb == "cancel")
+        return service.cancel(o.id, o.require("--reason"));
+    if (o.verb == "export")
+        return service.export_session(o.id, o.require("--to"));
+    if (o.verb == "propose" || o.verb == "decide")
+        return steering(service, o);
+    return act(service, o, s);
+}
+
+Json charter_json(const ResearchCharter& c) {
+    return {{"id", c.id},
+            {"revision", c.revision},
+            {"question", c.question},
+            {"objective", c.objective},
+            {"scope", c.scope},
+            {"methodology", c.methodology},
+            {"baseline", c.baseline},
+            {"evaluator", c.evaluator},
+            {"stopping_criteria", c.stopping_criteria},
+            {"deliverables", c.deliverables},
+            {"evidence_inclusion", c.evidence_inclusion},
+            {"evidence_exclusion", c.evidence_exclusion},
+            {"limits",
+             {{"wall_seconds", c.limits.wall_seconds},
+              {"token_budget", c.limits.token_budget},
+              {"storage_bytes", c.limits.storage_bytes},
+              {"max_legs", c.limits.max_legs},
+              {"max_concurrent_legs", c.limits.max_concurrent_legs}}}};
+}
+
+Json review_json(const ResearchReview& r, const ResearchSession& s) {
+    Json doc = {{"action", action_name(r.action)},
+                {"reason", r.reason},
+                {"token", r.token},
+                {"evidence", r.evidence},
+                {"counterevidence", r.counterevidence},
+                {"alternatives", r.alternatives},
+                {"gaps", r.gaps},
+                {"uncertainty", r.uncertainty},
+                {"evidence_complete", r.evidence_complete}};
+    auto next = next_source(s, r);
+    if (next && next->kind == SourceKind::Local)
+        doc["next_local"] = next->locator;
+    return doc;
+}
+
+void add_progress(Json& doc, const ResearchView& view, const ResearchSession& s) {
+    const auto& status = view.status;
+    if (status.plan_revision)
+        doc["plan_revision"] = *status.plan_revision;
+    doc["findings"] = Json::array();
+    for (const auto& item : view.findings)
+        doc["findings"].push_back({{"id", item.id},
+                                   {"leg", item.leg_id},
+                                   {"available", item.access == EvidenceAccess::Available},
+                                   {"contradicting", item.contradicting}});
+    doc["legs"] = Json::array();
+    for (const auto& leg : view.legs)
+        doc["legs"].push_back({{"id", leg.id},
+                               {"state", leg_state_name(leg.state)},
+                               {"attempts", leg.attempts},
+                               {"depends_on", leg.depends_on},
+                               {"open_attempt", leg.open_attempt_id}});
+    doc["phase"] = nullptr;
+    if (status.phase) {
+        static const char* const names[] = {"plan", "execute", "review"};
+        doc["phase"] = names[static_cast<unsigned>(*status.phase)];
+    }
+    if (const auto& proposal = s.proposal()) {
+        const auto& p = *proposal;
+        doc["proposal"] = {{"revision", p.revision},
+                           {"summary", p.summary},
+                           {"charter", charter_json(p.charter)},
+                           {"impact", p.impact},
+                           {"alternatives", p.alternatives},
+                           {"objections", p.objections}};
+    }
+}
+
+Json snapshot(ResearchService& service, const ResearchSession& s) {
+    const auto view = service.view(s);
+    const auto& status = view.status;
+    Json doc = {{"id", status.id},
+                {"state", state_name(status.state)},
+                {"terminal", status.terminal},
+                {"charter_revision", status.charter_revision},
+                {"charter_digest", status.charter_digest},
+                {"decisions", status.decision_count},
+                {"evidence_count", view.evidence_count},
+                {"unreadable_evidence", view.unreadable_evidence},
+                {"unreadable_attempts", view.unreadable_attempts},
+                {"outcome", s.outcome_reason()},
+                {"charter", charter_json(s.charter())},
+                {"approved", s.approval().has_value()}};
+    doc["budget"] = doc["charter"]["limits"];
+    doc["budget"]["reserved_tokens"] = view.budget.reserved_tokens;
+    doc["budget"]["storage_budget"] = view.budget.storage_budget;
+    add_progress(doc, view, s);
+    auto review = service.review(status.id);
+    if (review)
+        doc["review"] = review_json(*review, s);
+    return doc;
+}
+
+int exit_code(const DomainResult& result) {
+    switch (result.status) {
+    case DomainStatus::Ok:
+        return 0;
+    case DomainStatus::Invalid:
+        return (result.reason == "research snapshot is missing" ||
+                result.reason == "research evidence is not stored")
+                   ? 5
+                   : 2;
+    case DomainStatus::Refused:
+        return 3;
+    case DomainStatus::Stale:
+        return 4;
+    case DomainStatus::Unavailable:
+        return 6;
+    }
+    return 6;
+}
+
+struct Lock {
+    explicit Lock(const fs::path& root)
+        : fd(::open(root.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)) {}
+    ~Lock() {
+        if (fd >= 0)
+            ::close(fd);
+    }
+    Lock(const Lock&) = delete;
+    Lock& operator=(const Lock&) = delete;
+    int fd;
+};
+
+DomainResult evidence(const fs::path& root, const Options& o, Json& doc) {
+    EvidenceRecord r;
+    auto loaded = EvidenceLedger(root).get(o.id, o.require("--evidence-id"), r);
+    if (!loaded.ok())
+        return loaded;
+    Json item = {{"id", r.id},
+                 {"charter_revision", r.charter_revision},
+                 {"leg", r.leg_id},
+                 {"sha256", r.content_sha256},
+                 {"locator", r.locator},
+                 {"provenance", r.provenance},
+                 {"publisher", r.publisher},
+                 {"retrieved_at", r.retrieved_at},
+                 {"excerpt", r.excerpt},
+                 {"quality", r.quality},
+                 {"independent", r.source_independent},
+                 {"available", r.access == EvidenceAccess::Available},
+                 {"uncertainty", r.uncertainty}};
+    if (r.empirical) {
+        const auto& e = *r.empirical;
+        item["measurement"] = Json::parse(r.excerpt);
+        item["environment"] = e.environment;
+        item["seed"] = e.seed;
+        item["baseline_revision"] = e.baseline_revision;
+        item["candidate_revision"] = e.candidate_revision;
+        item["evaluator"] = e.evaluator_id;
+        item["config_digest"] = e.config_digest;
+        item["dataset_fingerprint"] = e.dataset_fingerprint;
+    }
+    doc["evidence"] = std::move(item);
+    doc["id"] = o.id;
+    return {};
+}
+
+DomainResult execute(Options& o, const fs::path& root, Json& doc) {
+    if (!ensure_private_dir(root.string()))
+        return DomainResult::unavailable("cannot open research root");
+    Lock lock(root);
+    if (lock.fd < 0 || ::flock(lock.fd, LOCK_EX | LOCK_NB) != 0)
+        return DomainResult::unavailable("research store busy or unavailable");
+    ResearchService service(root);
     DomainResult result;
-    if (options.verb == "run")
-        result = service.start_execution(options.id);
-    else if (options.verb == "pause")
-        result = service.pause(options.id);
-    else if (options.verb == "resume")
-        result = service.resume(options.id);
-    else
-        result = service.cancel(options.id, options.reason);
-    if (!result.ok()) {
-        err << "error: " << result.reason << "\n";
-        return exit_code(result);
+    if (o.verb == "start")
+        result = start(service, o, root);
+    else {
+        auto stored = service.load(o.id);
+        if (!stored.session)
+            return stored.result;
+        if (o.verb == "evidence")
+            return evidence(root, o, doc);
+        static const std::set<std::string> reads{"status", "legs", "inspect", "review"};
+        if (reads.count(o.verb)) {
+            doc = snapshot(service, *stored.session);
+            if (o.verb == "review" && !doc.contains("review"))
+                return DomainResult::refused("no verified review available");
+            return {};
+        }
+        result = dispatch(service, o, *stored.session);
     }
-    out << "research " << options.id << " " << options.verb << "\n";
-    return kOk;
+    if (!result.ok())
+        return result;
+    auto after = service.load(o.id);
+    if (!after.session)
+        return after.result;
+    doc = snapshot(service, *after.session);
+    return {};
 }
 
-int dispatch(ResearchService& service, const Options& options, std::ostream& out,
-             std::ostream& err) {
-    if (options.verb == "status" || options.verb == "legs")
-        return status_or_legs(service, options, options.verb == "legs", out, err);
-    if (options.verb == "inspect")
-        return inspect(service, options, out, err);
-    if (options.verb == "start")
-        return start(service, options, out, err);
-    if (options.verb == "approve")
-        return approve(service, options, out, err);
-    if (options.verb == "plan")
-        return adopt_plan(service, options, out, err);
-    if (options.verb == "propose")
-        return propose(service, options, out, err);
-    if (options.verb == "decide")
-        return decide(service, options, out, err);
-    if (options.verb == "export")
-        return export_session(service, options, out, err);
-    if (options.verb == "run" || options.verb == "pause" || options.verb == "resume" ||
-        options.verb == "cancel")
-        return control(service, options, out, err);
-    err << "error: unknown research verb: " << options.verb << "\n";
-    return kInvalid;
+void print_text(const Options& o, const Json& doc, std::ostream& out) {
+    if (o.verb == "inspect" || o.verb == "review" || o.verb == "evidence") {
+        out << doc.dump(2) << '\n';
+        return;
+    }
+    out << "research " << o.id << ": " << doc.at("state").get<std::string>()
+        << "\ncharter revision " << doc.at("charter_revision") << " digest "
+        << doc.at("charter_digest").get<std::string>() << "\n";
+    for (const auto& leg : doc.at("legs"))
+        out << "leg " << leg.at("id").get<std::string>() << ": "
+            << leg.at("state").get<std::string>() << ", attempts " << leg.at("attempts") << "\n";
+    if (doc.contains("review"))
+        out << "next action: " << doc.at("review").at("action").get<std::string>()
+            << " (see review)\n";
+    if (doc.at("terminal").get<bool>())
+        out << doc.at("outcome").dump() << "\n";
 }
 
+struct ResponseFile {
+    ResponseFile() = default;
+    ResponseFile(const ResponseFile&) = delete;
+    ResponseFile& operator=(const ResponseFile&) = delete;
+    ~ResponseFile() {
+        if (fd >= 0)
+            ::close(fd);
+    }
+    bool reserve(const std::string& path) {
+        fd = ::open(path.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
+        return fd >= 0;
+    }
+    bool write(const Json& doc) {
+        if (fd < 0)
+            return false;
+        const auto bytes = doc.dump(2, ' ', false, Json::error_handler_t::replace) + "\n";
+        const bool ok = write_all(fd, bytes);
+        const int result = ::close(fd);
+        fd = -1;
+        return result == 0 && ok;
+    }
+    int fd = -1;
+};
+
+DomainResult invoke(const std::vector<std::string>& args, Options& o, const std::string& root,
+                    Json& doc, ResponseFile& response) {
+    try {
+        o = parse(args);
+        const auto target = o.get("--json-out");
+        if (!target.empty() && target != "-" && !response.reserve(target))
+            return DomainResult::unavailable("cannot create output file");
+        const auto path =
+            root.empty() ? fs::path(Workspace::state_dir()) / kServiceRootName : fs::path(root);
+        return execute(o, path, doc);
+    } catch (const std::invalid_argument& e) {
+        return DomainResult::invalid(e.what());
+    } catch (const Json::exception&) {
+        return DomainResult::invalid("malformed research document");
+    } catch (const std::exception&) {
+        return DomainResult::unavailable("research store unavailable");
+    }
+}
 } // namespace
 
 int run_research_cli(const std::vector<std::string>& args, std::ostream& out, std::ostream& err,
                      const std::string& root) {
-    const std::optional<Options> parsed = parse_options(args, err);
-    if (!parsed)
-        return kInvalid;
-    const std::filesystem::path research_root = resolve_root(root);
-    std::error_code ignored;
-    std::filesystem::create_directories(research_root, ignored);
-    ResearchService service(research_root);
-    return dispatch(service, *parsed, out, err);
+    if (args.size() == 1 && (args.front() == "help" || args.front() == "--help")) {
+        out << kHelp;
+        return 0;
+    }
+    Options o;
+    Json doc = Json::object();
+    ResponseFile response;
+    const auto result = invoke(args, o, root, doc, response);
+    const auto code = exit_code(result);
+    doc["ok"] = result.ok();
+    doc["exit_code"] = code;
+    doc["verb"] = args.empty() ? std::string{} : args.front();
+    if (!result.ok())
+        doc["error"] = result.reason;
+    auto target = o.get("--json-out");
+    if (target.empty() && std::find(args.begin(), args.end(), "--json-out") != args.end())
+        target = "-";
+    if (target == "-")
+        out << doc.dump(2, ' ', false, Json::error_handler_t::replace) << "\n";
+    else if (!target.empty()) {
+        if (!response.write(doc)) {
+            err << "error: cannot write JSON response, check status before retrying\n";
+            return 6;
+        }
+    } else if (result.ok())
+        print_text(o, doc, out);
+    else
+        err << "error: " << result.reason << "\n";
+    return code;
 }
-
 } // namespace agent

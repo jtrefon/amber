@@ -1,4 +1,5 @@
 """Fresh CLI processes share only an isolated project and its durable state."""
+import fcntl
 import json
 import os
 from pathlib import Path
@@ -22,6 +23,9 @@ def approve(doc):
     call("approve", "--revision", "1junk", "--digest", doc["charter_digest"], code=2)
     call("approve", "--revision", "1", "--digest", "stale", code=4)
     call("approve", *args)
+    (root / "other.json").write_text(json.dumps({"strategy": "empirical", "thresholds": [10, 11]}))
+    call("plan", "--study", "other.json", code=4)
+    call("plan", code=2)
     call("plan", "--study", "study.json")
     return call("run")
 
@@ -35,6 +39,22 @@ def begin(spec):
     return approve(doc)
 
 
+def crash_recovery(artifact, *args):
+    # Recreate loss of the Review snapshot after an immutable settlement.
+    snapshot = next(root.glob(f"**/research/{study_id}/snapshot.json"))
+    before = snapshot.read_bytes()
+    token = call("review")["review"]["token"]
+    call("step", "--token", token, *args)
+    evidence = snapshot.parent / (artifact + ".json")
+    original = evidence.read_bytes()
+    inode = evidence.stat().st_ino
+    snapshot.write_bytes(before)
+    call("step", "--token", token, *args, code=4)
+    call("step", "--token", call("review")["review"]["token"])
+    assert evidence.read_bytes() == original and evidence.stat().st_ino == inode
+    return call("evidence", "--evidence-id", artifact)["evidence"]
+
+
 def finish():
     doc = call("review")
     review = doc["review"]
@@ -42,7 +62,7 @@ def finish():
     call("step", "--token", review["token"], code=3)
     call("conclude", "--token", review["token"])
     final = call("status")
-    assert final["terminal"] and final["outcome"] and final["evidence_count"] == 2, final
+    assert final["terminal"] and final["outcome"] and len(review["evidence"]) == 2, final
     call("conclude", "--token", review["token"], code=4)
     return final["outcome"]
 
@@ -50,16 +70,18 @@ def finish():
 binary = str(Path(sys.argv[1]).resolve())
 with tempfile.TemporaryDirectory() as tmp:
     root = Path(tmp).resolve()
-    env = dict(os.environ, HOME=tmp, XDG_STATE_HOME=tmp, XDG_CONFIG_HOME=tmp,
+    env = dict(os.environ, AMBER_WORKSPACE=str(root), HOME=tmp, XDG_STATE_HOME=tmp, XDG_CONFIG_HOME=tmp,
                AMBER_API_BASE="http://127.0.0.1:1")
     study_id = "trial"
     begin({"strategy": "empirical", "thresholds": [50, 105]})
     token = call("review")["review"]["token"]
+    call("step", "--token", token, "--allow-local", "other.json", code=2)
     call("step", "--token", token)
     call("step", "--token", token, code=4)
     call("pause")
     call("resume")
-    call("step", "--token", call("review")["review"]["token"])
+    held = crash_recovery("holdout")
+    assert held["measurement"]["runs"][0]["threshold"] == 50 and held["environment"]
     assert "holdout" in finish()
 
     study_id = "roads"
@@ -72,9 +94,66 @@ with tempfile.TemporaryDirectory() as tmp:
     token = call("review")["review"]["token"]
     call("step", "--token", token, code=3)
     call("step", "--token", token, "--allow-local", "two", code=3)
-    for path in ["one", "two"]:
-        review = call("review")["review"]
-        assert review["next_local"] == path
-        call("step", "--token", review["token"], "--allow-local", path)
+    review = call("review")["review"]
+    assert review["next_local"] == "one"
+    call("step", "--token", review["token"], "--allow-local", "one")
+    second = crash_recovery("source-2", "--allow-local", "two")
+    assert second["publisher"] == "county" and "Open" in second["excerpt"]
     assert "source-2" in finish()
+    call("evidence", "--evidence-id", "missing", code=5)
+
+    study_id = "pivot"
+    begin({"strategy": "empirical", "thresholds": [30, 30]})
+    call("step", "--token", call("review")["review"]["token"])
+    review = call("review")["review"]
+    assert review["action"] == "pivot"
+    (root / "study.json").write_text(json.dumps(spec))
+    for decision in ["--reject", "--accept"]:
+        token = call("review")["review"]["token"]
+        pending = call("followup", "--token", token, "--study", "study.json")
+        call("step", "--token", token, code=4)
+        revision = str(pending["proposal"]["revision"])
+        changed = call("decide", "--revision", revision, decision, "--reason", "scope")
+        call("followup", "--token", token, "--study", "study.json", code=4)
+    assert changed["charter_revision"] == 2 and not changed["approved"]
+    call("run", code=3)
+    approve(changed)
+    for path in ["one", "two"]:
+        call("step", "--token", call("review")["review"]["token"], "--allow-local", path)
+    assert "r2-source-2" in finish()
+
+    study_id = "insufficient"
+    begin(dict(spec, sources=spec["sources"][:1]))
+    call("step", "--token", call("review")["review"]["token"], "--allow-local", "one")
+    review = call("review")["review"]
+    assert review["action"] == "replan" and review["gaps"]
+    call("conclude", "--token", review["token"], code=3)
+    call("cancel", "--reason", "insufficient sources")
+
+    study_id = "interrupted"
+    begin({"strategy": "empirical", "thresholds": [50, 105]})
+    token = call("review")["review"]["token"]
+    call("step", "--token", token)
+    directory = next(root.glob("**/research/interrupted"))
+    (directory / "attempts" / "tuning.result.json").unlink()
+    call("review", code=3)
+    call("step", "--token", token, code=4)
+    assert not (directory / "holdout.json").exists()
+    assert call("status")["legs"][0]["open_attempt"] == "tuning"
+
+    study_id = "expired"
+    begin(spec)
+    directory = next(root.glob("**/research/expired"))
+    (directory / ".wall").unlink()
+    review = call("review")["review"]
+    assert review["action"] == "stop"
+    call("stop", "--token", review["token"])
+    with (directory / "snapshot.json").open() as snapshot:
+        assert json.load(snapshot)["schema"]
+    fd = os.open(directory.parent, os.O_RDONLY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        call("status", code=6)
+    finally:
+        os.close(fd)
     print("research CLI journeys passed")

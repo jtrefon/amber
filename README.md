@@ -109,6 +109,7 @@ Building:
 Run:
   ./amber
   ./amber-cli --help
+  ./amber-cli --research help  # development CLI, see docs/spec/cli/research.md
   ./amber-cli --support-bundle DIR
                            # write a redacted local diagnostic bundle to DIR
                            # (no credentials/transcripts/upload; see

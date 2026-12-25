@@ -1,5 +1,6 @@
 
 #include <agent.h>
+#include "plugins/research/research_cli.h"
 #include <agent/model_probe.h>
 #include <agent/task.h>
 #include <agent/task_inbox.h>
@@ -61,6 +62,7 @@ void print_usage(const char* prog) {
               << "                     Exit 3 when tasks are still running (default 0).\n"
               << "  skills <verb>      Find, install, update and remove skills (run\n"
               << "                     'amber-cli skills' for the verb list; --json supported)\n"
+              << "  --research <verb>  Manage a bounded study (see --research help)\n"
               << "  --support-bundle DIR\n"
               << "                     Write a redacted local diagnostic bundle to DIR and exit\n"
               << "  update             Upgrade the installed package with the system package\n"
@@ -1116,11 +1118,8 @@ int run_support_bundle_surface(int argc, char** argv) {
 // Surfaces that own the whole invocation, each parsing argv itself. They answer
 // before any config is loaded, and -1 means this is an ordinary agent run.
 int run_subcommands(int argc, char** argv) {
-    // Reject the development command before ordinary prompt parsing or provider access.
-    if (argc > 1 && std::string(argv[1]) == "--research") {
-        std::cerr << "error: persistent research is unavailable in Amber 0.9.0\n";
-        return 2;
-    }
+    if (argc > 1 && std::string(argv[1]) == "--research")
+        return agent::run_research_cli({argv + 2, argv + argc}, std::cout, std::cerr);
     if (const int rc = run_support_bundle_surface(argc, argv); rc >= 0)
         return rc;
     if (const int rc = run_update_surface(argc, argv); rc >= 0)
