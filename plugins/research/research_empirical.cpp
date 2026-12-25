@@ -412,6 +412,15 @@ bool read_stages(const std::filesystem::path& root, const ResearchCharter& chart
     }
     return true;
 }
+
+bool consistent_stages(const Json& tuning, const Json& held, bool executing) {
+    if (!held.empty() &&
+        (!tuning.contains("selected") || !held.contains("runs") || held.at("runs").size() != 1))
+        return false;
+    if (!executing && (tuning.empty() || tuning.contains("selected") == held.empty()))
+        return false;
+    return true;
+}
 } // namespace
 
 std::optional<ResearchReview> ThresholdExperiment::assess(const std::filesystem::path& root,
@@ -426,10 +435,7 @@ std::optional<ResearchReview> ThresholdExperiment::assess(const std::filesystem:
     if (!read_stages(root, charter, scan, tuning, held))
         return std::nullopt;
     const bool executing = session.phase() == ResearchPhase::Execute;
-    if (!held.empty() &&
-        (!tuning.contains("selected") || !held.contains("runs") || held.at("runs").size() != 1))
-        return std::nullopt;
-    if (!executing && (tuning.empty() || tuning.contains("selected") == held.empty()))
+    if (!consistent_stages(tuning, held, executing))
         return std::nullopt;
     try {
         if (!held.empty() && held.at("runs").at(0).at("threshold") != tuning.at("selected"))
