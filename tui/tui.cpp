@@ -976,8 +976,7 @@ void Tui::auto_attach_resources() {
     // Only work that starts while the UI is up opens a viewer. Anything already
     // running when the first tick fires belongs to the work board; opening a
     // tab for it would replay history the user did not ask to see.
-    if (!auto_attach_seeded_) {
-        auto_attach_seeded_ = true;
+    if (!next_viewer_tick_) {
         for (const auto& step : steps)
             if (step.action == AutoAttachStep::Action::Open)
                 auto_attached_.insert(step.key);
@@ -989,6 +988,8 @@ void Tui::auto_attach_resources() {
             auto_attached_.insert(step.key);
             continue;
         }
+        if (step.action == AutoAttachStep::Action::Review)
+            window_manager_->finish_viewer(step.kind, step.id);
         if (step.action == AutoAttachStep::Action::Close)
             window_manager_->close_resource_window(step.kind, step.id);
         auto_attached_.erase(step.key);
@@ -1024,6 +1025,12 @@ void Tui::idle_tick(bool had_events, CommandLine& cl, draft_store::DraftKeeper& 
                                !menu_->is_open() && !render_engine_->drawer_open();
     menu_->update_hint(now, hint_eligible && !had_events);
 
+    // Continuous worker output must not starve tab cleanup.
+    if (!next_viewer_tick_ || now >= *next_viewer_tick_) {
+        auto_attach_resources();
+        next_viewer_tick_ = now + std::chrono::milliseconds(200);
+        window_manager_->tick_viewers(now);
+    }
     if (had_events) {
         draw();
     } else {
@@ -1032,7 +1039,6 @@ void Tui::idle_tick(bool had_events, CommandLine& cl, draft_store::DraftKeeper& 
         if (now - render_engine_->last_status_tick() > std::chrono::milliseconds(150)) {
             render_engine_->set_last_status_tick(now);
             router_->advance_tool_spinners();
-            auto_attach_resources();
             poll_watch_usage();
             log_retention_.poll();
             log_retention_.start(false);

@@ -27,6 +27,10 @@ void plan_one(const std::string& kind, const std::string& id, const std::string&
     }
     if (in.attached.count(key) == 0)
         return;
+    if (kind != "watch") {
+        out.push_back({AutoAttachStep::Action::Review, kind, id, {}, key});
+        return;
+    }
     const auto action =
         in.ever_focused(kind, id) ? AutoAttachStep::Action::Forget : AutoAttachStep::Action::Close;
     out.push_back({action, kind, id, {}, key});

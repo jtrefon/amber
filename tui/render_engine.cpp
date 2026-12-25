@@ -765,7 +765,10 @@ std::vector<top_bar::Tab> RenderEngine::top_tabs() const {
         case Window::Attention::None:
             break;
         }
-        tabs.push_back({wp->id, wp->title, wp.get() == &active, tui_.runs_.busy(wp->id), attention,
+        const auto title = wp->review_seconds > 0
+                               ? std::to_string(wp->review_seconds) + "s " + wp->title
+                               : wp->title;
+        tabs.push_back({wp->id, title, wp.get() == &active, tui_.runs_.busy(wp->id), attention,
                         wp->kind == Window::Kind::Resource});
     }
     return tabs;

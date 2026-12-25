@@ -38,6 +38,7 @@
 #include <functional>
 #include <future>
 #include <memory>
+#include <optional>
 #include <mutex>
 #include <queue>
 #include <string>
@@ -238,7 +239,7 @@ private:
     // shared_ptrs, so a job that outlives the drain is still safe to read.
     std::vector<detail::WatchedJob> watched_jobs_;
     std::unordered_set<std::string> auto_attached_;
-    bool auto_attach_seeded_ = false; // the first tick sees what predates the UI
+    std::optional<std::chrono::steady_clock::time_point> next_viewer_tick_;
 
     // ---- session persistence (owned by SessionController) ----------------
     void autosave();
