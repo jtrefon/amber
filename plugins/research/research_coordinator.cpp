@@ -13,8 +13,6 @@
 #include <unistd.h>
 
 #include <algorithm>
-#include <fstream>
-#include <iterator>
 #include <limits>
 #include <optional>
 
@@ -215,11 +213,9 @@ std::string envelope(json payload) {
 }
 
 std::optional<json> payload_of(const fs::path& path) {
-    std::ifstream in(path);
-    const bool opened = static_cast<bool>(in);
-    if (!opened)
+    const auto bytes = read_ledger_file(path);
+    if (bytes.empty())
         return std::nullopt;
-    const std::string bytes((std::istreambuf_iterator<char>(in)), {});
     const json body = json::parse(bytes, nullptr, false);
     const bool object = body.is_object();
     if (!object)

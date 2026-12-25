@@ -2922,19 +2922,46 @@ TEST(research_observation_requires_unprivileged_read_tool) {
 
 TEST(research_attempt_rejects_symlinked_reservation_and_study_directory) {
     HostAdmissionWorkspace workspace;
-    auto session=executing_fixture();
+    auto session = executing_fixture();
     ASSERT_TRUE(session.has_value());
-    auto intent=host_intent("leg-baseline","attempt-1");
+    auto intent = host_intent("leg-baseline", "attempt-1");
     AttemptLedger ledger(workspace.dir);
-    ASSERT_TRUE(ledger.reserve(*session,intent,{},0).ok());
-    auto study=workspace.dir/intent.research_id;
-    auto path=study/"attempts"/"attempt-1.json";
-    fs::rename(path,workspace.dir/"original");
-    fs::create_symlink(workspace.dir/"original",path);
-    ASSERT_TRUE(ledger.scan(intent.research_id).unreadable>0);
+    ASSERT_TRUE(ledger.reserve(*session, intent, {}, 0).ok());
+    auto study = workspace.dir / intent.research_id;
+    auto path = study / "attempts" / "attempt-1.json";
+    fs::rename(path, workspace.dir / "original");
+    fs::create_symlink(workspace.dir / "original", path);
+    ASSERT_TRUE(ledger.scan(intent.research_id).unreadable > 0);
     fs::remove(path);
-    fs::rename(workspace.dir/"original",path);
-    fs::rename(study,workspace.dir/"moved");
-    fs::create_directory_symlink(workspace.dir/"moved",study);
+    fs::rename(workspace.dir / "original", path);
+    fs::rename(study, workspace.dir / "moved");
+    fs::create_directory_symlink(workspace.dir / "moved", study);
     ASSERT_FALSE(ledger.time_available(*session));
+}
+
+TEST(research_ledger_reader_refuses_nonregular_oversized_and_untrusted_paths) {
+    HostAdmissionWorkspace workspace;
+    using agent::plugins::research::read_ledger_file;
+    ASSERT_FALSE(
+        agent::plugins::research::commit_exclusive(workspace.dir / "absent" / "file", "body"));
+    auto root = workspace.dir;
+    auto dir = root / "study" / "attempts";
+    fs::create_directories(dir);
+    auto file = dir / "value.json";
+    std::ofstream(file) << "value";
+    ASSERT_EQ(read_ledger_file(file), std::string("value"));
+    fs::resize_file(file, 0);
+    ASSERT_TRUE(read_ledger_file(file).empty());
+    fs::resize_file(file, 4 * 1024 * 1024 + 1);
+    ASSERT_TRUE(read_ledger_file(file).empty());
+    fs::create_directory(dir / "folder");
+    ASSERT_TRUE(read_ledger_file(dir / "folder").empty());
+    ASSERT_TRUE(read_ledger_file(root / "study" / "value.json").empty());
+    ASSERT_TRUE(read_ledger_file(root / "." / ".wall").empty());
+    ASSERT_TRUE(read_ledger_file(root / ".." / ".wall").empty());
+    ASSERT_TRUE(read_ledger_file(root / "missing" / "study" / ".wall").empty());
+    ASSERT_TRUE(read_ledger_file(file / "study" / ".wall").empty());
+    fs::rename(dir, root / "other");
+    fs::create_directory_symlink(root / "other", dir);
+    ASSERT_TRUE(read_ledger_file(file).empty());
 }

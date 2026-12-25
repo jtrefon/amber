@@ -7,6 +7,9 @@
 
 namespace agent::plugins::research {
 
+// Reads only study/.wall and study/attempts/<file>. Empty means unavailable.
+std::string read_ledger_file(const std::filesystem::path& path);
+
 bool fits_storage(const std::filesystem::path& dir, std::uint64_t budget, std::uint64_t extra);
 
 // Publishes bytes at path exactly once. A path that already exists is left
