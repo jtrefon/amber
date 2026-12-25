@@ -22,8 +22,9 @@ namespace fs = std::filesystem;
 constexpr int kMaxSource = 65536;
 constexpr std::size_t kMaxSources = 16;
 
-std::string leg_id(std::size_t index) {
-    return "source-" + std::to_string(index + 1);
+std::string leg_id(std::size_t index, std::uint32_t revision) {
+    const auto prefix = revision == 1 ? std::string{} : "r" + std::to_string(revision) + "-";
+    return prefix + "source-" + std::to_string(index + 1);
 }
 
 bool valid_text(const std::string& value) {
@@ -98,8 +99,10 @@ std::optional<ObservationStudy> restore(const ResearchSession& session) {
     } catch (const Json::exception&) {
         return std::nullopt;
     }
-    const auto expected = study.charter(c.id);
-    if (!expected || !(*expected == c) || !(session.plan() == study.plan()))
+    auto expected = study.charter(c.id);
+    if (expected)
+        expected->revision = c.revision;
+    if (!expected || !(*expected == c) || !(session.plan() == study.plan(c.revision)))
         return std::nullopt;
     return study;
 }
@@ -164,6 +167,7 @@ struct History {
     std::map<std::string, std::string> digests;
     std::set<std::string> publishers;
     std::size_t count = 0;
+    std::uint32_t revision = 1;
 };
 
 void extract(EvidenceRecord& record, const ObservationStudy& study, const std::string& text) {
@@ -196,8 +200,9 @@ EvidenceRecord observe(const ObservationStudy& study, const History& history, co
                        const ObservationAccess& access) {
     const auto& source = study.sources.at(history.count);
     EvidenceRecord record;
-    record.id = record.attempt_id = record.leg_id = leg_id(history.count);
+    record.id = record.attempt_id = record.leg_id = leg_id(history.count, history.revision);
     record.research_id = id;
+    record.charter_revision = history.revision;
     record.publisher = source.publisher;
     record.provenance = record.id + ".json";
     record.locator = location(source);
@@ -252,9 +257,9 @@ void include(History& history, const EvidenceRecord& record) {
 }
 
 bool verified(const AttemptRecord& row, const EvidenceRecord& r, const ObservationSource& source) {
-    return row.settled && row.owner_id == "observation" && row.charter_revision == 1 &&
-           row.leg_id == r.id && r.attempt_id == r.id && r.leg_id == r.id &&
-           r.charter_revision == 1 && r.publisher == source.publisher &&
+    return row.settled && row.owner_id == "observation" &&
+           row.charter_revision == r.charter_revision && row.leg_id == r.id &&
+           r.attempt_id == r.id && r.leg_id == r.id && r.publisher == source.publisher &&
            r.locator.rfind(location(source), 0) == 0 && row.summary == evidence_digest(r) &&
            row.outcome == (r.access == EvidenceAccess::Available ? AttemptOutcome::Succeeded
                                                                  : AttemptOutcome::Failed);
@@ -274,18 +279,27 @@ void assess(History& history, std::size_t expected) {
                                                       : ObservationAssessment::Supported;
 }
 
-std::optional<History> history_of(const fs::path& root, const std::string& id,
+std::optional<History> history_of(const fs::path& root, const ResearchCharter& charter,
                                   const ObservationStudy& study) {
     History history;
-    const auto scan = AttemptLedger(root).scan(id);
+    const auto& id = charter.id;
+    history.revision = charter.revision;
+    auto scan = AttemptLedger(root).scan(id);
+    auto& rows = scan.records;
+    rows.erase(std::remove_if(rows.begin(), rows.end(),
+                              [&](const auto& row) {
+                                  return row.settled && row.charter_revision < charter.revision;
+                              }),
+               rows.end());
     if (scan.unreadable || scan.records.size() > study.sources.size())
         return std::nullopt;
     while (history.count < scan.records.size()) {
-        const auto key = leg_id(history.count);
+        const auto key = leg_id(history.count, history.revision);
         const auto found = std::find_if(scan.records.begin(), scan.records.end(),
                                         [&](const auto& a) { return a.attempt_id == key; });
         EvidenceRecord r;
-        if (found == scan.records.end() || !EvidenceLedger(root).get(id, key, r).ok() ||
+        if (found == scan.records.end() || found->charter_revision != charter.revision ||
+            !EvidenceLedger(root).get(id, key, r).ok() ||
             !verified(*found, r, study.sources.at(history.count)))
             return std::nullopt;
         include(history, r);
@@ -298,7 +312,7 @@ DomainResult acquire(const fs::path& root, const ResearchSession& session,
                      const ObservationStudy& study, const History& history,
                      const ObservationAccess& access) {
     const auto& c = session.charter();
-    const auto key = leg_id(history.count);
+    const auto key = leg_id(history.count, history.revision);
     std::error_code ec;
     const auto path = root / c.id / (key + ".json");
     if (fs::symlink_status(path, ec).type() != fs::file_type::not_found)
@@ -367,9 +381,13 @@ std::optional<ResearchCharter> ObservationStudy::charter(const std::string& id) 
 }
 
 ResearchPlan ObservationStudy::plan() const {
-    ResearchPlan plan{1, 1, {}};
+    return plan(1);
+}
+
+ResearchPlan ObservationStudy::plan(std::uint32_t revision) const {
+    ResearchPlan plan{1, revision, {}};
     for (std::size_t i = 0; i < sources.size(); ++i)
-        plan.legs.push_back({leg_id(i), {}, "observation-v1"});
+        plan.legs.push_back({leg_id(i, revision), {}, "observation-v1"});
     return plan;
 }
 
@@ -382,8 +400,7 @@ DomainResult ResearchService::advance_observation(std::string_view id,
     const auto study = restore(session);
     if (!study || session.phase() != ResearchPhase::Execute)
         return DomainResult::refused("approved observational execution required");
-    const auto& key = session.charter().id;
-    const auto history = history_of(root_, key, *study);
+    const auto history = history_of(root_, session.charter(), *study);
     if (!history)
         return DomainResult::refused("observation history is damaged or unsettled");
     if (history->count < study->sources.size()) {
@@ -405,7 +422,7 @@ std::optional<ObservationReport> ResearchService::observation_report(std::string
     const auto study = restore(*stored.session);
     if (!study)
         return std::nullopt;
-    auto history = history_of(root_, std::string(id), *study);
+    auto history = history_of(root_, stored.session->charter(), *study);
     if (!history)
         return std::nullopt;
     return history->report;

@@ -1836,3 +1836,11 @@ TEST(research_snapshot_is_owner_private) {
     ASSERT_TRUE(dir_mode == fs::perms::owner_all);
     fs::remove_all(root);
 }
+
+TEST(research_review_rejects_invalid_and_premature_conclusions) {
+    auto draft = valid_session();
+    ASSERT_FALSE(draft.complete("  ").ok());
+    ASSERT_FALSE(draft.complete(std::string(65536, 'x')).ok());
+    ASSERT_FALSE(draft.complete("premature").ok());
+    ASSERT_TRUE(draft.outcome_reason().empty());
+}

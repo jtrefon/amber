@@ -31,6 +31,7 @@ struct ObservationStudy {
     std::vector<ObservationSource> sources;
     std::optional<ResearchCharter> charter(const std::string& id) const;
     ResearchPlan plan() const;
+    ResearchPlan plan(std::uint32_t revision) const;
 };
 
 // Reissued by the trusted host on every step. Only free, explicitly authorized

@@ -365,6 +365,7 @@ UNITTEST_OBJ = $(BUILD_DIR)/tests/run_tests.o \
               $(BUILD_DIR)/plugins/research/research_view.o \
               $(BUILD_DIR)/plugins/research/research_consultation.o \
               $(BUILD_DIR)/plugins/research/research_service.o \
+              $(BUILD_DIR)/plugins/research/research_review.o \
               $(BUILD_DIR)/plugins/research/research_host.o \
               $(BUILD_DIR)/plugins/research/research_commands.o \
               $(BUILD_DIR)/plugins/research/research_plugin.o \

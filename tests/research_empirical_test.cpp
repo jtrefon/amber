@@ -272,3 +272,32 @@ TEST(research_review_stops_on_lost_budget_and_blocks_tampered_conclusions) {
     std::ofstream(changed.root / changed.id / "holdout.json") << "{}";
     ASSERT_FALSE(changed.service.act(changed.id, ready->token, {}).ok());
 }
+
+TEST(research_review_empirical_pivot_can_be_approved_without_reusing_holdout) {
+    Trial t;
+    t.experiment = res::ThresholdExperiment(30, 30);
+    ASSERT_TRUE(t.begin(t.experiment.charter(t.id)));
+    ASSERT_TRUE(t.service.advance_empirical(t.id).ok());
+    auto review = t.service.review(t.id);
+    ASSERT_TRUE(review.has_value());
+    ASSERT_TRUE(review->action == res::ReviewAction::Pivot);
+    res::ObservationStudy study{"Is there independent validation?",
+                                "Validated",
+                                "Rejected",
+                                {{res::SourceKind::Local, "report", "reviewer"}}};
+    ASSERT_TRUE(t.service.propose_followup(t.id, review->token, study).ok());
+    ASSERT_TRUE(t.service.decide(t.id, {1, true, "check external evidence"}).ok());
+    auto stored = t.service.load(t.id);
+    ASSERT_TRUE(stored.session.has_value());
+    ASSERT_TRUE(t.service.approve(t.id, {2, stored.session->digest()}).ok());
+    ASSERT_TRUE(t.service.adopt_plan(t.id, study.plan(2), 0).ok());
+    ASSERT_TRUE(t.service.start_execution(t.id).ok());
+    ASSERT_FALSE(t.service.advance_empirical(t.id).ok());
+    ASSERT_TRUE(t.service.advance_observation(t.id, {}).ok());
+    auto updated = t.service.review(t.id);
+    ASSERT_TRUE(updated.has_value());
+    ASSERT_TRUE(updated->action == res::ReviewAction::Replan);
+    ASSERT_EQ(updated->evidence.size(), 1u);
+    ASSERT_EQ(updated->evidence.front(), std::string("r2-source-1"));
+    ASSERT_FALSE(std::filesystem::exists(t.root / t.id / "holdout.json"));
+}

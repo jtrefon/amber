@@ -206,7 +206,7 @@ DomainResult finish(const AttemptLedger& attempts, const EvidenceLedger& ledger,
     accounting.usage_known = true;
     accounting.retryable = false;
     accounting.reason = saved.reason;
-    accounting.summary = record.content_sha256;
+    accounting.summary = evidence_digest(record);
     if (saved.ok())
         accounting.artifact_path = record.provenance;
     auto outcome = saved.ok() ? AttemptOutcome::Succeeded : AttemptOutcome::Failed;
@@ -298,7 +298,8 @@ bool verified_record(const std::filesystem::path& root, const std::string& id,
            row.charter_revision == 1 && EvidenceLedger(root).get(id, row.attempt_id, record).ok() &&
            record.kind == EvidenceKind::Measurement && record.leg_id == row.leg_id &&
            record.attempt_id == row.attempt_id && record.charter_revision == row.charter_revision &&
-           row.summary == agent::sha256_hex(record.excerpt) && row.summary == record.content_sha256;
+           row.summary == evidence_digest(record) &&
+           record.content_sha256 == agent::sha256_hex(record.excerpt);
 }
 
 // The settlement binds the evidence digest. A crash between settlement and
@@ -346,5 +347,96 @@ DomainResult ResearchService::advance_empirical(std::string_view id) {
             return DomainResult::stale("empirical study changed before review");
         return current.begin_review();
     });
+}
+namespace {
+void interpret_runs(ResearchReview& review, const Json& runs, const std::string& stage) {
+    for (const auto& run : runs) {
+        const auto name = stage + " threshold " + run.at("threshold").dump();
+        if (run.at("class") == "invalid")
+            review.gaps.push_back(name + " outside the permitted range");
+        if (run.at("class") == "regression")
+            review.counterevidence.push_back(name + " regressed with paired range " +
+                                             run.at("delta_range").dump());
+        if (run.at("class") == "inconclusive")
+            review.gaps.push_back(name + " did not clear the paired margin");
+    }
+}
+
+ResearchReview empirical_review(const Json& tuning, const Json& held, bool executing) {
+    ResearchReview review;
+    review.uncertainty =
+        "Three paired seeds per split. Results apply only to this synthetic fixture.";
+    review.alternatives = {"Check whether tuning gains are specific to the sampled inputs.",
+                           "Keep the baseline unless independent measurements justify a change."};
+    if (!tuning.empty())
+        interpret_runs(review, tuning.at("runs"), "tuning");
+    if (!held.empty())
+        interpret_runs(review, held.at("runs"), "holdout");
+    if (executing) {
+        review.action = ReviewAction::Continue;
+        review.reason = tuning.empty()
+                            ? "Measure the two approved candidates against baseline."
+                            : "Advance the frozen comparison or recover its settled review.";
+    } else if (!held.empty() && held.contains("selected")) {
+        review.action = ReviewAction::Conclude;
+        review.reason = "Threshold " + held.at("selected").dump() +
+                        " improved on every holdout seed. Paired gain range " +
+                        held.at("runs").at(0).at("delta_range").dump() + " per 100.";
+    } else if (held.empty() && !review.counterevidence.empty()) {
+        review.action = ReviewAction::Conclude;
+        review.reason = "No tested candidate met the tuning rule. Retain the baseline.";
+    } else {
+        review.action = ReviewAction::Pivot;
+        review.reason = "The comparison is inconclusive. Seek independent evidence without reusing "
+                        "the holdout.";
+    }
+    return review;
+}
+
+bool read_stages(const std::filesystem::path& root, const ResearchCharter& charter,
+                 const AttemptScan& scan, Json& tuning, Json& held) {
+    for (const auto& row : scan.records) {
+        EvidenceRecord record;
+        if (!verified_record(root, charter.id, row, record))
+            return false;
+        auto body = Json::parse(record.excerpt, nullptr, false);
+        if (!body.is_object() || !body.contains("protocol") ||
+            body.at("protocol") != charter_binding_sha256(charter))
+            return false;
+        if (row.leg_id == "tuning")
+            tuning = std::move(body);
+        else if (row.leg_id == "holdout")
+            held = std::move(body);
+        else
+            return false;
+    }
+    return true;
+}
+} // namespace
+
+std::optional<ResearchReview> ThresholdExperiment::assess(const std::filesystem::path& root,
+                                                          const ResearchSession& session) {
+    const auto& charter = session.charter();
+    if (!approved_trial(charter) || !(session.plan() == plan()))
+        return std::nullopt;
+    const auto scan = AttemptLedger(root).scan(charter.id);
+    if (scan.unreadable || scan.records.size() > 2)
+        return std::nullopt;
+    Json tuning, held;
+    if (!read_stages(root, charter, scan, tuning, held))
+        return std::nullopt;
+    const bool executing = session.phase() == ResearchPhase::Execute;
+    if (!held.empty() &&
+        (!tuning.contains("selected") || !held.contains("runs") || held.at("runs").size() != 1))
+        return std::nullopt;
+    if (!executing && (tuning.empty() || tuning.contains("selected") == held.empty()))
+        return std::nullopt;
+    try {
+        if (!held.empty() && held.at("runs").at(0).at("threshold") != tuning.at("selected"))
+            return std::nullopt;
+        return empirical_review(tuning, held, executing);
+    } catch (const Json::exception&) {
+        return std::nullopt;
+    }
 }
 } // namespace agent::plugins::research

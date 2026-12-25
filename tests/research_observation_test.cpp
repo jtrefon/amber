@@ -91,6 +91,9 @@ TEST(research_observation_local_resume_deduplicates_and_preserves_conflict) {
     ASSERT_TRUE(report->conflict && report->incomplete);
     ASSERT_EQ(report->supporting.size(), 1u);
     ASSERT_EQ(report->duplicates.size(), 1u);
+    auto review = restarted.review("roads");
+    ASSERT_TRUE(review.has_value());
+    ASSERT_FALSE(review->gaps.empty());
     ASSERT_EQ(report->independent_publishers, 2u);
     ASSERT_FALSE(t.evidence("source-2").source_independent);
     ASSERT_FALSE(t.evidence("source-4").source_independent);
@@ -191,6 +194,9 @@ TEST(research_observation_mixed_content_is_data_and_gaps_are_incomplete) {
     ASSERT_TRUE(report.has_value());
     ASSERT_TRUE(report->assessment == obs::ObservationAssessment::Conflicting);
     ASSERT_EQ(report->unresolved.size(), 1u);
+    auto review = t.service.review("roads");
+    ASSERT_TRUE(review.has_value());
+    ASSERT_TRUE(review->gaps.size() >= 2);
     ASSERT_EQ(report->unavailable.size(), 1u);
     ASSERT_EQ(pages.calls, 3);
 }
@@ -206,6 +212,7 @@ TEST(research_observation_partial_attempt_and_corrupt_evidence_block_replay) {
     std::ofstream(t.root / "roads" / "source-1.json") << "{}";
     ASSERT_FALSE(t.service.advance_observation("roads", access).ok());
     ASSERT_FALSE(t.service.observation_report("roads").has_value());
+    ASSERT_FALSE(t.service.review("roads").has_value());
     Sources other;
     other.study = t.study;
     ASSERT_TRUE(other.start());
@@ -329,6 +336,11 @@ TEST(research_review_replan_requires_reapproval_and_keeps_revisions_separate) {
     ASSERT_TRUE(review->action == obs::ReviewAction::Replan);
     ASSERT_FALSE(review->gaps.empty());
     auto next = t.study;
+    ASSERT_FALSE(t.service.act("roads", review->token, {}).ok());
+    ASSERT_FALSE(t.service.propose_followup("roads", review->token, next).ok());
+    next.question = "Another question?";
+    ASSERT_FALSE(t.service.propose_followup("roads", review->token, next).ok());
+    next = t.study;
     next.sources.push_back({Kind::Local, "two", "county"});
     std::ofstream(t.root / "two") << "Notice\nRoute open";
     ASSERT_TRUE(t.service.propose_followup("roads", review->token, next).ok());
@@ -337,8 +349,7 @@ TEST(research_review_replan_requires_reapproval_and_keeps_revisions_separate) {
     ASSERT_TRUE(stored.session.has_value());
     ASSERT_FALSE(t.service.advance_observation("roads", {next.sources}).ok());
     ASSERT_TRUE(t.service.approve("roads", {2, stored.session->digest()}).ok());
-    auto plan = next.plan();
-    plan.base_charter_revision = 2;
+    auto plan = next.plan(stored.session->charter().revision);
     ASSERT_TRUE(t.service.adopt_plan("roads", plan, 0).ok());
     ASSERT_TRUE(t.service.start_execution("roads").ok());
     for (int i = 0; i < 2; ++i)
@@ -349,4 +360,18 @@ TEST(research_review_replan_requires_reapproval_and_keeps_revisions_separate) {
     ASSERT_EQ(final->evidence.size(), 2u);
     ASSERT_EQ(t.evidence("source-1").charter_revision, 1u);
     ASSERT_TRUE(t.service.act("roads", final->token, {}).ok());
+}
+
+TEST(research_review_rejects_missing_studies_and_premature_followups) {
+    Sources t;
+    ASSERT_FALSE(t.service.review("roads").has_value());
+    ASSERT_FALSE(t.service.act("roads", "missing", {}).ok());
+    ASSERT_FALSE(t.service.propose_followup("roads", "missing", t.study).ok());
+    t.study.sources = {{Kind::Local, "one", "city"}};
+    ASSERT_TRUE(t.start());
+    auto step = t.service.review("roads");
+    ASSERT_TRUE(step.has_value());
+    ASSERT_FALSE(t.service.propose_followup("roads", step->token, t.study).ok());
+    ASSERT_TRUE(t.service.act("roads", step->token, {t.study.sources}).ok());
+    ASSERT_FALSE(t.service.propose_followup("roads", step->token, t.study).ok());
 }

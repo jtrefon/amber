@@ -233,6 +233,7 @@ public:
     DomainResult resume();
     DomainResult interrupt(const std::string& reason);
     DomainResult complete();
+    DomainResult complete(const std::string& conclusion);
     DomainResult fail(const std::string& reason);
     DomainResult cancel(const std::string& reason);
 

@@ -51,8 +51,10 @@ DomainResult ResearchService::adopt_plan(std::string_view id, const ResearchPlan
 
 DomainResult ResearchService::start_execution(std::string_view id) {
     return mutate(id, [this](ResearchSession& session) {
-        const auto started = session.start_execution();
-        return started.ok() ? AttemptLedger(root_).start_budget(session) : started;
+        auto started = session.start_execution();
+        if (!started.ok())
+            return started;
+        return AttemptLedger(root_).start_budget(session);
     });
 }
 
