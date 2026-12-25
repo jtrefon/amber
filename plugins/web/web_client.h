@@ -25,6 +25,10 @@ struct HttpResponse {
 class WebTransport {
 public:
     virtual ~WebTransport() = default;
+    // A grant for one URI never grants the redirect target.
+    virtual std::optional<HttpResponse> get_exact(const std::string&, int, int) {
+        return std::nullopt;
+    }
     virtual std::optional<HttpResponse> get(const std::string& url, int timeout_s,
                                             int max_bytes) = 0;
 };
@@ -32,6 +36,8 @@ public:
 class CurlWebTransport : public WebTransport {
 public:
     std::optional<HttpResponse> get(const std::string& url, int timeout_s, int max_bytes) override;
+    std::optional<HttpResponse> get_exact(const std::string& url, int timeout_s,
+                                          int max_bytes) override;
 };
 
 class WebClient {

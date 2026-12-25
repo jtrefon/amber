@@ -24,6 +24,8 @@ struct EvidenceListing {
     std::vector<EvidenceRecord> records;
 };
 
+std::string evidence_digest(const EvidenceRecord& record);
+
 class EvidenceLedger {
 public:
     explicit EvidenceLedger(std::filesystem::path root);

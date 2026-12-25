@@ -9,6 +9,7 @@
 #include "plugins/research/research_coordinator.h"
 #include "plugins/research/research_domain.h"
 #include "plugins/research/research_ledger.h"
+#include "plugins/research/research_observation.h"
 #include "plugins/research/research_store.h"
 #include "plugins/research/research_view.h"
 
@@ -36,6 +37,8 @@ public:
     DomainResult start_execution(std::string_view id);
     // Advance one approved fixture stage or recover a pending review transition.
     DomainResult advance_empirical(std::string_view id);
+    DomainResult advance_observation(std::string_view id, const ObservationAccess& access);
+    std::optional<ObservationReport> observation_report(std::string_view id) const;
     DomainResult pause(std::string_view id);
     DomainResult resume(std::string_view id);
     DomainResult cancel(std::string_view id, const std::string& reason);

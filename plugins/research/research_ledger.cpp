@@ -351,6 +351,10 @@ std::string earlier_copy(const std::vector<EvidenceRecord>& records, const Evide
 
 } // namespace
 
+std::string evidence_digest(const EvidenceRecord& record) {
+    return agent::sha256_hex(encode_record(record).dump());
+}
+
 EvidenceLedger::EvidenceLedger(fs::path root) : root_(std::move(root)) {}
 
 DomainResult EvidenceLedger::put(const EvidenceRecord& record) const {

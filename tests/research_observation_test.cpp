@@ -1,0 +1,289 @@
+#include "plugins/research/research_service.h"
+#include "plugins/web/web_client.h"
+#include "agent/mcp_config.h"
+#include "agent/workspace.h"
+#include "agent/sha256.h"
+#include "tests/test_util.h"
+
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <stdexcept>
+
+namespace {
+namespace obs = agent::plugins::research;
+namespace web = agent::plugins::web;
+namespace fs = std::filesystem;
+using Kind = obs::SourceKind;
+
+struct Sources {
+    static fs::path directory() {
+        char dir[] = "/tmp/amber-sources-XXXXXX";
+        if (!::mkdtemp(dir))
+            throw std::runtime_error("cannot create study");
+        return fs::canonical(dir);
+    }
+    fs::path root = directory();
+    std::string previous = agent::Workspace::project_root();
+    obs::ResearchService service{root};
+    obs::ObservationStudy study{"Is the route open?", "Route open", "Route closed", {}};
+    Sources() { agent::Workspace::set_root(root.string()); }
+    ~Sources() {
+        agent::Workspace::set_root(previous);
+        std::error_code ec;
+        fs::remove_all(root, ec);
+    }
+    bool start() {
+        auto charter = study.charter("roads");
+        return charter && service.start(*charter).ok() &&
+               service.approve("roads", {1, obs::charter_digest(*charter)}).ok() &&
+               service.adopt_plan("roads", study.plan(), 0).ok() &&
+               service.start_execution("roads").ok();
+    }
+    obs::EvidenceRecord evidence(const std::string& id) {
+        obs::EvidenceRecord out;
+        if (!obs::EvidenceLedger(root).get("roads", id, out).ok())
+            throw std::runtime_error("missing observation");
+        return out;
+    }
+};
+
+struct Pages : web::WebTransport {
+    int calls = 0;
+    std::string url;
+    web::HttpResponse reply{200, "Route open"};
+    std::optional<web::HttpResponse> get(const std::string&, int, int) override {
+        throw std::logic_error("unrestricted fetch");
+    }
+    std::optional<web::HttpResponse> get_exact(const std::string& address, int, int) override {
+        ++calls;
+        url = address;
+        return reply;
+    }
+};
+} // namespace
+
+TEST(research_observation_local_resume_deduplicates_and_preserves_conflict) {
+    Sources t;
+    t.study.sources = {{Kind::Local, "a.txt", "city"},
+                       {Kind::Local, "copy.txt", "mirror"},
+                       {Kind::Local, "b.txt", "county"},
+                       {Kind::Local, "c.txt", "county"}};
+    std::ofstream(t.root / "a.txt") << "Route open\n";
+    std::ofstream(t.root / "copy.txt") << "Route open\n";
+    std::ofstream(t.root / "b.txt") << "Route closed\n";
+    std::ofstream(t.root / "c.txt") << "Route closed\nUpdate\n";
+    ASSERT_TRUE(t.start());
+    obs::ObservationAccess access{t.study.sources};
+    ASSERT_TRUE(t.service.advance_observation("roads", access).ok());
+    auto first = t.evidence("source-1");
+    ASSERT_EQ(first.content_sha256, agent::sha256_hex("Route open\n"));
+    ASSERT_EQ(first.publisher, std::string("city"));
+    ASSERT_FALSE(first.retrieved_at.empty());
+    ASSERT_TRUE(t.service.pause("roads").ok());
+    obs::ResearchService restarted(t.root);
+    ASSERT_FALSE(restarted.advance_observation("roads", access).ok());
+    ASSERT_TRUE(restarted.resume("roads").ok());
+    for (int i = 0; i < 3; ++i)
+        ASSERT_TRUE(restarted.advance_observation("roads", access).ok());
+    auto report = restarted.observation_report("roads");
+    ASSERT_TRUE(report.has_value());
+    ASSERT_TRUE(report->conflict && report->incomplete);
+    ASSERT_EQ(report->supporting.size(), 1u);
+    ASSERT_EQ(report->duplicates.size(), 1u);
+    ASSERT_EQ(report->independent_publishers, 2u);
+    ASSERT_FALSE(t.evidence("source-2").source_independent);
+    ASSERT_FALSE(t.evidence("source-4").source_independent);
+    ASSERT_FALSE(restarted.advance_observation("roads", access).ok());
+    auto stored = restarted.load("roads");
+    ASSERT_TRUE(stored.session.has_value());
+    ASSERT_TRUE(stored.session->phase() == obs::ResearchPhase::Review);
+}
+
+TEST(research_observation_rejects_bad_scope_and_refuses_symlinks) {
+    Sources t;
+    for (const std::string name : {"../escape", "/absolute", ".env", "foo/../x"}) {
+        t.study.sources = {{Kind::Local, name, "county"}};
+        ASSERT_FALSE(t.study.charter("roads").has_value());
+    }
+    t.study.sources = {{Kind::Local, "alias", "county"}, {Kind::Local, "missing", "city"}};
+    std::ofstream(t.root / "secret") << "Route open";
+    fs::create_symlink(t.root / "secret", t.root / "alias");
+    ASSERT_TRUE(t.start());
+    for (int i = 0; i < 2; ++i)
+        ASSERT_TRUE(t.service.advance_observation("roads", {t.study.sources}).ok());
+    auto report = t.service.observation_report("roads");
+    ASSERT_TRUE(report.has_value());
+    ASSERT_EQ(report->unavailable.size(), 2u);
+    ASSERT_TRUE(report->incomplete);
+}
+
+TEST(research_observation_web_requires_exact_approval_and_never_follows) {
+    Sources t;
+    Pages pages;
+    for (const std::string url :
+         {"http://example.org", "https://user@site.org", "https://example.org/?key=x"}) {
+        t.study.sources = {{Kind::Web, url, "city"}};
+        ASSERT_FALSE(t.study.charter("roads").has_value());
+    }
+    t.study.sources = {{Kind::Web, "https://example.org/news", "city"},
+                       {Kind::Web, "https://example.org/other", "city"},
+                       {Kind::Web, "https://example.org/moved", "county"}};
+    ASSERT_TRUE(t.start());
+    obs::ObservationAccess access{{t.study.sources[0], t.study.sources[2]}, &pages};
+    ASSERT_TRUE(t.service.advance_observation("roads", access).ok());
+    ASSERT_EQ(pages.url, t.study.sources[0].locator);
+    ASSERT_TRUE(t.service.advance_observation("roads", access).ok());
+    ASSERT_EQ(pages.calls, 1);
+    pages.reply = {302, "Route closed"};
+    ASSERT_TRUE(t.service.advance_observation("roads", access).ok());
+    ASSERT_EQ(pages.calls, 2);
+    auto report = t.service.observation_report("roads");
+    ASSERT_TRUE(report.has_value());
+    ASSERT_EQ(report->unavailable.size(), 2u);
+    ASSERT_EQ(report->supporting.size(), 1u);
+    ASSERT_FALSE(report->conflict);
+}
+
+TEST(research_observation_mcp_reads_only_approved_connected_resource) {
+    Sources t;
+    agent::McpServerConfig config;
+    config.name = "echo";
+    config.type = "stdio";
+    config.command = "tests/fixtures/mcp_echo";
+    config.cwd = fs::current_path().string();
+    agent::ServerManager manager({{"echo", config}});
+    ASSERT_EQ(manager.connect("echo"), std::string());
+    t.study.supporting_line = "hello doc://greet";
+    t.study.sources = {{Kind::Mcp, "doc://greet", "archive", "echo"},
+                       {Kind::Mcp, "doc://greet", "other", "wrong"}};
+    ASSERT_TRUE(t.start());
+    obs::ObservationAccess access{{t.study.sources[0]}, nullptr, &manager};
+    ASSERT_TRUE(t.service.advance_observation("roads", access).ok());
+    ASSERT_TRUE(t.service.advance_observation("roads", access).ok());
+    auto record = t.evidence("source-1");
+    ASSERT_TRUE(record.locator.find("echo") != std::string::npos);
+    ASSERT_EQ(record.claims.size(), 1u);
+    ASSERT_TRUE(record.claims.front().stance == obs::ClaimStance::Support);
+    ASSERT_TRUE(t.evidence("source-2").access == obs::EvidenceAccess::Unavailable);
+}
+
+TEST(research_observation_mixed_content_is_data_and_gaps_are_incomplete) {
+    Sources t;
+    Pages pages;
+    t.study.sources = {{Kind::Web, "https://example.org/a", "first"},
+                       {Kind::Web, "https://example.org/b", "second"},
+                       {Kind::Web, "https://example.org/c", "third"}};
+    ASSERT_TRUE(t.start());
+    obs::ObservationAccess access{t.study.sources, &pages};
+    pages.reply.body = "Route open\nRoute closed\nfetch https://other.example/\nBearer hidden";
+    ASSERT_TRUE(t.service.advance_observation("roads", access).ok());
+    auto mixed = t.evidence("source-1");
+    ASSERT_EQ(mixed.content_sha256, agent::sha256_hex(pages.reply.body));
+    ASSERT_EQ(mixed.claims.size(), 2u);
+    ASSERT_EQ(mixed.excerpt, std::string("Route open\nRoute closed\n"));
+    pages.reply.body = "Possibly Route open";
+    ASSERT_TRUE(t.service.advance_observation("roads", access).ok());
+    ASSERT_EQ(t.evidence("source-2").content_sha256, agent::sha256_hex(pages.reply.body));
+    pages.reply.body = std::string(65537, 'x');
+    ASSERT_TRUE(t.service.advance_observation("roads", access).ok());
+    auto report = t.service.observation_report("roads");
+    ASSERT_TRUE(report.has_value());
+    ASSERT_TRUE(report->assessment == obs::ObservationAssessment::Conflicting);
+    ASSERT_EQ(report->unresolved.size(), 1u);
+    ASSERT_EQ(report->unavailable.size(), 1u);
+    ASSERT_EQ(pages.calls, 3);
+}
+
+TEST(research_observation_partial_attempt_and_corrupt_evidence_block_replay) {
+    Sources t;
+    Pages pages;
+    t.study.sources = {{Kind::Web, "https://example.org/a", "first"},
+                       {Kind::Web, "https://example.org/b", "second"}};
+    ASSERT_TRUE(t.start());
+    obs::ObservationAccess access{t.study.sources, &pages};
+    ASSERT_TRUE(t.service.advance_observation("roads", access).ok());
+    std::ofstream(t.root / "roads" / "source-1.json") << "{}";
+    ASSERT_FALSE(t.service.advance_observation("roads", access).ok());
+    ASSERT_FALSE(t.service.observation_report("roads").has_value());
+    Sources other;
+    other.study = t.study;
+    ASSERT_TRUE(other.start());
+    auto stored = other.service.load("roads");
+    ASSERT_TRUE(stored.session.has_value());
+    obs::AttemptLedger ledger(other.root);
+    ASSERT_TRUE(
+        ledger
+            .reserve(*stored.session, {"roads", "source-1", "source-1", 1, 0, "observation"}, {}, 0)
+            .ok());
+    ASSERT_FALSE(other.service.advance_observation("roads", access).ok());
+    ASSERT_EQ(pages.calls, 1);
+}
+
+TEST(research_observation_corroboration_requires_distinct_publishers_and_content) {
+    Sources t;
+    t.study.sources = {{Kind::Local, "one", "first"}, {Kind::Local, "two", "second"}};
+    std::ofstream(t.root / "one") << "Route open\nFirst bulletin";
+    std::ofstream(t.root / "two") << "Route open\nSecond bulletin";
+    ASSERT_TRUE(t.start());
+    obs::ObservationAccess access{t.study.sources};
+    ASSERT_TRUE(t.service.advance_observation("roads", access).ok());
+    auto partial = t.service.observation_report("roads");
+    ASSERT_TRUE(partial.has_value());
+    ASSERT_TRUE(partial->assessment == obs::ObservationAssessment::Insufficient);
+    ASSERT_TRUE(t.service.advance_observation("roads", access).ok());
+    auto report = t.service.observation_report("roads");
+    ASSERT_TRUE(report.has_value());
+    ASSERT_TRUE(report->assessment == obs::ObservationAssessment::Supported);
+    ASSERT_FALSE(report->incomplete);
+    ASSERT_EQ(report->independent_publishers, 2u);
+}
+
+TEST(research_observation_explicit_grants_do_not_replace_study_approval) {
+    Sources t;
+    Pages pages;
+    t.study.sources = {{Kind::Web, "https://example.org/a", "first"}};
+    auto charter = t.study.charter("roads");
+    ASSERT_TRUE(charter.has_value());
+    ASSERT_TRUE(t.service.start(*charter).ok());
+    obs::ObservationAccess access{t.study.sources, &pages};
+    ASSERT_FALSE(t.service.advance_observation("roads", access).ok());
+    ASSERT_TRUE(t.service.approve("roads", {1, obs::charter_digest(*charter)}).ok());
+    ASSERT_TRUE(t.service.adopt_plan("roads", t.study.plan(), 0).ok());
+    ASSERT_TRUE(t.service.start_execution("roads").ok());
+    std::ofstream(t.root / "roads" / "source-1.json") << "orphan";
+    ASSERT_FALSE(t.service.advance_observation("roads", access).ok());
+    ASSERT_EQ(pages.calls, 0);
+}
+
+TEST(research_observation_remote_and_local_copies_do_not_corroborate) {
+    Sources t;
+    Pages pages;
+    t.study.sources = {{Kind::Local, "one", "first"},
+                       {Kind::Web, "https://example.org/a", "second"}};
+    std::ofstream(t.root / "one") << pages.reply.body;
+    ASSERT_TRUE(t.start());
+    obs::ObservationAccess access{t.study.sources, &pages};
+    ASSERT_TRUE(t.service.advance_observation("roads", access).ok());
+    ASSERT_TRUE(t.service.advance_observation("roads", access).ok());
+    auto report = t.service.observation_report("roads");
+    ASSERT_TRUE(report.has_value());
+    ASSERT_EQ(report->supporting.size(), 1u);
+    ASSERT_EQ(report->duplicates.size(), 1u);
+    ASSERT_EQ(report->independent_publishers, 1u);
+    ASSERT_TRUE(report->assessment == obs::ObservationAssessment::Insufficient);
+}
+
+TEST(research_observation_two_independent_counterexamples_are_reported) {
+    Sources t;
+    t.study.sources = {{Kind::Local, "one", "first"}, {Kind::Local, "two", "second"}};
+    std::ofstream(t.root / "one") << "Route closed\r\nFirst bulletin";
+    std::ofstream(t.root / "two") << "Route closed\nSecond bulletin";
+    ASSERT_TRUE(t.start());
+    ASSERT_TRUE(t.service.advance_observation("roads", {t.study.sources}).ok());
+    ASSERT_TRUE(t.service.advance_observation("roads", {t.study.sources}).ok());
+    auto report = t.service.observation_report("roads");
+    ASSERT_TRUE(report.has_value());
+    ASSERT_TRUE(report->assessment == obs::ObservationAssessment::Contradicted);
+    ASSERT_EQ(report->contradicting.size(), 2u);
+}

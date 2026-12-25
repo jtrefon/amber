@@ -34,17 +34,15 @@ std::string cap_utf8(const std::string& text, std::size_t limit) {
     return text.substr(0, end);
 }
 
-} // namespace
-
-std::optional<HttpResponse> CurlWebTransport::get(const std::string& url, int timeout_s,
-                                                  int max_bytes) {
+std::optional<HttpResponse> request(const std::string& url, int timeout_s, int max_bytes,
+                                    bool redirects) {
     CURL* curl = curl_easy_init();
     if (!curl)
         return std::nullopt;
     BodyBuffer buffer;
     buffer.limit = static_cast<std::size_t>(std::max(1024, max_bytes));
     curl_easy_setopt(curl, CURLOPT_URL, url.c_str());
-    curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
+    curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, redirects ? 1L : 0L);
     curl_easy_setopt(curl, CURLOPT_MAXREDIRS, 5L);
     curl_easy_setopt(curl, CURLOPT_USERAGENT, user_agent().c_str());
     curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, write_body);
@@ -58,6 +56,18 @@ std::optional<HttpResponse> CurlWebTransport::get(const std::string& url, int ti
     if (rc != CURLE_OK)
         return std::nullopt;
     return HttpResponse{status, std::move(buffer.body)};
+}
+
+} // namespace
+
+std::optional<HttpResponse> CurlWebTransport::get(const std::string& url, int timeout_s,
+                                                  int max_bytes) {
+    return request(url, timeout_s, max_bytes, true);
+}
+
+std::optional<HttpResponse> CurlWebTransport::get_exact(const std::string& url, int timeout_s,
+                                                        int max_bytes) {
+    return request(url, timeout_s, max_bytes, false);
 }
 
 WebClient::WebClient(WebSettings settings, std::shared_ptr<WebTransport> transport)
