@@ -224,7 +224,9 @@ std::optional<json> payload_of(const fs::path& path) {
     const bool object = body.is_object();
     if (!object)
         return std::nullopt;
-    if (!body.contains("schema") || !body["schema"].is_number_integer())
+    const auto schema_field = body.find("schema");
+    const auto end = body.end();
+    if (schema_field == end || !schema_field->is_number_integer())
         return std::nullopt;
     const int schema = body.value("schema", 0);
     if (schema != kSchema)
@@ -331,7 +333,8 @@ std::uint64_t reservation_charge(const fs::path& dir, const ReservationFile& fil
     if (!file.payload.contains("leg_id"))
         return 0;
     const auto reserve = file.payload.find("token_reserve");
-    if (reserve == file.payload.end() || !reserve->is_number_unsigned())
+    const auto end = file.payload.end();
+    if (reserve == end || !reserve->is_number_unsigned())
         return std::numeric_limits<std::uint64_t>::max();
     return reserve->get<std::uint64_t>();
 }
@@ -411,14 +414,25 @@ std::int64_t now_ms() {
 
 bool clock_valid(const fs::path& file, const ResearchCharter& charter) {
     std::error_code ec;
-    if (!fs::is_regular_file(fs::symlink_status(file, ec)) || fs::file_size(file, ec) > 1024 || ec)
+    const auto status = fs::symlink_status(file, ec);
+    if (!fs::is_regular_file(status))
+        return false;
+    const auto size = fs::file_size(file, ec);
+    if (size > 1024)
         return false;
     const auto clock = payload_of(file);
     if (!clock || !clock->contains("started") || !clock->at("started").is_number_unsigned())
         return false;
     const auto start = clock->at("started").get<std::int64_t>();
     const auto now = now_ms();
-    return clock->contains("id") && clock->at("id") == charter.id && start > 0 && now >= start &&
+    const auto id = clock->find("id");
+    const auto end = clock->end();
+    if (id == end)
+        return false;
+    const auto expected = json(charter.id);
+    if (*id != expected)
+        return false;
+    return start > 0 && now >= start &&
            static_cast<std::uint64_t>((now - start) / 1000) < charter.limits.wall_seconds;
 }
 
@@ -491,8 +505,13 @@ bool ensure_clock(const AttemptLedger& ledger, const ResearchSession& session,
     if (ledger.time_available(session))
         return true;
     // In-memory coordinator fixtures have no service to start their clock.
-    return !fs::exists(dir.parent_path() / "snapshot.json") && reservations(dir).empty() &&
-           ledger.start_budget(session).ok();
+    const auto snapshot = dir.parent_path() / "snapshot.json";
+    if (fs::exists(snapshot))
+        return false;
+    const auto prior = reservations(dir);
+    if (!prior.empty())
+        return false;
+    return ledger.start_budget(session).ok();
 }
 
 bool publish_attempt(const fs::path& reserved, const fs::path& path, const std::string& bytes) {
@@ -501,8 +520,8 @@ bool publish_attempt(const fs::path& reserved, const fs::path& path, const std::
         !intent->at("storage_bytes").is_number_unsigned())
         return false;
     const auto budget = intent->at("storage_bytes").get<std::uint64_t>();
-    return fits_storage(reserved.parent_path().parent_path(), budget, bytes.size()) &&
-           commit_exclusive(path, bytes);
+    const auto study = reserved.parent_path().parent_path();
+    return fits_storage(study, budget, bytes.size()) && commit_exclusive(path, bytes);
 }
 
 bool same_binding_payload(const json& payload, std::string_view task_id,
@@ -524,7 +543,8 @@ DomainResult AttemptLedger::start_budget(const ResearchSession& session) const {
                    ? DomainResult::accepted()
                    : DomainResult::refused("research clock is invalid or expired");
     const auto body = envelope({{"id", charter.id}, {"started", now_ms()}});
-    if (!fits_storage(file.parent_path(), charter.limits.storage_bytes, body.size()) ||
+    const auto study = file.parent_path();
+    if (!fits_storage(study, charter.limits.storage_bytes, body.size()) ||
         !commit_exclusive(file, body))
         return DomainResult::refused("cannot persist research clock");
     return DomainResult::accepted();

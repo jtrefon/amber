@@ -7,6 +7,7 @@ namespace agent::plugins::research {
 enum class ReviewAction { Continue, Replan, Pivot, Conclude, Stop };
 
 struct ResearchReview {
+    bool evidence_complete = false;
     ReviewAction action = ReviewAction::Stop;
     std::string reason;
     std::string uncertainty;

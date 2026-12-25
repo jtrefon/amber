@@ -46,11 +46,16 @@ std::string correlation(const std::string& id, const std::string& leg, const std
     return id + ":" + leg + ":" + attempt + ":" + std::to_string(revision);
 }
 
+bool valid_usage(const HostWorkSnapshot& snapshot) {
+    return snapshot.usage_measured && snapshot.prompt_tokens >= 0 &&
+           snapshot.completion_tokens >= 0;
+}
+
 bool matches_task(const AttemptBinding& binding, const HostWorkSnapshot& snapshot) {
+    const auto expected = correlation(binding.research_id, binding.leg_id, binding.attempt_id,
+                                      binding.charter_revision);
     return snapshot.found && snapshot.task_id == binding.task_id &&
-           snapshot.owner_id == binding.owner_id &&
-           snapshot.correlation_id == correlation(binding.research_id, binding.leg_id,
-                                                  binding.attempt_id, binding.charter_revision);
+           snapshot.owner_id == binding.owner_id && snapshot.correlation_id == expected;
 }
 
 HostWorkRequest work_request(const ResearchSession& session, const ResearchLeg& leg,
@@ -136,8 +141,7 @@ DomainResult settle_snapshot(const AttemptLedger& ledger, const std::string& res
     const AttemptOutcome outcome = outcome_of(snapshot.state, retryable);
     AttemptAccounting accounting;
     accounting.task_id = binding.task_id;
-    accounting.usage_known =
-        snapshot.usage_measured && snapshot.prompt_tokens >= 0 && snapshot.completion_tokens >= 0;
+    accounting.usage_known = valid_usage(snapshot);
     if (accounting.usage_known) {
         const long prompt = std::max(0L, snapshot.prompt_tokens);
         const long completion = std::max(0L, snapshot.completion_tokens);
@@ -179,7 +183,7 @@ DomainResult stop_one(const fs::path& root, const std::string& research_id,
 bool spent_reservation(const HostWorkSnapshot& snapshot, std::uint64_t reserve) {
     if (!snapshot.usage_measured)
         return false;
-    if (snapshot.prompt_tokens < 0 || snapshot.completion_tokens < 0)
+    if (!valid_usage(snapshot))
         return true;
     const auto prompt = static_cast<std::uint64_t>(snapshot.prompt_tokens);
     return prompt >= reserve ||
@@ -231,8 +235,7 @@ AttemptAccounting cancelled_accounting(const AttemptBinding& binding,
     accounting.reason = reason;
     if (!matches_task(binding, after))
         return accounting;
-    accounting.usage_known =
-        after.usage_measured && after.prompt_tokens >= 0 && after.completion_tokens >= 0;
+    accounting.usage_known = valid_usage(after);
     if (accounting.usage_known) {
         accounting.prompt_tokens = static_cast<std::uint64_t>(std::max(0L, after.prompt_tokens));
         accounting.completion_tokens =

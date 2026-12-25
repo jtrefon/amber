@@ -1,3 +1,4 @@
+#include "tests/research_receipt_fixture.h"
 #include "plugins/research/research_empirical.h"
 #include "plugins/research/research_service.h"
 #include "test_util.h"
@@ -300,4 +301,135 @@ TEST(research_review_empirical_pivot_can_be_approved_without_reusing_holdout) {
     ASSERT_EQ(updated->evidence.size(), 1u);
     ASSERT_EQ(updated->evidence.front(), std::string("r2-source-1"));
     ASSERT_FALSE(std::filesystem::exists(t.root / t.id / "holdout.json"));
+}
+
+TEST(research_empirical_refuses_missing_studies_and_malformed_protocols) {
+    Trial empty;
+    ASSERT_FALSE(empty.service.advance_empirical(empty.id).ok());
+    ASSERT_FALSE(empty.experiment.step(empty.root, empty.id, 0).ok());
+    for (const auto* values : {"false", "[]", "[null,1]", "[1,null]", "[50,105]"}) {
+        Trial t;
+        auto c = t.experiment.charter(t.id);
+        c.scope = std::string("{\"thresholds\":") + values + "}";
+        ASSERT_TRUE(t.begin(c));
+        ASSERT_FALSE(t.service.advance_empirical(t.id).ok());
+        ASSERT_FALSE(t.service.review(t.id));
+    }
+}
+
+TEST(research_empirical_refuses_unreadable_reservation_and_missing_stage) {
+    Trial t;
+    ASSERT_TRUE(t.begin(t.experiment.charter(t.id)));
+    auto stored = t.service.load(t.id);
+    ASSERT_TRUE(stored.session.has_value());
+    ASSERT_TRUE(stored.session->begin_review().ok());
+    ASSERT_FALSE(t.experiment.assess(t.root, *stored.session));
+    ASSERT_TRUE(t.service.advance_empirical(t.id).ok());
+    ASSERT_FALSE(t.experiment.assess(t.root, *stored.session));
+    auto dir = t.root / t.id / "attempts";
+    std::ofstream(dir / "extra.json") << "{}";
+    ASSERT_FALSE(t.service.review(t.id));
+    ASSERT_FALSE(t.service.advance_empirical(t.id).ok());
+    std::filesystem::copy_file(dir / "tuning.json", dir / "extra.json",
+                               std::filesystem::copy_options::overwrite_existing);
+    ASSERT_FALSE(t.experiment.step(t.root, t.id, 0).ok());
+}
+
+TEST(research_empirical_stale_tuning_and_malformed_holdout_are_not_reviewable) {
+    Trial t;
+    t.experiment = res::ThresholdExperiment(50, 40);
+    ASSERT_TRUE(t.begin(t.experiment.charter(t.id)));
+    ASSERT_TRUE(t.service.advance_empirical(t.id).ok());
+    const auto tuning = t.record("tuning");
+    auto body = json::parse(tuning.excerpt);
+    const auto original = body;
+    body["selected"] = 40;
+    ASSERT_TRUE(research_fixture::replace_report(t.root, tuning, body));
+    ASSERT_FALSE(t.experiment.step(t.root, t.id, 0).ok());
+    ASSERT_TRUE(research_fixture::replace_report(t.root, tuning, original));
+    ASSERT_TRUE(t.service.advance_empirical(t.id).ok());
+    auto held = t.record("holdout");
+    auto report = json::parse(held.excerpt);
+    for (const auto& changes : std::vector<json>{{{"protocol", "wrong"}},
+                                                 {{"runs", json::array()}},
+                                                 {{"runs", json::array({json::object()})}},
+                                                 {{"runs", json::array({{{"threshold", 40}}})}}}) {
+        auto bad = report;
+        bad.update(changes);
+        ASSERT_TRUE(research_fixture::replace_report(t.root, held, bad));
+        ASSERT_FALSE(t.service.review(t.id));
+    }
+    for (const auto* key : {"runs", "protocol"}) {
+        auto bad = report;
+        bad.erase(key);
+        ASSERT_TRUE(research_fixture::replace_report(t.root, held, bad));
+        ASSERT_FALSE(t.service.review(t.id));
+    }
+    ASSERT_TRUE(research_fixture::replace_report(t.root, held, report));
+    body.erase("selected");
+    ASSERT_TRUE(research_fixture::replace_report(t.root, tuning, body));
+    ASSERT_FALSE(t.service.review(t.id));
+}
+
+TEST(research_empirical_inconclusive_holdout_requires_pivot) {
+    Trial t;
+    t.experiment = res::ThresholdExperiment(33, 105);
+    ASSERT_TRUE(t.begin(t.experiment.charter(t.id)));
+    ASSERT_TRUE(t.service.advance_empirical(t.id).ok());
+    ASSERT_TRUE(t.service.advance_empirical(t.id).ok());
+    auto review = t.service.review(t.id);
+    ASSERT_TRUE(review.has_value());
+    ASSERT_TRUE(review->action == res::ReviewAction::Pivot);
+}
+
+TEST(research_empirical_failed_publication_never_replays) {
+    for (auto name : {"tuning.json.tmp", "attempts/tuning.result.json.tmp"}) {
+        Trial t;
+        ASSERT_TRUE(t.begin(t.experiment.charter(t.id)));
+        std::filesystem::create_directories(t.root / t.id / name);
+        ASSERT_FALSE(t.service.advance_empirical(t.id).ok());
+        ASSERT_FALSE(t.service.advance_empirical(t.id).ok());
+        ASSERT_FALSE(t.service.review(t.id));
+    }
+}
+
+TEST(research_empirical_wrong_plan_and_missing_approval_cannot_run) {
+    Trial t;
+    auto c = t.experiment.charter(t.id);
+    ASSERT_TRUE(t.service.start(c).ok());
+    auto draft = t.service.load(t.id);
+    ASSERT_TRUE(draft.session.has_value());
+    ASSERT_FALSE(t.experiment.assess(t.root, *draft.session));
+    ASSERT_FALSE(t.experiment.step(t.root, t.id, 0).ok());
+    ASSERT_TRUE(t.service.approve(t.id, {1, res::charter_digest(c)}).ok());
+    auto plan = t.experiment.plan();
+    plan.legs.pop_back();
+    ASSERT_TRUE(t.service.adopt_plan(t.id, plan, 0).ok());
+    ASSERT_TRUE(t.service.start_execution(t.id).ok());
+    ASSERT_FALSE(t.service.review(t.id));
+    ASSERT_FALSE(t.service.advance_empirical(t.id).ok());
+}
+
+TEST(research_empirical_rejects_unknown_stages_and_non_measurements) {
+    Trial t;
+    ASSERT_TRUE(t.begin(t.experiment.charter(t.id)));
+    ASSERT_TRUE(t.service.advance_empirical(t.id).ok());
+    auto record = t.record("tuning");
+    auto dir = t.root / t.id;
+    auto attempts = dir / "attempts";
+    namespace fs = std::filesystem;
+    fs::copy_file(attempts / "tuning.json", attempts / "extra.json");
+    fs::copy_file(attempts / "tuning.result.json", attempts / "extra.result.json");
+    research_fixture::replace_payload(attempts / "extra.json", {{"leg_id", "extra"}});
+    auto extra = record;
+    extra.id = extra.attempt_id = extra.leg_id = "extra";
+    ASSERT_TRUE(research_fixture::replace_report(t.root, extra, json::parse(extra.excerpt)));
+    ASSERT_FALSE(t.service.review(t.id));
+    fs::remove(attempts / "extra.json");
+    record.kind = res::EvidenceKind::Source;
+    record.empirical.reset();
+    record.publisher = "local";
+    record.retrieved_at = "2026-01-01";
+    ASSERT_TRUE(research_fixture::replace_report(t.root, record, json::parse(record.excerpt)));
+    ASSERT_FALSE(t.experiment.step(t.root, t.id, 0).ok());
 }

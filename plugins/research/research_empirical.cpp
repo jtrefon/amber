@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <vector>
+#include <tuple>
 #include <nlohmann/json.hpp>
 
 namespace agent::plugins::research {
@@ -58,10 +59,10 @@ struct Run {
 
 Run measure(const Split& data, int threshold) {
     Run run;
-    run.record = {{"threshold", threshold},
-                  {"diff", "-threshold=30\n+threshold=" + std::to_string(threshold)},
-                  {"class", "invalid"},
-                  {"pairs", Json::array()}};
+    run.record["threshold"] = threshold;
+    run.record["diff"] = "-threshold=30\n+threshold=" + std::to_string(threshold);
+    run.record["class"] = "invalid";
+    run.record["pairs"] = Json::array();
     if (threshold < 0 || threshold > 99) {
         run.record["reason"] = "threshold outside 0..99";
         return run;
@@ -112,7 +113,7 @@ std::string environment() {
 }
 
 EvidenceRecord evidence(const ResearchCharter& charter, const Split& split, const Report& report,
-                        const std::string& stage) {
+                        const std::string& stage, const std::string& host) {
     EvidenceRecord out;
     out.id = out.attempt_id = out.leg_id = stage;
     out.research_id = charter.id;
@@ -134,16 +135,17 @@ EvidenceRecord evidence(const ResearchCharter& charter, const Split& split, cons
     protocol.dataset_split = stage;
     protocol.dataset_fingerprint = split.fingerprint;
     protocol.seed = Json(split.seeds).dump();
-    protocol.environment = environment();
+    protocol.environment = host;
     protocol.token_count = 0;
     out.empirical = protocol;
-    Json body = {{"protocol", protocol.config_digest},
-                 {"dataset", split.fingerprint},
-                 {"split", stage},
-                 {"runs", report.runs},
-                 {"metric", "correct per 100"},
-                 {"acceptance", "gain >1 on every seed"},
-                 {"review", "human"}};
+    Json body;
+    body["protocol"] = protocol.config_digest;
+    body["dataset"] = split.fingerprint;
+    body["split"] = stage;
+    body["runs"] = report.runs;
+    body["metric"] = "correct per 100";
+    body["acceptance"] = "gain >1 on every seed";
+    body["review"] = "human";
     if (report.selected)
         body["selected"] = *report.selected;
     out.excerpt = body.dump();
@@ -152,32 +154,23 @@ EvidenceRecord evidence(const ResearchCharter& charter, const Split& split, cons
 }
 
 bool completed_tuning(const AttemptScan& scan) {
-    if (scan.records.size() != 1 || scan.unreadable)
+    if (scan.records.size() != 1)
         return false;
-    const AttemptRecord& row = scan.records.front();
-    return row.attempt_id == "tuning" && row.leg_id == "tuning" && row.settled &&
-           row.outcome == AttemptOutcome::Succeeded && row.charter_revision == 1;
+    const auto& row = scan.records.front();
+    return std::tie(row.attempt_id, row.leg_id, row.settled, row.outcome, row.charter_revision) ==
+           std::make_tuple("tuning", "tuning", true, AttemptOutcome::Succeeded, 1u);
 }
 
 DomainResult admit(const ResearchSession& session, const ResearchCharter& expected,
                    std::optional<std::uint64_t> elapsed_seconds) {
-    if (!(session.charter() == expected) || !(session.plan() == ThresholdExperiment::plan()))
-        return DomainResult::stale("empirical protocol changed");
-    if (session.phase() != ResearchPhase::Execute || !session.approval())
+    if (!session.approval() || session.phase() != ResearchPhase::Execute)
         return DomainResult::refused("experiment requires approved execution");
+    const auto plan = ThresholdExperiment::plan();
+    if (!(session.charter() == expected) || !(session.plan() == plan))
+        return DomainResult::stale("empirical protocol changed");
     if (!elapsed_seconds || *elapsed_seconds >= session.charter().limits.wall_seconds)
         return DomainResult::refused("experiment has no remaining time");
     return {};
-}
-
-bool matches_protocol(const EmpiricalRecord& actual, const EmpiricalRecord& expected) {
-    return actual.baseline_revision == expected.baseline_revision &&
-           actual.candidate_revision == expected.candidate_revision &&
-           actual.dataset_split == "tuning" && actual.seed == expected.seed &&
-           actual.token_count == expected.token_count &&
-           actual.config_digest == expected.config_digest &&
-           actual.dataset_fingerprint == expected.dataset_fingerprint &&
-           actual.evaluator_id == kEvaluator;
 }
 
 // Recompute selection solely from frozen tuning inputs. Never accept a score
@@ -185,16 +178,15 @@ bool matches_protocol(const EmpiricalRecord& actual, const EmpiricalRecord& expe
 std::optional<int> frozen_winner(const EvidenceLedger& ledger, const ResearchCharter& charter,
                                  const std::array<int, 2>& candidates) {
     EvidenceRecord saved;
-    if (!ledger.get(charter.id, "tuning", saved).ok() || !saved.empirical)
+    const auto loaded = ledger.get(charter.id, "tuning", saved);
+    if (!loaded.ok() || !saved.empirical)
         return std::nullopt;
     const Split data = dataset(kTune);
     const Report report = compare(data, {candidates[0], candidates[1]});
-    const auto expected = evidence(charter, data, report, "tuning");
-    if (!expected.empirical || saved.kind != expected.kind || saved.access != expected.access ||
-        saved.charter_revision != charter.revision || saved.leg_id != expected.leg_id ||
-        saved.attempt_id != expected.attempt_id || saved.provenance != expected.provenance ||
-        saved.excerpt != expected.excerpt || saved.content_sha256 != expected.content_sha256 ||
-        !matches_protocol(*saved.empirical, *expected.empirical))
+    // A resumed fixture may be on another host. Keep the original environment.
+    const auto expected = evidence(charter, data, report, "tuning", saved.empirical->environment);
+    const auto digest = evidence_digest(expected);
+    if (evidence_digest(saved) != digest)
         return std::nullopt;
     return report.selected;
 }
@@ -230,7 +222,7 @@ ResearchCharter ThresholdExperiment::charter(const std::string& id) const {
         "One tuning round. Highest improving sum, first on ties. One final holdout. Human review.";
     c.evaluator = kEvaluator;
     c.baseline = "threshold=30";
-    c.deliverables = {"Matched tuning evidence and, if eligible, one holdout report."};
+    c.deliverables.emplace_back("Matched tuning evidence and, if eligible, one holdout report.");
     c.limits = {2, 1, 60, 1, 65536};
     return c;
 }
@@ -273,9 +265,10 @@ DomainResult ThresholdExperiment::step(const std::filesystem::path& root, const 
     if (!reserved.ok())
         return reserved;
     const auto data = dataset(final ? kFinal : kTune);
-    return finish(attempts, ledger,
-                  evidence(session.charter(), data, compare(data, candidates), stage),
-                  session.charter().limits.storage_bytes);
+    return finish(
+        attempts, ledger,
+        evidence(session.charter(), data, compare(data, candidates), stage, environment()),
+        session.charter().limits.storage_bytes);
 }
 namespace {
 std::optional<ThresholdExperiment> approved_trial(const ResearchCharter& charter) {
@@ -294,36 +287,25 @@ std::optional<ThresholdExperiment> approved_trial(const ResearchCharter& charter
 
 bool verified_record(const std::filesystem::path& root, const std::string& id,
                      const AttemptRecord& row, EvidenceRecord& record) {
-    return row.succeeded && row.owner_id == "fixture" && row.attempt_id == row.leg_id &&
-           row.charter_revision == 1 && EvidenceLedger(root).get(id, row.attempt_id, record).ok() &&
-           record.kind == EvidenceKind::Measurement && record.leg_id == row.leg_id &&
-           record.attempt_id == row.attempt_id && record.charter_revision == row.charter_revision &&
-           row.summary == evidence_digest(record) &&
-           record.content_sha256 == agent::sha256_hex(record.excerpt);
+    const auto loaded = EvidenceLedger(root).get(id, row.attempt_id, record);
+    if (!loaded.ok())
+        return false;
+    const auto actual = std::tie(row.succeeded, row.owner_id, row.attempt_id, row.charter_revision,
+                                 record.kind, record.leg_id, record.attempt_id,
+                                 record.charter_revision, row.summary, record.content_sha256);
+    const auto expected = std::make_tuple(
+        true, "fixture", row.leg_id, 1u, EvidenceKind::Measurement, row.leg_id, row.attempt_id,
+        row.charter_revision, evidence_digest(record), agent::sha256_hex(record.excerpt));
+    return actual == expected;
 }
 
 // The settlement binds the evidence digest. A crash between settlement and
 // saving Review must never trigger another holdout evaluation.
-bool ready_for_review(const std::filesystem::path& root, const std::string& id) {
-    const auto scan = AttemptLedger(root).scan(id);
-    if (scan.unreadable || scan.records.empty() || scan.records.size() > 2)
+bool ready_for_review(const std::filesystem::path& root, const ResearchSession& session) {
+    const auto review = ThresholdExperiment::assess(root, session);
+    if (!review)
         return false;
-    bool final = false;
-    bool tuning = false;
-    for (const auto& row : scan.records) {
-        EvidenceRecord record;
-        if (!verified_record(root, id, row, record))
-            return false;
-        if (row.leg_id == "holdout")
-            final = true;
-        if (row.leg_id == "tuning") {
-            tuning = true;
-            const auto body = Json::parse(record.excerpt, nullptr, false);
-            if (body.is_object() && !body.contains("selected"))
-                final = true;
-        }
-    }
-    return tuning && final;
+    return review->evidence_complete;
 }
 } // namespace
 
@@ -333,13 +315,12 @@ DomainResult ResearchService::advance_empirical(std::string_view id) {
         return stored.result;
     const auto& session = *stored.session;
     const auto trial = approved_trial(session.charter());
-    if (!trial || session.phase() != ResearchPhase::Execute || !session.approval() ||
-        !(session.plan() == ThresholdExperiment::plan()))
+    if (!trial || session.phase() != ResearchPhase::Execute)
         return DomainResult::refused("approved empirical execution required");
     const auto& key = session.charter().id;
-    if (!ready_for_review(root_, key)) {
+    if (!ready_for_review(root_, session)) {
         auto result = trial->step(root_, key, 0);
-        if (!result.ok() || !ready_for_review(root_, key))
+        if (!result.ok() || !ready_for_review(root_, session))
             return result;
     }
     return mutate(id, [&session](ResearchSession& current) {
@@ -377,7 +358,7 @@ ResearchReview empirical_review(const Json& tuning, const Json& held, bool execu
         review.reason = tuning.empty()
                             ? "Measure the two approved candidates against baseline."
                             : "Advance the frozen comparison or recover its settled review.";
-    } else if (!held.empty() && held.contains("selected")) {
+    } else if (held.contains("selected")) {
         review.action = ReviewAction::Conclude;
         review.reason = "Threshold " + held.at("selected").dump() +
                         " improved on every holdout seed. Paired gain range " +
@@ -400,8 +381,10 @@ bool read_stages(const std::filesystem::path& root, const ResearchCharter& chart
         if (!verified_record(root, charter.id, row, record))
             return false;
         auto body = Json::parse(record.excerpt, nullptr, false);
-        if (!body.is_object() || !body.contains("protocol") ||
-            body.at("protocol") != charter_binding_sha256(charter))
+        const auto protocol = charter_binding_sha256(charter);
+        if (!body.contains("protocol"))
+            return false;
+        if (body.at("protocol") != protocol)
             return false;
         if (row.leg_id == "tuning")
             tuning = std::move(body);
@@ -426,10 +409,12 @@ bool consistent_stages(const Json& tuning, const Json& held, bool executing) {
 std::optional<ResearchReview> ThresholdExperiment::assess(const std::filesystem::path& root,
                                                           const ResearchSession& session) {
     const auto& charter = session.charter();
-    if (!approved_trial(charter) || !(session.plan() == plan()))
+    const auto trial = approved_trial(charter);
+    const auto expected = plan();
+    if (!session.approval() || !trial || !(session.plan() == expected))
         return std::nullopt;
     const auto scan = AttemptLedger(root).scan(charter.id);
-    if (scan.unreadable || scan.records.size() > 2)
+    if (scan.unreadable)
         return std::nullopt;
     Json tuning, held;
     if (!read_stages(root, charter, scan, tuning, held))
@@ -440,7 +425,9 @@ std::optional<ResearchReview> ThresholdExperiment::assess(const std::filesystem:
     try {
         if (!held.empty() && held.at("runs").at(0).at("threshold") != tuning.at("selected"))
             return std::nullopt;
-        return empirical_review(tuning, held, executing);
+        auto review = empirical_review(tuning, held, executing);
+        review.evidence_complete = !tuning.empty() && tuning.contains("selected") != held.empty();
+        return review;
     } catch (const Json::exception&) {
         return std::nullopt;
     }

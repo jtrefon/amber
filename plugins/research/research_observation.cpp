@@ -1,29 +1,27 @@
 #include "plugins/research/research_service.h"
-#include "agent/mcp_tools.h"
+#include "plugins/research/research_sources.h"
 #include "agent/sha256.h"
 #include "agent/workspace.h"
 #include "plugins/web/web_client.h"
 
 #include <algorithm>
-#include <array>
 #include <chrono>
-#include <fcntl.h>
+#include <tuple>
 #include <map>
 #include <set>
 #include <sstream>
-#include <sys/stat.h>
-#include <unistd.h>
 #include <nlohmann/json.hpp>
 
 namespace agent::plugins::research {
 namespace {
 using Json = nlohmann::json;
 namespace fs = std::filesystem;
-constexpr int kMaxSource = 65536;
 constexpr std::size_t kMaxSources = 16;
 
 std::string leg_id(std::size_t index, std::uint32_t revision) {
-    const auto prefix = revision == 1 ? std::string{} : "r" + std::to_string(revision) + "-";
+    std::string prefix;
+    if (revision != 1)
+        prefix = "r" + std::to_string(revision) + "-";
     return prefix + "source-" + std::to_string(index + 1);
 }
 
@@ -52,18 +50,19 @@ bool valid_local(const std::string& path) {
     if (path.front() == '/' || path.back() == '/' || path.find("//") != std::string::npos)
         return false;
     const fs::path relative(path);
-    return std::all_of(relative.begin(), relative.end(), [](const fs::path& part) {
-        return !part.empty() && part.native().front() != '.';
-    });
+    return std::all_of(relative.begin(), relative.end(),
+                       [](const fs::path& part) { return part.native().find('.') != 0; });
 }
 
 bool valid_source(const ObservationSource& source) {
     const auto& text = source.locator;
-    if (!clean(text) || !validate_research_id(source.publisher).ok() ||
-        text.find_first_of("@?#\\") != std::string::npos)
+    const auto publisher = validate_research_id(source.publisher);
+    if (!clean(text) || !publisher.ok() || text.find_first_of("@?#\\") != std::string::npos)
         return false;
-    if (source.kind == SourceKind::Mcp)
-        return validate_research_id(source.server).ok() && text.find("://") != std::string::npos;
+    if (source.kind == SourceKind::Mcp) {
+        const auto server = validate_research_id(source.server);
+        return server.ok() && text.find("://") != std::string::npos;
+    }
     if (!source.server.empty())
         return false;
     if (source.kind == SourceKind::Local)
@@ -100,66 +99,13 @@ std::optional<ObservationStudy> restore(const ResearchSession& session) {
         return std::nullopt;
     }
     auto expected = study.charter(c.id);
-    if (expected)
-        expected->revision = c.revision;
-    if (!expected || !(*expected == c) || !(session.plan() == study.plan(c.revision)))
+    if (!expected)
+        return std::nullopt;
+    expected->revision = c.revision;
+    const auto plan = study.plan(c.revision);
+    if (!(*expected == c) || !(session.plan() == plan))
         return std::nullopt;
     return study;
-}
-
-// Reuse workspace policy, then walk each component by descriptor to keep
-// symlink replacement from changing the approved file during the read.
-std::optional<std::string> read_local(const std::string& name) {
-    std::string resolved, error;
-    if (!Workspace::confine(name, resolved, error))
-        return std::nullopt;
-    int fd = ::open(Workspace::workspace_root().c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-    if (fd < 0)
-        return std::nullopt;
-    for (const auto& part : fs::path(name)) {
-        const int next = ::openat(fd, part.c_str(), O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC);
-        ::close(fd);
-        if (next < 0)
-            return std::nullopt;
-        fd = next;
-    }
-    struct stat info {};
-    std::array<char, kMaxSource + 1> bytes{};
-    const bool regular =
-        ::fstat(fd, &info) == 0 && S_ISREG(info.st_mode) && info.st_size <= kMaxSource;
-    const auto n = regular ? ::read(fd, bytes.data(), bytes.size()) : -1;
-    ::close(fd);
-    if (n <= 0 || n != info.st_size)
-        return std::nullopt;
-    return std::string(bytes.data(), static_cast<std::size_t>(n));
-}
-
-std::optional<std::string> read_source(const ObservationSource& s, const ObservationAccess& access,
-                                       std::string& reason) {
-    reason = "Source lacks a current host grant.";
-    const auto permitted = [&](const ObservationSource& grant) {
-        return descriptor(grant) == descriptor(s);
-    };
-    if (!std::any_of(access.approved.begin(), access.approved.end(), permitted))
-        return std::nullopt;
-    reason = "Approved source is unavailable.";
-    if (s.kind == SourceKind::Local)
-        return read_local(s.locator);
-    if (s.kind == SourceKind::Web && access.web) {
-        auto response = access.web->get_exact(s.locator, 10, kMaxSource + 1);
-        if (response && response->status == 200)
-            return response->body;
-    }
-    if (s.kind == SourceKind::Mcp && access.mcp) {
-        auto tool = agent::make_read_resource_tool(*access.mcp);
-        const Json args = {{"server", s.server}, {"uri", s.locator}};
-        if (tool && tool->is_read_only() && !tool->requires_approval(args)) {
-            const auto response = tool->execute(args);
-            if (response.ok)
-                return response.output;
-        }
-    }
-    return std::nullopt;
 }
 
 struct History {
@@ -219,7 +165,9 @@ EvidenceRecord observe(const ObservationStudy& study, const History& history, co
     if (!text || text->size() > kMaxSource || !valid_text(*text)) {
         record.access = EvidenceAccess::Unavailable;
         record.source_independent = false;
-        record.excerpt = text ? "Response is empty, oversized or invalid text." : record.quality;
+        record.excerpt = record.quality;
+        if (text)
+            record.excerpt = "Response is empty, oversized or invalid text.";
         record.quality = "Unavailable";
         record.content_sha256 = agent::sha256_hex("unavailable:" + record.locator);
         return record;
@@ -228,8 +176,9 @@ EvidenceRecord observe(const ObservationStudy& study, const History& history, co
     const auto copy = history.digests.find(record.content_sha256);
     record.source_independent =
         copy == history.digests.end() && !history.publishers.count(record.publisher);
-    record.quality =
-        copy == history.digests.end() ? "Exact text comparison" : "Copy of " + copy->second;
+    record.quality = "Exact text comparison";
+    if (copy != history.digests.end())
+        record.quality = "Copy of " + copy->second;
     extract(record, study, *text);
     return record;
 }
@@ -257,12 +206,16 @@ void include(History& history, const EvidenceRecord& record) {
 }
 
 bool verified(const AttemptRecord& row, const EvidenceRecord& r, const ObservationSource& source) {
-    return row.settled && row.owner_id == "observation" &&
-           row.charter_revision == r.charter_revision && row.leg_id == r.id &&
-           r.attempt_id == r.id && r.leg_id == r.id && r.publisher == source.publisher &&
-           r.locator.rfind(location(source), 0) == 0 && row.summary == evidence_digest(r) &&
-           row.outcome == (r.access == EvidenceAccess::Available ? AttemptOutcome::Succeeded
-                                                                 : AttemptOutcome::Failed);
+    const auto outcome =
+        r.access == EvidenceAccess::Available ? AttemptOutcome::Succeeded : AttemptOutcome::Failed;
+    const auto actual = std::tie(row.settled, row.owner_id, row.charter_revision, row.leg_id,
+                                 r.attempt_id, r.leg_id, r.publisher, row.summary, row.outcome);
+    const auto expected = std::make_tuple(true, "observation", r.charter_revision, r.id, r.id, r.id,
+                                          source.publisher, evidence_digest(r), outcome);
+    const auto prefix = location(source);
+    if (r.locator.rfind(prefix, 0) != 0)
+        return false;
+    return actual == expected;
 }
 
 void assess(History& history, std::size_t expected) {
@@ -291,16 +244,22 @@ std::optional<History> history_of(const fs::path& root, const ResearchCharter& c
                                   return row.settled && row.charter_revision < charter.revision;
                               }),
                rows.end());
-    if (scan.unreadable || scan.records.size() > study.sources.size())
+    if (scan.unreadable)
         return std::nullopt;
     while (history.count < scan.records.size()) {
+        if (history.count >= study.sources.size())
+            return std::nullopt;
         const auto key = leg_id(history.count, history.revision);
         const auto found = std::find_if(scan.records.begin(), scan.records.end(),
                                         [&](const auto& a) { return a.attempt_id == key; });
         EvidenceRecord r;
-        if (found == scan.records.end() || found->charter_revision != charter.revision ||
-            !EvidenceLedger(root).get(id, key, r).ok() ||
-            !verified(*found, r, study.sources.at(history.count)))
+        const auto end = scan.records.end();
+        if (found == end)
+            return std::nullopt;
+        const auto loaded = EvidenceLedger(root).get(id, key, r);
+        if (!loaded.ok() || found->charter_revision != charter.revision)
+            return std::nullopt;
+        if (!verified(*found, r, study.sources.at(history.count)))
             return std::nullopt;
         include(history, r);
     }
@@ -350,11 +309,13 @@ std::optional<ResearchCharter> ObservationStudy::charter(const std::string& id) 
     if (sources.empty() || sources.size() > kMaxSources || !clean(question) ||
         !clean(supporting_line) || !clean(contrary_line) || supporting_line == contrary_line)
         return std::nullopt;
-    Json scope = {{"workspace", agent::sha256_hex(Workspace::workspace_root())},
-                  {"sources", Json::array()}};
+    Json scope;
+    scope["workspace"] = agent::sha256_hex(Workspace::workspace_root());
+    scope["sources"] = Json::array();
     std::set<std::string> seen;
     for (const auto& source : sources) {
-        if (!valid_source(source) || !seen.insert(location(source)).second)
+        const auto key = location(source);
+        if (!valid_source(source) || !seen.insert(key).second)
             return std::nullopt;
         scope["sources"].push_back(descriptor(source));
     }

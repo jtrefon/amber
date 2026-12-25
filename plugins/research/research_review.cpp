@@ -21,6 +21,7 @@ void observation_gaps(ResearchReview& review, const ObservationReport& report) {
 
 ResearchReview observations(const ObservationReport& report, bool executing) {
     ResearchReview review;
+    review.evidence_complete = !executing;
     review.uncertainty =
         "Exact line matches only. Publisher attribution does not prove independence.";
     review.counterevidence = report.contradicting;

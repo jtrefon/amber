@@ -1,3 +1,7 @@
+#include "plugins/research/research_sources.h"
+#include "plugins/research/research_files.h"
+#include <sys/file.h>
+#include <unistd.h>
 #include "plugins/research/research_coordinator.h"
 #include "plugins/research/research_domain.h"
 #include "plugins/research/research_host.h"
@@ -2799,4 +2803,119 @@ TEST(research_live_worker_stops_at_measured_token_reservation) {
     auto row = record_of(workspace.dir, "attempt-1");
     ASSERT_TRUE(row.has_value());
     ASSERT_TRUE(row->outcome == AttemptOutcome::Cancelled && row->usage_known);
+}
+
+TEST(research_budget_rejects_untrusted_clock_fields) {
+    HostAdmissionWorkspace workspace;
+    auto session = executing_fixture();
+    ASSERT_TRUE(session.has_value());
+    const auto id = session->charter().id;
+    const auto dir = workspace.dir / id;
+    std::filesystem::create_directories(dir);
+    AttemptLedger ledger(workspace.dir);
+    const auto clock = dir / ".wall";
+    for (const auto& value :
+         std::vector<nlohmann::json>{{{"id", id}},
+                                     {{"started", "bad"}},
+                                     {{"started", 1}},
+                                     {{"started", 1}, {"id", "wrong"}},
+                                     {{"started", 0}, {"id", id}},
+                                     {{"started", 9000000000000LL}, {"id", id}}}) {
+        write_envelope(clock, value);
+        ASSERT_FALSE(ledger.time_available(*session));
+    }
+    std::ofstream(clock) << std::string(20000, 'x');
+    ASSERT_FALSE(ledger.time_available(*session));
+}
+
+TEST(research_live_worker_stops_at_invalid_usage_or_prompt_limit) {
+    for (auto tokens : {std::pair<long, long>{-1, 0}, {0, -1}, {10, 0}}) {
+        HostAdmissionWorkspace workspace;
+        auto session = executing_fixture();
+        ASSERT_TRUE(session.has_value());
+        FakeHostPort port;
+        auto context = host_context("window-1", workspace.dir.string(), 10);
+        ResearchHostEngine engine(workspace.dir);
+        auto report = engine.launch(*session, "leg-baseline", "attempt-1", context, &port);
+        ASSERT_TRUE(report.result.ok());
+        auto& snapshot = port.snapshots.at(report.task_id);
+        snapshot.usage_measured = true;
+        snapshot.prompt_tokens = tokens.first;
+        snapshot.completion_tokens = tokens.second;
+        ASSERT_TRUE(engine.reconcile_attempt(*session, "attempt-1", &port).ok());
+        ASSERT_EQ(port.cancel_calls, 1);
+    }
+}
+
+TEST(research_storage_refuses_special_files_and_missing_root) {
+    HostAdmissionWorkspace workspace;
+    using agent::plugins::research::fits_storage;
+    ASSERT_FALSE(fits_storage(workspace.dir / "missing", 100, 1));
+    fs::create_directory(workspace.dir / "nested");
+    ASSERT_TRUE(fits_storage(workspace.dir, 100, 1));
+    fs::create_symlink("missing", workspace.dir / "link");
+    ASSERT_FALSE(fits_storage(workspace.dir, 100, 1));
+}
+
+TEST(research_admission_lock_contention_and_legacy_storage) {
+    HostAdmissionWorkspace workspace;
+    auto session = executing_fixture();
+    ASSERT_TRUE(session.has_value());
+    auto intent = host_intent("leg-baseline", "attempt-1");
+    auto dir = workspace.dir / intent.research_id / "attempts";
+    fs::create_directories(dir);
+    AttemptLedger ledger(workspace.dir);
+    const int fd = ::open(dir.c_str(), O_RDONLY);
+    ASSERT_TRUE(fd >= 0);
+    ASSERT_TRUE(::flock(fd, LOCK_EX | LOCK_NB) == 0);
+    auto busy = ledger.reserve(*session, intent, {}, 0);
+    ::close(fd);
+    ASSERT_FALSE(busy.ok());
+    ASSERT_TRUE(ledger.reserve(*session, intent, {}, 0).ok());
+    auto path = dir / "attempt-1.json";
+    auto body = read_envelope_payload(path);
+    body.erase("storage_bytes");
+    write_envelope(path, body);
+    ASSERT_FALSE(ledger.settle(intent.research_id, intent.attempt_id, true).ok());
+    body["storage_bytes"] = "large";
+    write_envelope(path, body);
+    ASSERT_FALSE(ledger.settle(intent.research_id, intent.attempt_id, true).ok());
+    std::ofstream(path) << "broken";
+    ASSERT_FALSE(ledger.settle(intent.research_id, intent.attempt_id, true).ok());
+    body["storage_bytes"] = 1;
+    write_envelope(path, body);
+    ASSERT_FALSE(ledger.settle(intent.research_id, intent.attempt_id, true).ok());
+}
+
+TEST(research_budget_corrupt_schema_and_unknown_token_reserve) {
+    HostAdmissionWorkspace workspace;
+    auto session = executing_fixture();
+    ASSERT_TRUE(session.has_value());
+    auto intent = host_intent("leg-baseline", "attempt-1");
+    auto dir = workspace.dir / intent.research_id;
+    fs::create_directories(dir / "attempts");
+    AttemptLedger ledger(workspace.dir);
+    for (const auto* raw : {"{}", "{\"schema\":\"one\"}"}) {
+        std::ofstream(dir / ".wall") << raw;
+        ASSERT_FALSE(ledger.time_available(*session));
+    }
+    fs::remove(dir / ".wall");
+    auto path = dir / "attempts" / "old.json";
+    nlohmann::json payload = {{"leg_id", "other"}, {"attempt_id", "old"}};
+    write_envelope(path, payload);
+    ASSERT_FALSE(ledger.reserve(*session, intent, {}, 0).ok());
+    payload["token_reserve"] = "bad";
+    write_envelope(path, payload);
+    ASSERT_FALSE(ledger.reserve(*session, intent, {}, 0).ok());
+    payload["token_reserve"] = 0;
+    write_envelope(path, payload);
+    ASSERT_FALSE(ledger.reserve(*session, intent, {}, 0).ok());
+}
+
+TEST(research_observation_requires_unprivileged_read_tool) {
+    using agent::plugins::research::permits_observation;
+    std::atomic<int> ran{0};
+    ASSERT_FALSE(permits_observation(ProbeReadTool(&ran), agent::json::object()));
+    ASSERT_FALSE(permits_observation(ProbeWriteTool{}, agent::json::object()));
+    ASSERT_EQ(ran.load(), 0);
 }

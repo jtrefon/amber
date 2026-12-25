@@ -1,3 +1,6 @@
+#include "plugins/research/research_sources.h"
+#include "tests/research_receipt_fixture.h"
+#include <functional>
 #include "plugins/research/research_service.h"
 #include "plugins/web/web_client.h"
 #include "agent/mcp_config.h"
@@ -50,6 +53,7 @@ struct Sources {
 
 struct Pages : web::WebTransport {
     int calls = 0;
+    std::function<void()> hook;
     std::string url;
     web::HttpResponse reply{200, "Route open"};
     std::optional<web::HttpResponse> get(const std::string&, int, int) override {
@@ -58,6 +62,10 @@ struct Pages : web::WebTransport {
     std::optional<web::HttpResponse> get_exact(const std::string& address, int, int) override {
         ++calls;
         url = address;
+        if (hook)
+            hook();
+        if (reply.status == 0)
+            return std::nullopt;
         return reply;
     }
 };
@@ -374,4 +382,196 @@ TEST(research_review_rejects_missing_studies_and_premature_followups) {
     ASSERT_FALSE(t.service.propose_followup("roads", step->token, t.study).ok());
     ASSERT_TRUE(t.service.act("roads", step->token, {t.study.sources}).ok());
     ASSERT_FALSE(t.service.propose_followup("roads", step->token, t.study).ok());
+}
+
+TEST(research_observation_rejects_ambiguous_and_unsafe_sources) {
+    Sources t;
+    for (const std::string bad : {"", " ", "a\n", "a\x7f", "\xff", "Bearer a", "sk-a", "api_key",
+                                  "a/", "a//b", "/a", "a?b", ".git/config"}) {
+        t.study.sources = {{Kind::Local, bad, "city"}};
+        ASSERT_FALSE(t.study.charter("roads"));
+    }
+    const std::vector<obs::ObservationSource> invalid{
+        {Kind::Local, std::string("a\0b", 3), "city"}, {Kind::Local, "a", ""},
+        {Kind::Local, "a", "city", "server"},          {Kind::Web, "https:///missing-host", "city"},
+        {Kind::Web, "http://example.org", "city"},     {Kind::Mcp, "file://a", "city", ""},
+        {Kind::Mcp, "missing", "city", "server"},      {static_cast<Kind>(99), "a", "city"}};
+    for (const auto& source : invalid) {
+        t.study.sources = {source};
+        ASSERT_FALSE(t.study.charter("roads"));
+    }
+    t.study.sources = {{Kind::Local, "one", "city"}};
+    ASSERT_FALSE(t.study.charter("../roads"));
+    t.study.sources.resize(17, t.study.sources.front());
+    ASSERT_FALSE(t.study.charter("roads"));
+    t.study.sources.resize(2);
+    ASSERT_FALSE(t.study.charter("roads"));
+    t.study.sources.resize(1);
+    auto copy = t.study;
+    copy.question.assign(513, 'a');
+    ASSERT_FALSE(copy.charter("roads"));
+    copy = t.study;
+    copy.supporting_line.clear();
+    ASSERT_FALSE(copy.charter("roads"));
+    copy = t.study;
+    copy.contrary_line.clear();
+    ASSERT_FALSE(copy.charter("roads"));
+    copy.contrary_line = copy.supporting_line;
+    ASSERT_FALSE(copy.charter("roads"));
+}
+
+TEST(research_observation_local_text_boundaries_and_duplicate_lines) {
+    Sources t;
+    ASSERT_FALSE(t.service.observation_report("roads"));
+    ASSERT_FALSE(t.service.advance_observation("roads", {}).ok());
+    for (const auto* name : {"mixed", "huge", "binary", "empty", "folder"})
+        t.study.sources.push_back({Kind::Local, name, "city"});
+    std::ofstream(t.root / "mixed") << "\nRoute open\r\nRoute open\nRoute closed\nRoute closed";
+    std::ofstream(t.root / "huge") << std::string(65537, 'x');
+    std::ofstream(t.root / "binary") << "\xff";
+    std::ofstream(t.root / "empty") << "";
+    fs::create_directory(t.root / "folder");
+    ASSERT_TRUE(t.start());
+    for (size_t i = 0; i < t.study.sources.size(); ++i)
+        ASSERT_TRUE(t.service.advance_observation("roads", {t.study.sources}).ok());
+    auto report = t.service.observation_report("roads");
+    ASSERT_TRUE(report.has_value());
+    ASSERT_EQ(report->unavailable.size(), 4u);
+    ASSERT_EQ(report->supporting.size(), 1u);
+    ASSERT_EQ(report->contradicting.size(), 1u);
+}
+
+TEST(research_observation_unavailable_transports_and_unresolved_text) {
+    Sources t;
+    Pages pages;
+    t.study.sources = {{Kind::Mcp, "file://a", "one", "server"}};
+    for (int i = 1; i <= 5; ++i)
+        t.study.sources.push_back({Kind::Web, "https://example.org/" + std::to_string(i), "two"});
+    ASSERT_TRUE(t.start());
+    obs::ObservationAccess access{t.study.sources};
+    ASSERT_TRUE(t.service.advance_observation("roads", access).ok());
+    ASSERT_TRUE(t.service.advance_observation("roads", access).ok());
+    access.web = &pages;
+    for (int status : {0, 500, 200}) {
+        pages.reply = {status, "unknown"};
+        ASSERT_TRUE(t.service.advance_observation("roads", access).ok());
+    }
+    pages.hook = []() { throw std::runtime_error("offline"); };
+    ASSERT_TRUE(t.service.advance_observation("roads", access).ok());
+    auto report = t.service.observation_report("roads");
+    ASSERT_TRUE(report.has_value());
+    ASSERT_EQ(report->unavailable.size(), 5u);
+}
+
+TEST(research_observation_expiry_during_read_and_failed_writes) {
+    for (int failure : {0, 1, 2, 3}) {
+        Sources t;
+        Pages pages;
+        t.study.sources = {{Kind::Web, "https://example.org/a", "first"}};
+        ASSERT_TRUE(t.start());
+        auto dir = t.root / "roads";
+        pages.hook = [&] {
+            if (failure == 0)
+                fs::remove(dir / ".wall");
+            if (failure == 1)
+                std::ofstream(dir / "source-1.json") << "busy";
+            if (failure == 2)
+                std::ofstream(dir / "filler") << std::string(1100000, 'x');
+            if (failure == 3)
+                t.service.cancel("roads", "withdrawn");
+        };
+        auto result = t.service.advance_observation("roads", {t.study.sources, &pages});
+        ASSERT_EQ(result.ok(), failure == 0);
+        ASSERT_EQ(pages.calls, 1);
+        if (failure == 0)
+            ASSERT_TRUE(t.evidence("source-1").access == obs::EvidenceAccess::Unavailable);
+    }
+}
+
+TEST(research_observation_rejects_unrestorable_and_changed_protocols) {
+    for (const auto* raw :
+         {"{}", "{\"sources\":1}", "{\"sources\":[]}",
+          "{\"support\":\"a\",\"contradict\":\"b\",\"sources\":[]}", "changed", "plan"}) {
+        Sources t;
+        t.study.sources = {{Kind::Local, "one", "city"}, {Kind::Local, "two", "state"}};
+        auto c = t.study.charter("roads");
+        ASSERT_TRUE(c.has_value());
+        auto plan = t.study.plan();
+        if (std::string(raw) == "changed")
+            c->baseline = "changed";
+        else if (std::string(raw) == "plan")
+            plan.legs.pop_back();
+        else
+            c->scope = raw;
+        ASSERT_TRUE(t.service.start(*c).ok());
+        ASSERT_TRUE(t.service.approve("roads", {1, obs::charter_digest(*c)}).ok());
+        ASSERT_TRUE(t.service.adopt_plan("roads", plan, 0).ok());
+        ASSERT_TRUE(t.service.start_execution("roads").ok());
+        ASSERT_FALSE(t.service.observation_report("roads"));
+    }
+}
+
+TEST(research_observation_checks_receipts_and_recovers_before_review) {
+    Sources t;
+    t.study.sources = {{Kind::Local, "one", "city"}};
+    std::ofstream(t.root / "one") << "unknown";
+    ASSERT_TRUE(t.start());
+    auto stored = t.service.load("roads");
+    ASSERT_TRUE(stored.session.has_value());
+    auto dir = t.root / "roads";
+    auto snapshot = dir / "snapshot.json";
+    fs::copy_file(snapshot, t.root / "before");
+    ASSERT_TRUE(t.service.advance_observation("roads", {t.study.sources}).ok());
+    fs::copy_file(t.root / "before", snapshot, fs::copy_options::overwrite_existing);
+    ASSERT_TRUE(t.service.advance_observation("roads", {}).ok());
+    auto attempts = dir / "attempts";
+    auto path = attempts / "source-1.json";
+    auto bad = attempts / "bad.json";
+    std::ofstream(bad) << "{}";
+    ASSERT_FALSE(t.service.observation_report("roads"));
+    fs::copy_file(path, bad, fs::copy_options::overwrite_existing);
+    ASSERT_FALSE(t.service.observation_report("roads"));
+    fs::remove(path);
+    ASSERT_FALSE(t.service.observation_report("roads"));
+    fs::rename(bad, path);
+    research_fixture::replace_payload(path, {{"charter_revision", 2}});
+    ASSERT_FALSE(t.service.observation_report("roads"));
+    research_fixture::replace_payload(path, {{"charter_revision", 1}, {"owner_id", "other"}});
+    ASSERT_FALSE(t.service.observation_report("roads"));
+    auto record = t.evidence("source-1");
+    record.locator = "other";
+    fs::remove(dir / "source-1.json");
+    ASSERT_TRUE(obs::EvidenceLedger(t.root).put(record).ok());
+    ASSERT_FALSE(t.service.observation_report("roads"));
+}
+
+TEST(research_observation_refuses_lost_clock_and_unconnected_mcp) {
+    Sources t;
+    t.study.sources = {{Kind::Mcp, "doc://a", "library", "server"}};
+    agent::ServerManager manager({});
+    ASSERT_TRUE(t.start());
+    auto clock = t.root / "roads" / ".wall";
+    fs::rename(clock, t.root / "clock");
+    ASSERT_FALSE(t.service.advance_observation("roads", {}).ok());
+    fs::rename(t.root / "clock", clock);
+    ASSERT_TRUE(t.service.advance_observation("roads", {t.study.sources, nullptr, &manager}).ok());
+    ASSERT_TRUE(t.evidence("source-1").access == obs::EvidenceAccess::Unavailable);
+}
+
+TEST(research_observation_rejects_source_resolving_outside_workspace) {
+    Sources t;
+    fs::create_directory_symlink(t.root.parent_path(), t.root / "escape");
+    t.study.sources = {{Kind::Local, "escape", "city"}};
+    ASSERT_TRUE(t.start());
+    ASSERT_TRUE(t.service.advance_observation("roads", {t.study.sources}).ok());
+    ASSERT_TRUE(t.evidence("source-1").access == obs::EvidenceAccess::Unavailable);
+}
+
+TEST(research_observation_missing_workspace_cannot_fall_back_to_process_directory) {
+    Sources t;
+    agent::ScopedProjectRoot missing((t.root / "deleted").string());
+    obs::ObservationSource source{Kind::Local, "Makefile.in", "project"};
+    std::string reason;
+    ASSERT_FALSE(obs::read_source(source, {{source}}, reason));
+    ASSERT_FALSE(reason.empty());
 }

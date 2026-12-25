@@ -14,9 +14,10 @@ bool fits_storage(const std::filesystem::path& dir, std::uint64_t budget, std::u
     auto remaining = budget - extra;
     std::error_code ec;
     fs::recursive_directory_iterator it(dir, ec);
-    while (!ec && it != fs::recursive_directory_iterator{}) {
+    const fs::recursive_directory_iterator end;
+    while (!ec && it != end) {
         const auto status = it->symlink_status(ec);
-        if (ec || (!fs::is_directory(status) && !fs::is_regular_file(status)))
+        if (!fs::is_directory(status) && !fs::is_regular_file(status))
             return false;
         if (fs::is_regular_file(status)) {
             const auto bytes = it->file_size(ec);

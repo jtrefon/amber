@@ -366,12 +366,13 @@ DomainResult EvidenceLedger::put(const EvidenceRecord& record, std::uint64_t bud
     if (!valid.ok())
         return valid;
     const fs::path path = root_ / std::string(record.research_id) / (record.id + ".json");
-    const bool directory = agent::ensure_private_dir((root_ / record.research_id).string());
+    const auto dir = path.parent_path();
+    const bool directory = agent::ensure_private_dir(dir.string());
     if (!directory)
         return DomainResult::refused("evidence directory could not be created");
     const std::string bytes = envelope(record);
     if (budget != std::numeric_limits<std::uint64_t>::max() &&
-        !fits_storage(path.parent_path(), budget, bytes.size()))
+        !fits_storage(dir, budget, bytes.size()))
         return DomainResult::refused("evidence exceeds research storage budget");
     const bool stored = commit_exclusive(path, bytes);
     if (!stored)
