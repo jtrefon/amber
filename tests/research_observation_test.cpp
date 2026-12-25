@@ -287,3 +287,66 @@ TEST(research_observation_two_independent_counterexamples_are_reported) {
     ASSERT_TRUE(report->assessment == obs::ObservationAssessment::Contradicted);
     ASSERT_EQ(report->contradicting.size(), 2u);
 }
+
+TEST(research_review_conflict_proposes_pivot_and_rejection_preserves_evidence) {
+    Sources t;
+    t.study.sources = {{Kind::Local, "one", "city"}, {Kind::Local, "two", "county"}};
+    std::ofstream(t.root / "one") << "Route open";
+    std::ofstream(t.root / "two") << "Route closed";
+    ASSERT_TRUE(t.start());
+    for (int i = 0; i < 2; ++i) {
+        auto step = t.service.review("roads");
+        ASSERT_TRUE(step.has_value());
+        ASSERT_TRUE(step->action == obs::ReviewAction::Continue);
+        ASSERT_TRUE(t.service.act("roads", step->token, {t.study.sources}).ok());
+    }
+    auto review = t.service.review("roads");
+    ASSERT_TRUE(review.has_value());
+    ASSERT_TRUE(review->action == obs::ReviewAction::Pivot);
+    ASSERT_FALSE(review->alternatives.empty());
+    ASSERT_FALSE(review->counterevidence.empty());
+    ASSERT_FALSE(t.service.act("roads", review->token, {}).ok());
+    auto revised = t.study;
+    revised.question = "Is the route open today?";
+    ASSERT_TRUE(t.service.propose_followup("roads", review->token, revised).ok());
+    ASSERT_FALSE(t.service.review("roads").has_value());
+    ASSERT_TRUE(t.service.decide("roads", {1, false, "retain scope"}).ok());
+    ASSERT_FALSE(t.service.propose_followup("roads", review->token, revised).ok());
+    auto again = t.service.review("roads");
+    ASSERT_TRUE(again.has_value());
+    ASSERT_TRUE(again->action == obs::ReviewAction::Pivot);
+    ASSERT_EQ(again->evidence.size(), 2u);
+}
+
+TEST(research_review_replan_requires_reapproval_and_keeps_revisions_separate) {
+    Sources t;
+    t.study.sources = {{Kind::Local, "one", "city"}};
+    std::ofstream(t.root / "one") << "Route open";
+    ASSERT_TRUE(t.start());
+    ASSERT_TRUE(t.service.advance_observation("roads", {t.study.sources}).ok());
+    auto review = t.service.review("roads");
+    ASSERT_TRUE(review.has_value());
+    ASSERT_TRUE(review->action == obs::ReviewAction::Replan);
+    ASSERT_FALSE(review->gaps.empty());
+    auto next = t.study;
+    next.sources.push_back({Kind::Local, "two", "county"});
+    std::ofstream(t.root / "two") << "Notice\nRoute open";
+    ASSERT_TRUE(t.service.propose_followup("roads", review->token, next).ok());
+    ASSERT_TRUE(t.service.decide("roads", {1, true, "add independent source"}).ok());
+    auto stored = t.service.load("roads");
+    ASSERT_TRUE(stored.session.has_value());
+    ASSERT_FALSE(t.service.advance_observation("roads", {next.sources}).ok());
+    ASSERT_TRUE(t.service.approve("roads", {2, stored.session->digest()}).ok());
+    auto plan = next.plan();
+    plan.base_charter_revision = 2;
+    ASSERT_TRUE(t.service.adopt_plan("roads", plan, 0).ok());
+    ASSERT_TRUE(t.service.start_execution("roads").ok());
+    for (int i = 0; i < 2; ++i)
+        ASSERT_TRUE(t.service.advance_observation("roads", {next.sources}).ok());
+    auto final = t.service.review("roads");
+    ASSERT_TRUE(final.has_value());
+    ASSERT_TRUE(final->action == obs::ReviewAction::Conclude);
+    ASSERT_EQ(final->evidence.size(), 2u);
+    ASSERT_EQ(t.evidence("source-1").charter_revision, 1u);
+    ASSERT_TRUE(t.service.act("roads", final->token, {}).ok());
+}

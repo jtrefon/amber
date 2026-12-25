@@ -10,6 +10,7 @@
 #include "plugins/research/research_domain.h"
 #include "plugins/research/research_ledger.h"
 #include "plugins/research/research_observation.h"
+#include "plugins/research/research_review.h"
 #include "plugins/research/research_store.h"
 #include "plugins/research/research_view.h"
 
@@ -39,6 +40,11 @@ public:
     DomainResult advance_empirical(std::string_view id);
     DomainResult advance_observation(std::string_view id, const ObservationAccess& access);
     std::optional<ObservationReport> observation_report(std::string_view id) const;
+    std::optional<ResearchReview> review(std::string_view id) const;
+    DomainResult act(std::string_view id, const std::string& token,
+                     const ObservationAccess& access);
+    DomainResult propose_followup(std::string_view id, const std::string& token,
+                                  const ObservationStudy& study);
     DomainResult pause(std::string_view id);
     DomainResult resume(std::string_view id);
     DomainResult cancel(std::string_view id, const std::string& reason);

@@ -204,3 +204,71 @@ TEST(research_service_empirical_refuses_missing_or_corrupt_clock_and_full_study)
     ASSERT_FALSE(full.service.advance_empirical(full.id).ok());
     ASSERT_FALSE(std::filesystem::exists(full.root / full.id / "tuning.json"));
 }
+
+TEST(research_review_empirical_requires_holdout_and_fresh_confirmation) {
+    Trial t;
+    ASSERT_TRUE(t.begin(t.experiment.charter(t.id)));
+    auto first = t.service.review(t.id);
+    ASSERT_TRUE(first.has_value());
+    ASSERT_TRUE(first->action == res::ReviewAction::Continue);
+    ASSERT_TRUE(t.service.act(t.id, first->token, {}).ok());
+    res::ResearchService restarted(t.root);
+    ASSERT_FALSE(restarted.act(t.id, first->token, {}).ok());
+    auto tuning = restarted.review(t.id);
+    ASSERT_TRUE(tuning.has_value());
+    ASSERT_TRUE(tuning->action == res::ReviewAction::Continue);
+    ASSERT_EQ(tuning->evidence.size(), 1u);
+    ASSERT_TRUE(restarted.act(t.id, tuning->token, {}).ok());
+    auto final = restarted.review(t.id);
+    ASSERT_TRUE(final.has_value());
+    ASSERT_TRUE(final->action == res::ReviewAction::Conclude);
+    ASSERT_EQ(final->evidence.size(), 2u);
+    ASSERT_FALSE(final->uncertainty.empty());
+    ASSERT_TRUE(restarted.act(t.id, final->token, {}).ok());
+    ASSERT_FALSE(restarted.act(t.id, final->token, {}).ok());
+    auto saved = t.service.load(t.id);
+    ASSERT_TRUE(saved.session.has_value());
+    ASSERT_TRUE(saved.session->state() == res::ResearchState::Completed);
+    ASSERT_TRUE(saved.session->outcome_reason().find("holdout") != std::string::npos);
+}
+
+TEST(research_review_empirical_negative_and_invalid_have_different_outcomes) {
+    Trial t;
+    t.experiment = res::ThresholdExperiment(0, 30);
+    ASSERT_TRUE(t.begin(t.experiment.charter(t.id)));
+    ASSERT_TRUE(t.service.advance_empirical(t.id).ok());
+    auto result = t.service.review(t.id);
+    ASSERT_TRUE(result.has_value());
+    ASSERT_TRUE(result->action == res::ReviewAction::Conclude);
+    ASSERT_FALSE(result->counterevidence.empty());
+    Trial invalid;
+    invalid.experiment = res::ThresholdExperiment(-1, 101);
+    ASSERT_TRUE(invalid.begin(invalid.experiment.charter(invalid.id)));
+    ASSERT_TRUE(invalid.service.advance_empirical(invalid.id).ok());
+    auto review = invalid.service.review(invalid.id);
+    ASSERT_TRUE(review.has_value());
+    ASSERT_TRUE(review->action == res::ReviewAction::Pivot);
+    ASSERT_FALSE(review->gaps.empty());
+    ASSERT_FALSE(invalid.service.act(invalid.id, review->token, {}).ok());
+}
+
+TEST(research_review_stops_on_lost_budget_and_blocks_tampered_conclusions) {
+    Trial t;
+    ASSERT_TRUE(t.begin(t.experiment.charter(t.id)));
+    auto before = t.service.review(t.id);
+    ASSERT_TRUE(before.has_value());
+    std::filesystem::remove(t.root / t.id / ".wall");
+    ASSERT_FALSE(t.service.act(t.id, before->token, {}).ok());
+    auto stopped = t.service.review(t.id);
+    ASSERT_TRUE(stopped.has_value());
+    ASSERT_TRUE(stopped->action == res::ReviewAction::Stop);
+    ASSERT_TRUE(t.service.act(t.id, stopped->token, {}).ok());
+    Trial changed;
+    ASSERT_TRUE(changed.begin(changed.experiment.charter(changed.id)));
+    ASSERT_TRUE(changed.service.advance_empirical(changed.id).ok());
+    ASSERT_TRUE(changed.service.advance_empirical(changed.id).ok());
+    auto ready = changed.service.review(changed.id);
+    ASSERT_TRUE(ready.has_value());
+    std::ofstream(changed.root / changed.id / "holdout.json") << "{}";
+    ASSERT_FALSE(changed.service.act(changed.id, ready->token, {}).ok());
+}
