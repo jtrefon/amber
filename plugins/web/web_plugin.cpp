@@ -80,6 +80,17 @@ WebPlugin::WebPlugin(std::shared_ptr<web::WebTransport> transport)
 
 bool WebPlugin::initialize(const PluginContext& ctx) {
     tools_ = &ctx.tools;
+    load_configuration();
+    return true;
+}
+
+web::WebSettings WebPlugin::configured_settings() {
+    WebPlugin plugin;
+    plugin.load_configuration();
+    return plugin.settings();
+}
+
+void WebPlugin::load_configuration() {
     const std::filesystem::path base =
         std::filesystem::weakly_canonical(agent::global_config_dir());
     const std::filesystem::path file =
@@ -89,7 +100,6 @@ bool WebPlugin::initialize(const PluginContext& ctx) {
         settings_path_ = file.string();
         load_settings();
     }
-    return true;
 }
 
 void WebPlugin::load_settings() {

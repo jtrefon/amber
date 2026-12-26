@@ -5,6 +5,11 @@
 #include "plugins/research/research_cli.h"
 #include "plugins/research/research_service.h"
 #include "test_util.h"
+#include "agent/workspace.h"
+#include "plugins/web/web_client.h"
+#include "plugins/research/research_sources.h"
+#include "research_access.h"
+#include <cstdlib>
 
 #include <nlohmann/json.hpp>
 
@@ -242,4 +247,91 @@ TEST(research_cli_rejects_malformed_or_ambiguous_studies) {
     std::ofstream(path) << std::string(kMaxCharterBytes + 1, 'x');
     ASSERT_EQ(run(start, t.root, out), 2);
     ASSERT_FALSE(fs::exists(t.root / "trial"));
+}
+
+namespace {
+struct ResearchHome {
+    const char* key;
+    std::optional<std::string> prior;
+    ResearchHome(const char* name, const fs::path& root) : key(name) {
+        if (auto* value = std::getenv(key))
+            prior = value;
+        setenv(key, root.c_str(), 1);
+    }
+    ~ResearchHome() {
+        if (prior)
+            setenv(key, prior->c_str(), 1);
+        else
+            unsetenv(key);
+    }
+};
+
+namespace web = agent::plugins::web;
+struct SiteTransport final : web::WebTransport {
+    fs::path root;
+    int reads = 0;
+    bool reserved = false;
+    std::string url;
+    int seconds = 0;
+    int bytes = 0;
+    std::optional<web::HttpResponse> get(const std::string&, int, int) override {
+        throw std::logic_error("unexpected redirect-capable read");
+    }
+    std::optional<web::HttpResponse> get_exact(const std::string& target, int timeout,
+                                               int limit) override {
+        ++reads;
+        reserved = AttemptLedger(root).open("site").size() == 1;
+        url = target;
+        seconds = timeout;
+        bytes = limit;
+        return web::HttpResponse{200, "Open"};
+    }
+};
+} // namespace
+
+TEST(research_cli_authorized_web_read_reserves_before_exact_fetch) {
+    TempRoot t;
+    ResearchHome config("XDG_CONFIG_HOME", t.root);
+    ResearchHome state("XDG_STATE_HOME", t.root);
+    agent::ScopedProjectRoot workspace(t.root.string());
+    std::string url = "https://example.org/report";
+    auto file =
+        t.write("study.json",
+                {{"strategy", "observational"},
+                 {"question", "Is it open?"},
+                 {"support", "Open"},
+                 {"contradict", "Closed"},
+                 {"sources", nlohmann::json::array({{{"url", url}, {"publisher", "city"}}})}});
+    std::string out;
+    ASSERT_EQ(run({"start", "--research-id", "site", "--study", file.string()}, t.root, out), 0);
+    ASSERT_EQ(run({"approve", "--research-id", "site", "--revision", "1", "--digest",
+                   digest_of(t.root, "site")},
+                  t.root, out),
+              0);
+    ASSERT_EQ(run({"plan", "--research-id", "site", "--study", file.string()}, t.root, out), 0);
+    ASSERT_EQ(run({"run", "--research-id", "site"}, t.root, out), 0);
+    ResearchService service(t.root);
+    auto token = service.review("site").value().token;
+    SiteTransport transport;
+    transport.root = t.root;
+    auto read = [&] {
+        return agent::research_host::step(service, "site", token, {"", url, "", ""}, transport);
+    };
+    auto path = t.root / "amber/plugins/web/web.conf";
+    fs::create_directories(path.parent_path());
+    std::ofstream(path) << "provider=off\n";
+    ASSERT_FALSE(read().ok());
+    ASSERT_EQ(transport.reads, 0);
+    std::ofstream(path) << "provider=builtin\ntimeout_s=3\nmax_bytes=1024\n";
+    ASSERT_TRUE(read().ok());
+    ASSERT_FALSE(read().ok());
+    ASSERT_EQ(transport.reads, 1);
+    ASSERT_TRUE(transport.reserved);
+    ASSERT_EQ(transport.url, url);
+    ASSERT_EQ(transport.seconds, 3);
+    ASSERT_EQ(transport.bytes, 1025);
+    EvidenceRecord record;
+    ASSERT_TRUE(EvidenceLedger(t.root).get("site", "source-1", record).ok());
+    ASSERT_TRUE(record.access == EvidenceAccess::Available);
+    ASSERT_EQ(record.locator, "web:" + url + " L1");
 }

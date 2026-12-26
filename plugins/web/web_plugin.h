@@ -27,6 +27,7 @@ public:
 
     bool initialize(const PluginContext& ctx) override;
     void shutdown() override {}
+    static web::WebSettings configured_settings();
     std::vector<std::unique_ptr<Capability>> capabilities() override;
 
     ToolResult fetch(const nlohmann::json& arguments) const;
@@ -42,6 +43,7 @@ private:
     std::optional<std::string> provider_error() const;
     std::vector<PluginSettingSpec> settings_specs();
     std::unique_ptr<Capability> tool_capability();
+    void load_configuration();
     void load_settings();
     void save_settings() const;
 

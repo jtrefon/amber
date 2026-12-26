@@ -35,6 +35,9 @@ struct McpServerConfig {
 // are never fatal. AMBER_MCP_SERVERS="a,b" overrides `enabled` for the run.
 std::map<std::string, McpServerConfig> load_mcp_servers();
 
+// Global definitions only. No project overlays or environment-based enablement.
+std::map<std::string, McpServerConfig> global_mcp_servers();
+
 // Persist/remove a server config in the project dir.
 bool save_mcp_server(const McpServerConfig& cfg);
 bool delete_mcp_server(const std::string& name);

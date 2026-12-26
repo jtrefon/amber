@@ -353,7 +353,7 @@ TUI_OBJS  = $(BUILD_DIR)/tui/tui_ui_services.o \
             $(BUILD_DIR)/third_party/md4c/md4c.o
 TEST_OBJ  = $(BUILD_DIR)/src/smoketest.o
 # The headless research surface shares the service with tests. No bundled TUI activation.
-RESEARCH_OBJ = $(BUILD_DIR)/src/research_cli.o \
+RESEARCH_OBJ = $(BUILD_DIR)/src/research_access.o $(BUILD_DIR)/src/research_cli.o \
               $(BUILD_DIR)/plugins/research/research_domain.o \
               $(BUILD_DIR)/plugins/research/research_store.o \
               $(BUILD_DIR)/plugins/research/research_evidence.o \

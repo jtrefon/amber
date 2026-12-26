@@ -1,3 +1,5 @@
+#include "research_access.h"
+#include "plugins/web/web_client.h"
 #include "plugins/research/research_cli.h"
 #include "agent/private_file.h"
 #include "agent/workspace.h"
@@ -32,7 +34,8 @@ constexpr const char* kHelp = R"(amber-cli --research VERB --research-id ID [--j
   plan --study FILE          Adopt the matching study plan
   run                        Start the wall clock and enter execution
   review                     Show evidence, next action and token
-  step --token TOKEN [--allow-local PATH]   Run one approved stage
+  step --token TOKEN         Run one stage. For a source, grant exactly one free read
+    --allow-local PATH | --allow-web HTTPS_URL | --allow-mcp SERVER --resource URI
   conclude --token TOKEN | stop --token TOKEN             Confirm the recommended outcome
   followup --study FILE --token TOKEN      Propose a revised observation
   decide --revision N --accept|--reject --reason TEXT
@@ -83,7 +86,7 @@ const std::map<std::string, std::set<std::string>>& verb_options() {
         {"export", {"--to"}},
         {"decide", {"--revision", "--accept", "--reject", "--reason"}},
         {"propose", {"--proposal"}},
-        {"step", {"--token", "--allow-local"}},
+        {"step", {"--token", "--allow-local", "--allow-web", "--allow-mcp", "--resource"}},
         {"followup", {"--study", "--token"}},
         {"conclude", {"--token"}},
         {"stop", {"--token"}}};
@@ -143,6 +146,18 @@ int threshold(const Json& value) {
     return value.get<int>();
 }
 
+ObservationSource source_spec(const Json& item) {
+    const auto publisher = item.at("publisher").get<std::string>();
+    if (item.size() == 2 && item.contains("path"))
+        return {SourceKind::Local, item.at("path").get<std::string>(), publisher};
+    if (item.size() == 2 && item.contains("url"))
+        return {SourceKind::Web, item.at("url").get<std::string>(), publisher};
+    if (item.size() == 3 && item.contains("server") && item.contains("uri"))
+        return {SourceKind::Mcp, item.at("uri").get<std::string>(), publisher,
+                item.at("server").get<std::string>()};
+    throw std::invalid_argument("expected publisher and path, url, or server and uri");
+}
+
 Study study_file(const Options& o, std::uint32_t revision) {
     auto doc = Json::parse(input(o.require("--study")));
     if (doc.at("strategy") == "empirical") {
@@ -153,17 +168,13 @@ Study study_file(const Options& o, std::uint32_t revision) {
         return {trial.charter(o.id), ThresholdExperiment::plan(), {}};
     }
     if (doc.at("strategy") != "observational" || doc.size() != 5 || !doc.at("sources").is_array())
-        throw std::invalid_argument("expected a local observational study");
+        throw std::invalid_argument("expected an observational study");
     ObservationStudy study{doc.at("question").get<std::string>(),
                            doc.at("support").get<std::string>(),
                            doc.at("contradict").get<std::string>(),
                            {}};
-    for (const auto& item : doc.at("sources")) {
-        if (item.size() != 2)
-            throw std::invalid_argument("expected path and publisher only");
-        study.sources.push_back({SourceKind::Local, item.at("path").get<std::string>(),
-                                 item.at("publisher").get<std::string>()});
-    }
+    for (const auto& item : doc.at("sources"))
+        study.sources.push_back(source_spec(item));
     auto charter = study.charter(o.id);
     if (!charter)
         throw std::invalid_argument("invalid observation charter or source");
@@ -227,18 +238,6 @@ std::string action_name(ReviewAction action) {
     return "unknown";
 }
 
-std::optional<ObservationSource> next_source(const ResearchSession& s, const ResearchReview& r) {
-    if (s.charter().evaluator != "observation-v1" || r.action != ReviewAction::Continue)
-        return std::nullopt;
-    const auto scope = Json::parse(s.charter().scope);
-    const auto& sources = scope.at("sources");
-    if (r.evidence.size() >= sources.size())
-        return std::nullopt;
-    const auto& row = sources.at(r.evidence.size());
-    return ObservationSource{row.at(0).get<SourceKind>(), row.at(1).get<std::string>(),
-                             row.at(2).get<std::string>(), row.at(3).get<std::string>()};
-}
-
 DomainResult act(ResearchService& service, const Options& o, const ResearchSession& s) {
     auto token = o.require("--token");
     auto review = service.review(o.id);
@@ -250,15 +249,12 @@ DomainResult act(ResearchService& service, const Options& o, const ResearchSessi
     }
     if (action_name(review->action) != o.verb)
         return DomainResult::refused("action differs from review");
-    ObservationAccess access;
-    auto source = next_source(s, *review);
-    if (source) {
-        if (source->kind != SourceKind::Local || o.get("--allow-local") != source->locator)
-            return DomainResult::refused("grant the next local file explicitly with --allow-local");
-        access.approved.push_back(*source);
-    } else if (o.flags.count("--allow-local"))
-        return DomainResult::invalid("no local source requested");
-    return service.act(o.id, token, access);
+    if (o.verb != "step")
+        return service.act(o.id, token, {});
+    research_host::Grant grant{o.get("--allow-local"), o.get("--allow-web"), o.get("--allow-mcp"),
+                               o.get("--resource")};
+    plugins::web::CurlWebTransport web;
+    return research_host::step(service, o.id, token, grant, web);
 }
 
 DomainResult steering(ResearchService& service, const Options& o) {
@@ -324,9 +320,13 @@ Json review_json(const ResearchReview& r, const ResearchSession& s) {
                 {"gaps", r.gaps},
                 {"uncertainty", r.uncertainty},
                 {"evidence_complete", r.evidence_complete}};
-    auto next = next_source(s, r);
+    auto next = research_host::next_source(s, r);
     if (next && next->kind == SourceKind::Local)
         doc["next_local"] = next->locator;
+    if (next && next->kind == SourceKind::Web)
+        doc["next_web"] = next->locator;
+    if (next && next->kind == SourceKind::Mcp)
+        doc["next_mcp"] = {{"server", next->server}, {"uri", next->locator}};
     return doc;
 }
 

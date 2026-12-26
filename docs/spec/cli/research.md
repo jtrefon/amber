@@ -1,7 +1,7 @@
 # Persistent research in amber-cli
 
-This development CLI runs the synthetic threshold experiment and local file
-observations without an inference endpoint. It stores each study under the
+This development CLI runs the synthetic threshold experiment and observations
+from local files, HTTPS pages and MCP resources without an inference endpoint. It stores each study under the
 workspace's Amber state directory. Use the same project and state location on
 each invocation. No background process runs between commands. This surface is
 separate from TUI activation and is not included in the published 0.9.0 binary.
@@ -76,8 +76,42 @@ amber-cli --research step --research-id roads --token '<token>' --allow-local ci
 A missing or mismatched grant leaves the attempt unused. A granted file that
 cannot be read is recorded as unavailable. Matching uses complete lines.
 Identical content adds no independent support. Inspect individual citations
-with `evidence --evidence-id source-1`. Web and MCP grants are unavailable in
-this CLI. The service adapters require a trusted host.
+with `evidence --evidence-id source-1`. You can mix local and remote sources.
+
+## Authorize a remote read
+
+Use one of these source entries in the study's `sources` array.
+
+```json
+[
+  {"url":"https://example.org/report","publisher":"city"},
+  {"server":"archive","uri":"doc://roads","publisher":"archive"}
+]
+```
+
+Check the publisher, destination and cost before each read. Grant only free
+reads. Amber cannot verify a remote provider's billing. The charter records
+the source, but each read also requires the current review token and the
+exact value of `review.next_web` or both fields of `review.next_mcp`.
+
+```sh
+amber-cli --research step --research-id roads --token '<token>' --allow-web https://example.org/report --json-out -
+amber-cli --research review --research-id roads --json-out -
+amber-cli --research step --research-id roads --token '<new-token>' --allow-mcp archive --resource doc://roads --json-out -
+```
+
+The host checks plugin switches and workspace policy denials for `web_fetch`
+and `read_resource`. The built-in web provider reads a single HTTPS page
+without following redirects. Use plain URLs without credentials, queries or
+fragments. Remote locators appear in durable evidence, so omit secrets.
+
+MCP requires an enabled, trusted global server in Amber's user configuration
+under `mcp/<server>.conf`. Use an absolute stdio command or an HTTPS endpoint.
+A same-name project configuration blocks the read. `AMBER_MCP_SERVERS` can
+restrict the server list. Only the selected server connects, after the
+attempt is reserved. The host reads a resource and grants no MCP tool calls.
+Failed reads count as attempts and leave unavailable evidence. A new review
+is required before the next step.
 
 ## Decisions and recovery
 

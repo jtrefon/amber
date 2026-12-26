@@ -1,6 +1,6 @@
 # Observational research for #766
 
-The observational strategy is available to the test host through ResearchService.
+The observational strategy is available to [the CLI](../spec/cli/research.md) through ResearchService.
 It compares two predeclared statements against named text sources. It makes no
 model calls. It does not interpret prose, rank publishers, search the internet
 or activate the research plugin in the CLI or TUI.
@@ -29,7 +29,7 @@ or activate the research plugin in the CLI or TUI.
 | --- | --- | --- |
 | Local | Relative workspace file | Apply workspace confinement and open each component without following symlinks. Reject hidden components and special files. |
 | Web | Exact HTTPS URL | Use an authorized WebTransport with redirect following disabled. Require HTTP 200. No discovery, HTML interpretation or link traversal. |
-| MCP | Named server and resource URI | Use the existing read-only read_resource tool. No new connections or delegated tool calls. The digest covers the text returned by the tool. |
+| MCP | Named server and resource URI | Use the existing read-only read_resource tool. The CLI connects only the authorized global server after reservation. No delegated tool calls. The digest covers the text returned by the tool. |
 
 Use credential-free locators. Query strings, fragments and embedded user info
 are rejected. Text must be nonempty UTF-8 of at most 64 KiB with no NUL bytes.
@@ -56,6 +56,5 @@ does not fetch again. Pause and cancellation apply between reads. A late
 response cannot contribute a finding.
 
 Run `make test` and then `./run_tests research_observation`. Tests use scratch
-files, controlled web responses and the local MCP echo fixture. Production
-network authorization, provider qualification and the user interface remain
-separate integration work.
+files, controlled web responses and the local MCP echo fixture. Live provider
+qualification and the TUI remain separate integration work.

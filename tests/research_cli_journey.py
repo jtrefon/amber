@@ -181,13 +181,23 @@ with tempfile.TemporaryDirectory() as tmp:
     call(*step, *granted, code=3)
     config.write_text(definition + "enabled=0\n")
     call(*step, *granted, code=3)
+    config.write_text(definition.replace(str(fixture), "relative"))
+    call(*step, *granted, code=3)
     config.write_text(definition)
+    project.write_text(definition)
+    call(*step, *granted, code=3)
+    project.unlink()
+    env["AMBER_MCP_SERVERS"] = "other"
+    call(*step, *granted, code=3)
+    env["AMBER_MCP_SERVERS"] = "other,echo"
     call(*step, code=3)
     call(*step, "--allow-mcp", "echo", "--resource", "doc://other", code=3)
     call(*step, "--allow-mcp", "other", "--resource", uri, code=3)
     call(*step, *granted, "--allow-local", "note", code=3)
     policy = next(root.glob("**/research/archive")).parent.parent / "policy.json"
     policy.write_text(json.dumps([{"tool": "read_resource", "level": "deny"}]))
+    call(*step, *granted, code=3)
+    policy.write_text("invalid")
     call(*step, *granted, code=3)
     policy.unlink()
     assert call("status")["legs"][0]["attempts"] == 0
@@ -206,6 +216,9 @@ with tempfile.TemporaryDirectory() as tmp:
     step = ["step", "--token", review["token"]]
     call(*step, code=3)
     call(*step, "--allow-web", url + "/extra", code=3)
+    policy.write_text(json.dumps([{"tool": "web_fetch", "level": "deny"}]))
+    call(*step, "--allow-web", url, code=3)
+    policy.unlink()
     disabled = root / "amber" / "plugins" / "web" / "plugin.conf"
     disabled.parent.mkdir(parents=True, exist_ok=True)
     disabled.write_text("enabled=0\n")
