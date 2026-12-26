@@ -1744,6 +1744,73 @@ TEST(keybinding_actions_edit_and_toggle_the_shell) {
     require(submitted == "one !", "unexpected Ctrl+W submission: " + submitted, tui);
 }
 
+namespace {
+agent::json study_action(const std::vector<std::string>& action) {
+    auto cli = fs::path(fixture().binary).parent_path() / "amber-cli";
+    auto file = fixture().workspace + "/board-" + action.front() + ".json";
+    std::vector<std::string> args = {"--research"};
+    args.insert(args.end(), action.begin(), action.end());
+    args.insert(args.end(), {"--research-id", "board-study", "--json-out", file});
+    Tui child;
+    child.name = "board-" + action.front();
+    if (!child.start(cli.string(), fixture().workspace, "", 0, 0, args) ||
+        !child.wait_exit(15000) || child.exit_code != 0)
+        return {};
+    std::ifstream input(file);
+    return agent::json::parse(input, nullptr, false);
+}
+
+bool seed_board_study() {
+    const auto spec = fixture().workspace + "/board-study.json";
+    if (!write_file(spec, R"({"strategy":"empirical","thresholds":[50,105]})"))
+        return false;
+    auto start = study_action({"start", "--study", spec});
+    if (!start.contains("charter_digest"))
+        return false;
+    if (!study_action({"approve", "--revision", "1", "--digest",
+                       start.at("charter_digest").get<std::string>()})
+             .contains("ok"))
+        return false;
+    if (!study_action({"plan", "--study", spec}).contains("ok") ||
+        !study_action({"run"}).contains("ok"))
+        return false;
+    auto review = study_action({"review"});
+    if (!review.contains("review"))
+        return false;
+    return study_action({"step", "--token", review.at("review").at("token").get<std::string>()})
+        .contains("ok");
+}
+} // namespace
+
+TEST(work_board_reopens_research) {
+    ASSERT(seed_board_study());
+    Tui tui;
+    tui.name = "work_board_reopens_research";
+    ASSERT(tui.start(fixture().binary, fixture().workspace));
+    if (!require(wait_ready(tui), "the UI never came up", tui))
+        return;
+    tui.send("/work");
+    tui.pump(300);
+    tui.send("\x07");
+    if (!require(tui.wait_for("Research", 8000), "research section missing", tui))
+        return;
+    tui.send("\t\t\t");
+    tui.pump(250);
+    tui.send("/board-study\r\r");
+    if (!require(tui.wait_for("Budget limits", 8000), "study did not open", tui))
+        return;
+    require(tui.wait_for("Evidence (1)", 5000), "saved evidence missing", tui);
+    require(tui.wait_for("tuning", 5000), "tuning result missing", tui);
+    tui.send("xr");
+    tui.pump(250);
+    tui.send("\x1b");
+    tui.pump(300);
+    tui.send("\x1b");
+    tui.pump(300);
+    const auto status = study_action({"status"});
+    ASSERT_EQ(status.value("state", ""), std::string("active"));
+}
+
 // The resource viewer is a real window, not a modal: it attaches to a live
 // task, detaches without cancelling it, and /tasks cancel still works.// The resource viewer is a
 // real window, not a modal: it attaches to a live task, detaches without cancelling it, and /tasks
@@ -5391,6 +5458,7 @@ int main(int argc, char** argv) {
     worktree_manager_round_trip();
     worktree_off_survives_a_restart_and_parks_instead_of_reattaching();
     work_board_resource_viewer_round_trip();
+    work_board_reopens_research();
     checkpoint_turn_history_diff_and_undo_round_trip();
     project_open_creates_a_scoped_session();
     learn_show_inspect_and_forget_the_project_store();
