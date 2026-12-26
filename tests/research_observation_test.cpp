@@ -671,3 +671,18 @@ TEST(research_workspace_scrolls_and_refreshes_in_place) {
     ASSERT_TRUE(board.scroll_up);
     ASSERT_FALSE(board.scroll_down);
 }
+
+TEST(research_workspace_requires_explicit_confirmation_for_each_exact_read) {
+    Sources t;
+    t.study.sources = {{Kind::Local, "one", "city"}, {Kind::Local, "two", "county"}};
+    std::ofstream(t.root / "one") << "Route open\n";
+    std::ofstream(t.root / "two") << "Route open\nUpdate\n";
+    ASSERT_TRUE(t.start());
+    tui::ResearchWorkspace board(t.root);
+    board.open("roads");
+    ASSERT_TRUE(board.key('v'));
+    ASSERT_TRUE(board.paint({100, 40}).surface.row_text(0).find("Authorize source") != std::string::npos);
+    ASSERT_TRUE(board.key('a'));
+    ASSERT_TRUE(board.key(27));
+    ASSERT_EQ(obs::AttemptLedger(t.root).scan("roads").records.size(), 0u);
+}
