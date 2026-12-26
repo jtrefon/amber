@@ -8,6 +8,11 @@
 #include "agent/sha256.h"
 #include "tests/test_util.h"
 
+#include "tui/research_workspace.h"
+#include "tui/keys.h"
+#include <sys/file.h>
+#include <fcntl.h>
+#include <unistd.h>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -574,4 +579,95 @@ TEST(research_observation_missing_workspace_cannot_fall_back_to_process_director
     std::string reason;
     ASSERT_FALSE(obs::read_source(source, {{source}}, reason));
     ASSERT_FALSE(reason.empty());
+}
+
+TEST(research_workspace_keeps_observations_and_counterevidence_after_sources_disappear) {
+    Sources t;
+    t.study.sources = {{Kind::Local, "one", "city"},
+                       {Kind::Local, "two", "county"},
+                       {Kind::Local, "gone", "state"}};
+    std::ofstream(t.root / "one") << "Route open\n";
+    std::ofstream(t.root / "two") << "Route closed\n";
+    ASSERT_TRUE(t.start());
+    obs::ObservationAccess access{t.study.sources};
+    ASSERT_TRUE(t.service.advance_observation("roads", access).ok());
+    ASSERT_TRUE(t.service.pause("roads").ok());
+    auto paused = tui::research_detail(t.root, "roads");
+    ASSERT_TRUE(paused.header.find("paused") != std::string::npos);
+    ASSERT_TRUE(t.service.resume("roads").ok());
+    ASSERT_TRUE(t.service.advance_observation("roads", access).ok());
+    ASSERT_TRUE(t.service.advance_observation("roads", access).ok());
+    fs::remove(t.root / "one");
+    fs::remove(t.root / "two");
+    const auto screen = tui::research_detail(t.root, "roads");
+    ASSERT_TRUE(screen.header.find("review") != std::string::npos);
+    std::string text;
+    for (const auto& row : screen.rows)
+        text += row.text + "\n";
+    ASSERT_TRUE(text.find("contradicts") != std::string::npos);
+    ASSERT_TRUE(text.find("unavailable") != std::string::npos);
+    ASSERT_TRUE(text.find("Route closed") != std::string::npos);
+    ASSERT_TRUE(text.find("county") != std::string::npos);
+    ASSERT_TRUE(text.find("Evidence (3)") != std::string::npos);
+}
+
+TEST(research_workspace_refuses_busy_and_unsafe_paths_without_creating_state) {
+    Sources t;
+    ASSERT_TRUE(tui::research_studies(t.root / "absent").empty());
+    ASSERT_FALSE(fs::exists(t.root / "absent"));
+    t.study.sources = {{Kind::Local, "one", "city"}};
+    ASSERT_TRUE(t.start());
+    fs::create_directory_symlink(t.root / "roads", t.root / "alias");
+    ASSERT_EQ(tui::research_studies(t.root).size(), 1u);
+    ASSERT_TRUE(tui::research_detail(t.root, "alias").rows.empty());
+    const int fd = ::open(t.root.c_str(), O_RDONLY | O_DIRECTORY);
+    ASSERT_TRUE(fd >= 0);
+    ASSERT_TRUE(::flock(fd, LOCK_EX | LOCK_NB) == 0);
+    const auto locked = tui::research_detail(t.root, "roads");
+    const auto list = tui::research_studies(t.root);
+    ::close(fd);
+    ASSERT_TRUE(locked.header.find("busy") != std::string::npos);
+    ASSERT_TRUE(list.front().second.find("busy") != std::string::npos);
+    auto lock = t.root / "roads" / "writer.lock";
+    ASSERT_TRUE(fs::remove(lock));
+    ASSERT_TRUE(tui::research_detail(t.root, "roads").rows.empty());
+    ASSERT_FALSE(fs::exists(lock));
+    std::ofstream(lock) << "";
+    std::ofstream(t.root / "roads" / "snapshot.json") << "corrupt";
+    ASSERT_TRUE(tui::research_detail(t.root, "roads").header.find("Unavailable") !=
+                std::string::npos);
+    ASSERT_TRUE(tui::research_studies(t.root).front().second.find("unavailable") !=
+                std::string::npos);
+}
+
+TEST(research_workspace_scrolls_and_refreshes_in_place) {
+    Sources t;
+    t.study.sources = {{Kind::Local, "one", "city"}};
+    ASSERT_TRUE(t.start());
+    tui::ResearchWorkspace workspace(t.root);
+    ASSERT_FALSE(workspace.key('x'));
+    workspace.open("roads");
+    ASSERT_TRUE(workspace.opened());
+    ASSERT_TRUE(workspace.key(tui::keys::kEnd));
+    auto bottom = workspace.paint({38, 8});
+    ASSERT_TRUE(bottom.surface.row_text(5).find("Evidence") != std::string::npos);
+    for (int key : {int(tui::keys::kUp), int(tui::keys::kDown), int(tui::keys::kPPage),
+                    int(tui::keys::kNPage), int(tui::keys::kHome)}) {
+        ASSERT_TRUE(workspace.key(key));
+        workspace.paint({38, 8});
+    }
+    ASSERT_TRUE(t.service.pause("roads").ok());
+    ASSERT_TRUE(workspace.key('r'));
+    ASSERT_TRUE(workspace.paint({80, 16}).surface.row_text(1).find("paused") != std::string::npos);
+    ASSERT_TRUE(workspace.key('x'));
+    ASSERT_TRUE(workspace.key(27));
+    ASSERT_FALSE(workspace.opened());
+    ASSERT_TRUE(workspace.studies().front().second.find("paused") != std::string::npos);
+    tui::ScreenView board;
+    board.header = "Work";
+    board.rows.resize(20);
+    tui::paint_work(board, {50, 10}, 19);
+    ASSERT_EQ(board.first_row, 14);
+    ASSERT_TRUE(board.scroll_up);
+    ASSERT_FALSE(board.scroll_down);
 }

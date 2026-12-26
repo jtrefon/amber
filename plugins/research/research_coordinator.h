@@ -131,6 +131,9 @@ public:
     explicit AttemptLedger(std::filesystem::path root);
 
     DomainResult start_budget(const ResearchSession& session) const;
+    // The same clock and token charges used to admit the next attempt.
+    std::optional<std::uint64_t> elapsed(const ResearchSession& session) const;
+    std::uint64_t charged_tokens(const ResearchSession& session) const;
     bool time_available(const ResearchSession& session) const;
     AttemptScan scan(std::string_view research_id) const;
 

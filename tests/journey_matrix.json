@@ -1509,7 +1509,7 @@
           "na: the hermetic scenarios assert a task outcome, not this contract"
         ]
       },
-      "notes": ""
+      "notes": "work_board_reopens_research opens a CLI study in a fresh TUI, filters and inspects saved progress without changing the state."
     },
     {
       "id": "workspace.files-system",

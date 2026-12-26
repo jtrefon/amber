@@ -4,6 +4,7 @@
 #include "agent/private_file.h"
 #include "agent/sha256.h"
 #include "plugins/research/research_files.h"
+#include "plugins/research/research_store.h"
 
 #include <nlohmann/json.hpp>
 
@@ -384,7 +385,7 @@ namespace {
 
 bool json_file_name(const std::string& name) {
     constexpr std::string_view suffix = ".json";
-    if (name.size() <= suffix.size())
+    if (name == kSnapshotName || name.size() <= suffix.size())
         return false;
     return name.compare(name.size() - suffix.size(), suffix.size(), suffix) == 0;
 }

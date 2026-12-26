@@ -408,28 +408,29 @@ std::int64_t now_ms() {
     return duration_cast<milliseconds>(system_clock::now().time_since_epoch()).count();
 }
 
-bool clock_valid(const fs::path& file, const ResearchCharter& charter) {
+std::optional<std::uint64_t> clock_elapsed(const fs::path& file, const ResearchCharter& charter) {
     std::error_code ec;
     const auto status = fs::symlink_status(file, ec);
     if (!fs::is_regular_file(status))
-        return false;
+        return std::nullopt;
     const auto size = fs::file_size(file, ec);
     if (size > 1024)
-        return false;
+        return std::nullopt;
     const auto clock = payload_of(file);
     if (!clock || !clock->contains("started") || !clock->at("started").is_number_unsigned())
-        return false;
+        return std::nullopt;
     const auto start = clock->at("started").get<std::int64_t>();
     const auto now = now_ms();
     const auto id = clock->find("id");
     const auto end = clock->end();
     if (id == end)
-        return false;
+        return std::nullopt;
     const auto expected = json(charter.id);
     if (*id != expected)
-        return false;
-    return start > 0 && now >= start &&
-           static_cast<std::uint64_t>((now - start) / 1000) < charter.limits.wall_seconds;
+        return std::nullopt;
+    if (start <= 0 || now < start)
+        return std::nullopt;
+    return static_cast<std::uint64_t>((now - start) / 1000);
 }
 
 DomainResult commit_reservation(const fs::path& root, const fs::path& path,
@@ -546,8 +547,17 @@ DomainResult AttemptLedger::start_budget(const ResearchSession& session) const {
     return DomainResult::accepted();
 }
 
+std::optional<std::uint64_t> AttemptLedger::elapsed(const ResearchSession& session) const {
+    return clock_elapsed(root_ / session.charter().id / ".wall", session.charter());
+}
+
+std::uint64_t AttemptLedger::charged_tokens(const ResearchSession& session) const {
+    return reserved_tokens(root_, session.charter().id);
+}
+
 bool AttemptLedger::time_available(const ResearchSession& session) const {
-    return clock_valid(root_ / session.charter().id / ".wall", session.charter());
+    const auto seconds = elapsed(session);
+    return seconds && *seconds < session.charter().limits.wall_seconds;
 }
 
 DomainResult AttemptLedger::reserve(const ResearchSession& session, const AttemptIntent& intent,

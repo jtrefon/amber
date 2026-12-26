@@ -19,6 +19,7 @@
 #include "tui/drawer_rows.h"
 #include "tui/screen_view.h"
 #include "plugins/watch/watch_plugin.h"
+#include "tui/research_workspace.h"
 #include "agent/model_probe.h"
 #include "agent/provider_health.h"
 #include "agent/config_paths.h"
@@ -3233,6 +3234,8 @@ std::vector<WorkItem> collect_work_items(tui::WindowManager& windows, agent::Tas
 
 std::string work_label(const WorkItem& item) {
     const std::string project = item.project.empty() ? "" : "  [" + item.project + "]";
+    if (item.kind == "research")
+        return "research  " + item.label;
     if (item.kind == "session")
         return "session  " + item.label + project;
     return "task     " + item.label + project;
@@ -3277,7 +3280,7 @@ bool work_in_section(const WorkItem& item, int section) {
         return true;
     if (section == 1)
         return item.kind == "session";
-    return item.kind == "task";
+    return item.kind == (section == 2 ? "task" : "research");
 }
 
 std::vector<WorkItem> visible_work(const std::vector<WorkItem>& items, int section,
@@ -3306,8 +3309,14 @@ struct WorkBoardState {
     std::string selected_key;
     bool filtering = false;
 
-    void sync(const std::vector<WorkItem>& fresh) {
-        all = fresh;
+    void sync(std::vector<WorkItem> fresh, const StudyRows& studies) {
+        all = std::move(fresh);
+        for (const auto& study : studies)
+            all.push_back({"research", study.first, study.second, {}});
+        select();
+    }
+
+    void select() {
         items = visible_work(all, section, filter);
         if (!selected_key.empty()) {
             sel = 0;
@@ -3322,6 +3331,7 @@ struct WorkBoardState {
             sel = 0;
         else
             sel = std::min(std::max(0, sel), static_cast<int>(items.size()) - 1);
+        selected_key = current() ? work_key(*current()) : "";
     }
 
     const WorkItem* current() const {
@@ -3329,12 +3339,15 @@ struct WorkBoardState {
     }
 
     void cycle(int delta) {
-        section = (section + delta + 3) % 3;
+        section = (section + delta + 4) % 4;
         sel = 0;
         selected_key.clear();
     }
 
-    void move(int delta) { sel = std::max(0, sel + delta); }
+    void move(int delta) {
+        selected_key.clear();
+        sel = std::max(0, sel + delta);
+    }
 };
 
 bool work_board_filter_key(int ch, WorkBoardState& state) {
@@ -3413,11 +3426,18 @@ ScreenView work_board_view(const WorkBoardState& state) {
     view.header = std::string(state.section == 0 ? "[" : " ") + "All" +
                   (state.section == 0 ? "]" : " ") + "  " +
                   (state.section == 1 ? "[Sessions]" : " Sessions ") + "  " +
-                  (state.section == 2 ? "[Tasks]" : " Tasks ");
+                  (state.section == 2 ? "[Tasks]" : " Tasks ") + "  " +
+                  (state.section == 3 ? "[Research]" : " Research ");
+    if (state.section == 3 || (state.current() && state.current()->kind == "research"))
+        view.footer = "Enter inspect   R refresh   Tab section   / filter   Esc close";
     for (std::size_t i = 0; i < state.items.size(); ++i)
         view.rows.push_back({work_label(state.items[i]), static_cast<int>(i) == state.sel, false});
     if (view.rows.empty())
-        view.rows.push_back({"(no matching work)", false, false});
+        view.rows.push_back(
+            {state.section == 3 && state.filter.empty()
+                 ? "No studies in this project. Start one with amber-cli --research start."
+                 : "(no matching work)",
+             false, false});
     view.filter = state.filter;
     view.filter_cursor = static_cast<int>(state.filter.size());
     view.show_filter = true;
@@ -3434,39 +3454,79 @@ WorkBoardAction work_board_step(int ch, WorkBoardState& state) {
     return work_board_command_key(ch, state);
 }
 
+class WorkBoard {
+public:
+    WorkBoard(WindowManager& windows, agent::TaskService& tasks)
+        : windows_(windows), tasks_(tasks), research_(root(windows.win())) {
+        sync();
+    }
+
+    WorkBoardAction run() {
+        ScreenHost host;
+        WorkBoardAction action = WorkBoardAction::None;
+        host.run(
+            [&](Size size) {
+                if (research_.opened())
+                    return research_.paint(size);
+                auto view = work_board_view(state_);
+                return paint_work(view, size, state_.sel);
+            },
+            [&](int ch) {
+                action = step(ch);
+                return action != WorkBoardAction::None;
+            },
+            250,
+            [&] {
+                if (!research_.opened())
+                    sync();
+            });
+        return action;
+    }
+    const WorkItem* current() const { return state_.current(); }
+
+private:
+    static std::string root(const Window& window) {
+        const auto project =
+            window.project_root.empty() ? agent::Workspace::project_root() : window.project_root;
+        return agent::Workspace::state_dir_for(project) + "/research";
+    }
+    void sync() { state_.sync(collect_work_items(windows_, tasks_), research_.studies()); }
+    WorkBoardAction step(int ch) {
+        if (research_.key(ch)) {
+            if (!research_.opened())
+                sync();
+            return WorkBoardAction::None;
+        }
+        if (ch == 'R' && !state_.filtering) {
+            research_.refresh();
+            sync();
+            return WorkBoardAction::None;
+        }
+        const auto action = work_board_step(ch, state_);
+        if (action == WorkBoardAction::Open && current()->kind == "research") {
+            research_.open(current()->id);
+            return WorkBoardAction::None;
+        }
+        if (action == WorkBoardAction::None)
+            state_.select();
+        return action;
+    }
+    WindowManager& windows_;
+    agent::TaskService& tasks_;
+    WorkBoardState state_;
+    ResearchWorkspace research_;
+};
 } // namespace
 
 void SlashDispatcher::cmd_work_board() {
-    WorkBoardState state;
-    state.sync(collect_work_items(*tui_.window_manager_, *tui_.tasks_));
-    ScreenView view = work_board_view(state);
-
-    ScreenHost host;
-    host.run(
-        view,
-        [&](int ch) {
-            switch (work_board_step(ch, state)) {
-            case WorkBoardAction::Close:
-                return true;
-            case WorkBoardAction::NewSession:
-                tui_.new_window("chat");
-                return true;
-            case WorkBoardAction::Open:
-            case WorkBoardAction::Stop:
-                if (const WorkItem* item = state.current())
-                    apply_work_item(item->kind, item->id, item->window_index);
-                return true;
-            case WorkBoardAction::None:
-                break;
-            }
-            view = work_board_view(state);
-            return false;
-        },
-        250,
-        [&] {
-            state.sync(collect_work_items(*tui_.window_manager_, *tui_.tasks_));
-            view = work_board_view(state);
-        });
+    WorkBoard board(*tui_.window_manager_, *tui_.tasks_);
+    const auto action = board.run();
+    if (action == WorkBoardAction::NewSession)
+        tui_.new_window("chat");
+    if (action == WorkBoardAction::Open || action == WorkBoardAction::Stop) {
+        const auto& item = *board.current();
+        apply_work_item(item.kind, item.id, item.window_index);
+    }
     tui_.draw();
 }
 

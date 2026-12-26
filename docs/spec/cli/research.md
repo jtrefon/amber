@@ -3,8 +3,9 @@
 This development CLI runs the synthetic threshold experiment and observations
 from local files, HTTPS pages and MCP resources without an inference endpoint. It stores each study under the
 workspace's Amber state directory. Use the same project and state location on
-each invocation. No background process runs between commands. This surface is
-separate from TUI activation and is not included in the published 0.9.0 binary.
+each invocation. No background process runs between commands. Inspect saved studies in the
+[TUI Work board](../tui/work-surfaces.md#research-in-the-development-build).
+These development features are absent from the published 0.9.0 binary.
 
 ## Run a study
 

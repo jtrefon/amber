@@ -1,3 +1,5 @@
+#include "tui/research_workspace.h"
+#include <algorithm>
 #include "tests/research_receipt_fixture.h"
 #include "plugins/research/research_empirical.h"
 #include "plugins/research/research_service.h"
@@ -434,8 +436,6 @@ TEST(research_empirical_rejects_unknown_stages_and_non_measurements) {
     ASSERT_FALSE(t.experiment.step(t.root, t.id, 0).ok());
 }
 
-#include "tui/research_workspace.h"
-
 TEST(research_workspace_reads_a_restarted_experiment_without_retrying_an_open_attempt) {
     Trial t;
     ASSERT_TRUE(t.begin(t.experiment.charter(t.id)));
@@ -461,4 +461,22 @@ TEST(research_workspace_reads_a_restarted_experiment_without_retrying_an_open_at
     ASSERT_TRUE(contains("Unsettled attempt"));
     ASSERT_FALSE(std::filesystem::exists(attempts / "tuning.result.json"));
     ASSERT_FALSE(std::filesystem::exists(t.root / t.id / "holdout.json"));
+}
+
+TEST(research_workspace_reports_pending_review_recovery_without_rewriting_snapshot) {
+    Trial t;
+    ASSERT_TRUE(t.begin(t.experiment.charter(t.id)));
+    ASSERT_TRUE(t.service.advance_empirical(t.id).ok());
+    auto file = t.root / t.id / "snapshot.json";
+    const auto saved = t.root / "executing";
+    std::filesystem::copy_file(file, saved);
+    ASSERT_TRUE(t.service.advance_empirical(t.id).ok());
+    std::filesystem::copy_file(saved, file, std::filesystem::copy_options::overwrite_existing);
+    const auto view = tui::research_detail(t.root, t.id);
+    ASSERT_TRUE(std::any_of(view.rows.begin(), view.rows.end(), [](const auto& row) {
+        return row.text.find("pending recovery") != std::string::npos;
+    }));
+    ASSERT_TRUE(t.service.load(t.id).session->phase() == res::ResearchPhase::Execute);
+    ASSERT_TRUE(t.service.advance_empirical(t.id).ok());
+    ASSERT_TRUE(t.service.load(t.id).session->phase() == res::ResearchPhase::Review);
 }

@@ -1118,8 +1118,11 @@ int run_support_bundle_surface(int argc, char** argv) {
 // Surfaces that own the whole invocation, each parsing argv itself. They answer
 // before any config is loaded, and -1 means this is an ordinary agent run.
 int run_subcommands(int argc, char** argv) {
-    if (argc > 1 && std::string(argv[1]) == "--research")
-        return agent::run_research_cli({argv + 2, argv + argc}, std::cout, std::cerr);
+    if (argc > 1 && std::string(argv[1]) == "--research") {
+        const int rc = agent::run_research_cli({argv + 2, argv + argc}, std::cout, std::cerr);
+        agent::announce_exit_ready(STDERR_FILENO);
+        return rc;
+    }
     if (const int rc = run_support_bundle_surface(argc, argv); rc >= 0)
         return rc;
     if (const int rc = run_update_surface(argc, argv); rc >= 0)
