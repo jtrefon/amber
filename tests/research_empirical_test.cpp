@@ -433,3 +433,32 @@ TEST(research_empirical_rejects_unknown_stages_and_non_measurements) {
     ASSERT_TRUE(research_fixture::replace_report(t.root, record, json::parse(record.excerpt)));
     ASSERT_FALSE(t.experiment.step(t.root, t.id, 0).ok());
 }
+
+#include "tui/research_workspace.h"
+
+TEST(research_workspace_reads_a_restarted_experiment_without_retrying_an_open_attempt) {
+    Trial t;
+    ASSERT_TRUE(t.begin(t.experiment.charter(t.id)));
+    ASSERT_TRUE(t.service.advance_empirical(t.id).ok());
+    auto studies = tui::research_studies(t.root);
+    ASSERT_EQ(studies.size(), 1u);
+    ASSERT_EQ(studies.front().first, t.id);
+    auto screen = tui::research_detail(t.root, t.id);
+    auto contains = [&](const std::string& text) {
+        return std::any_of(screen.rows.begin(), screen.rows.end(), [&](const auto& row) {
+            return row.text.find(text) != std::string::npos;
+        });
+    };
+    ASSERT_TRUE(contains("Tokens"));
+    ASSERT_TRUE(contains("Wall"));
+    ASSERT_TRUE(contains("Storage"));
+    ASSERT_TRUE(contains("tuning"));
+    ASSERT_TRUE(contains("Evidence (1)"));
+    ASSERT_TRUE(contains("succeeded"));
+    const auto attempts = t.root / t.id / "attempts";
+    ASSERT_TRUE(std::filesystem::remove(attempts / "tuning.result.json"));
+    screen = tui::research_detail(t.root, t.id);
+    ASSERT_TRUE(contains("Unsettled attempt"));
+    ASSERT_FALSE(std::filesystem::exists(attempts / "tuning.result.json"));
+    ASSERT_FALSE(std::filesystem::exists(t.root / t.id / "holdout.json"));
+}
