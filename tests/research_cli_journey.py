@@ -156,4 +156,59 @@ with tempfile.TemporaryDirectory() as tmp:
         call("status", code=6)
     finally:
         os.close(fd)
+    study_id = "archive"
+    env.pop("AMBER_MCP_SERVERS", None)
+    uri = "doc://greet"
+    granted = ["--allow-mcp", "echo", "--resource", uri]
+    config = root / "amber" / "mcp" / "echo.conf"
+    config.parent.mkdir(parents=True, exist_ok=True)
+    project = root / ".amber" / "mcp" / "echo.conf"
+    project.parent.mkdir(parents=True, exist_ok=True)
+    fixture = Path(binary).parent / "tests" / "fixtures" / "mcp_echo"
+    definition = f"type=stdio\ncommand={fixture}\nenabled=1\ntrusted=1\n"
+    project.write_text(definition)
+    (root / "note").write_text("Report\nhello doc://greet")
+    remote = dict(spec, support="hello doc://greet", sources=[
+        {"server": "echo", "uri": uri, "publisher": "archive"},
+        {"path": "note", "publisher": "office"}])
+    begin(remote)
+    review = call("review")["review"]
+    assert review["next_mcp"] == {"server": "echo", "uri": uri}
+    step = ["step", "--token", review["token"]]
+    call(*step, *granted, code=3)
+    project.unlink()
+    config.write_text(definition + "trusted=0\n")
+    call(*step, *granted, code=3)
+    config.write_text(definition + "enabled=0\n")
+    call(*step, *granted, code=3)
+    config.write_text(definition)
+    call(*step, code=3)
+    call(*step, "--allow-mcp", "echo", "--resource", "doc://other", code=3)
+    call(*step, "--allow-mcp", "other", "--resource", uri, code=3)
+    call(*step, *granted, "--allow-local", "note", code=3)
+    policy = next(root.glob("**/research/archive")).parent.parent / "policy.json"
+    policy.write_text(json.dumps([{"tool": "read_resource", "level": "deny"}]))
+    call(*step, *granted, code=3)
+    policy.unlink()
+    assert call("status")["legs"][0]["attempts"] == 0
+    call(*step, *granted)
+    call(*step, *granted, code=4)
+    record = call("evidence", "--evidence-id", "source-1")["evidence"]
+    assert record["available"] and uri in record["excerpt"] and "echo" in record["locator"]
+    call("step", "--token", call("review")["review"]["token"], "--allow-local", "note")
+    finish()
+
+    study_id = "website"
+    url = "https://example.org/report"
+    begin(dict(spec, sources=[{"url": url, "publisher": "city"}]))
+    review = call("review")["review"]
+    assert review["next_web"] == url
+    step = ["step", "--token", review["token"]]
+    call(*step, code=3)
+    call(*step, "--allow-web", url + "/extra", code=3)
+    disabled = root / "amber" / "plugins" / "web" / "plugin.conf"
+    disabled.parent.mkdir(parents=True, exist_ok=True)
+    disabled.write_text("enabled=0\n")
+    call(*step, "--allow-web", url, code=3)
+    assert call("status")["legs"][0]["attempts"] == 0
     print("research CLI journeys passed")
