@@ -16,7 +16,7 @@ The Work board combines window-owned work and project studies.
 |---|---|---|---|---|
 | `session` | conversation/window | host | already a window | `close`, `save`, `fork` |
 | `task` | command/watch/worker backend | originating window | yes, read-only viewer | `cancel` |
-| `research` | durable study | active project | inspect in place | read only |
+| `research` | durable study | active project | inspect in place | review and confirm |
 
 A task is one `TaskRecord`: `id`, `kind`, `state`, `label`, `owner`, times,
 progress and a bounded result. `backend_id` maps it to the command, watch or
@@ -88,6 +88,35 @@ or background task. The task inventory stays with TaskService.
   not prove a worker is alive. If results settled before a crash, use CLI
   `review` to check the recovery action. Opening or refreshing never advances
   a study, retries a read, grants access or repairs the saved state.
+
+### Review a research decision
+
+From the study detail screen, press `v` for the current review. Use the
+arrow keys or Page Up and Page Down to read the full text. End or `G` moves
+to the bottom. Once the final row is visible, the footer shows the available
+choices. Esc returns to the study without committing a choice.
+
+| Review | What to check | Effect of confirmation |
+|---|---|---|
+| Charter | Project, revision, objective, method, scope, limits, deliverables and digest | Approves that revision for planning. No study starts and no source is authorized. |
+| Source | Publisher and exact local path, HTTPS URL or MCP server and resource URI | Attempts one read immediately under the [CLI source rules](../cli/research.md#authorize-a-remote-read). Only confirm free reads. A failed acquisition can use an attempt. |
+| Proposal | Current and proposed charters, impact, objections and alternatives | Acceptance clears the old plan and approval. Review the revised charter separately. Rejection returns to the previous phase. |
+| Outcome | Recommendation, uncertainty, evidence IDs, gaps and counterevidence | Confirms the recommended conclusion or, for a stop recommendation, cancels the study. |
+
+Press `a` to proceed or `d` to decline. For a proposal, `d` selects rejection.
+Both proposal choices require a nonblank rationale. Type it using printable
+ASCII, edit with Backspace, then press Enter. Press `y` on the confirmation
+screen to commit or `n` to return without changes. Declining a source or
+charter leaves it pending. No grant carries over to another source.
+
+Amber reloads the review under the same workspace lock used by the CLI.
+If the decision has changed, reopen the review. While a confirmed operation
+is running, the board shows its status and ignores further input until the
+result arrives. Inspect the refreshed evidence for the outcome of a read.
+
+Use the CLI to create studies, plan and run them, advance empirical trials,
+propose a follow-up when a pivot or replan is recommended, and manage pause,
+resume and cancellation outside a stop recommendation.
 
 ## 4. Resource viewer windows
 

@@ -9,6 +9,7 @@
 #include "plugins/web/web_client.h"
 #include "plugins/research/research_sources.h"
 #include "research_access.h"
+#include "tui/research_review.h"
 #include <cstdlib>
 
 #include <nlohmann/json.hpp>
@@ -334,4 +335,77 @@ TEST(research_cli_authorized_web_read_reserves_before_exact_fetch) {
     ASSERT_TRUE(EvidenceLedger(t.root).get("site", "source-1", record).ok());
     ASSERT_TRUE(record.access == EvidenceAccess::Available);
     ASSERT_EQ(record.locator, "web:" + url + " L1");
+}
+
+TEST(research_workspace_reviews_web_then_trusted_mcp_and_rechecks_policy) {
+    TempRoot t;
+    ResearchHome config("XDG_CONFIG_HOME", t.root);
+    ResearchHome state("XDG_STATE_HOME", t.root);
+    ResearchHome servers("AMBER_MCP_SERVERS", "echo");
+    agent::ScopedProjectRoot workspace(t.root.string());
+    std::string url = "https://example.org/report";
+    ObservationStudy study{
+        "Open?",
+        "Open",
+        "hello doc://greet",
+        {{SourceKind::Web, url, "county"}, {SourceKind::Mcp, "doc://greet", "archive", "echo"}}};
+    auto charter = study.charter("site").value();
+    ResearchService service(t.root);
+    ASSERT_TRUE(service.start(charter).ok());
+    SiteTransport transport;
+    transport.root = t.root;
+    auto review = [&] { return tui::inspect_review(t.root, "site"); };
+    auto confirm = [&](const auto& shown) {
+        return tui::confirm_review(t.root, "site", shown, true, "", transport);
+    };
+    ASSERT_EQ(confirm(review()), "Charter approved");
+    ASSERT_TRUE(service.adopt_plan("site", study.plan(), 0).ok());
+    ASSERT_TRUE(service.start_execution("site").ok());
+    auto web = review();
+    ASSERT_TRUE(web.action == tui::StudyAction::Read);
+    auto policy = fs::path(agent::Workspace::policy_path());
+    fs::create_directories(policy.parent_path());
+    std::ofstream(policy) << R"([{"tool":"web_fetch","level":"deny"}])";
+    ASSERT_TRUE(confirm(web).find("Refused") != std::string::npos);
+    ASSERT_EQ(transport.reads, 0);
+    fs::remove(policy);
+    ASSERT_TRUE(confirm(web).find("Read attempted") != std::string::npos);
+    ASSERT_TRUE(confirm(web).find("changed") != std::string::npos);
+    ASSERT_EQ(transport.reads, 1);
+    ASSERT_EQ(transport.url, url);
+    auto mcp = review();
+    ASSERT_TRUE(confirm(mcp).find("Refused") != std::string::npos);
+    auto server = t.root / "amber/mcp/echo.conf";
+    fs::create_directories(server.parent_path());
+    std::ofstream(server) << "type=stdio\ncommand="
+                          << fs::absolute("tests/fixtures/mcp_echo").string()
+                          << "\nenabled=1\ntrusted=1\n";
+    ASSERT_TRUE(confirm(review()).find("Read attempted") != std::string::npos);
+    EvidenceRecord record;
+    ASSERT_TRUE(EvidenceLedger(t.root).get("site", "source-2", record).ok());
+    ASSERT_TRUE(record.excerpt.find("hello doc://greet") != std::string::npos);
+}
+
+TEST(research_workspace_declines_disabled_and_superseded_charters) {
+    TempRoot t;
+    ResearchHome config("XDG_CONFIG_HOME", t.root);
+    ResearchService service(t.root);
+    auto charter = t.write("charter.json", charter_document());
+    std::string out;
+    const std::string id = "res-cache-prefill";
+    ASSERT_EQ(run({"start", "--charter", charter.string(), "--research-id", id}, t.root, out), 0);
+    const auto shown = tui::inspect_review(t.root, id);
+    ASSERT_TRUE(shown.action == tui::StudyAction::Charter);
+    auto path = t.root / "amber/plugins/research/plugin.conf";
+    fs::create_directories(path.parent_path());
+    std::ofstream(path) << "enabled=0\n";
+    SiteTransport transport;
+    auto confirm = [&] { return tui::confirm_review(t.root, id, shown, true, "", transport); };
+    ASSERT_TRUE(tui::inspect_review(t.root, id).action == tui::StudyAction::None);
+    ASSERT_TRUE(confirm().find("unavailable") != std::string::npos);
+    ASSERT_FALSE(service.load(id).session->approval().has_value());
+    fs::remove(path);
+    ASSERT_TRUE(service.cancel(id, "withdrawn").ok());
+    ASSERT_TRUE(confirm().find("changed") != std::string::npos);
+    ASSERT_FALSE(service.load(id).session->approval().has_value());
 }

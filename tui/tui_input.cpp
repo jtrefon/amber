@@ -3457,7 +3457,7 @@ WorkBoardAction work_board_step(int ch, WorkBoardState& state) {
 class WorkBoard {
 public:
     WorkBoard(WindowManager& windows, agent::TaskService& tasks)
-        : windows_(windows), tasks_(tasks), research_(root(windows.win())) {
+        : windows_(windows), tasks_(tasks), research_(workspace(windows.win())) {
         sync();
     }
 
@@ -3485,10 +3485,10 @@ public:
     const WorkItem* current() const { return state_.current(); }
 
 private:
-    static std::string root(const Window& window) {
+    static ResearchWorkspace workspace(const Window& window) {
         const auto project =
             window.project_root.empty() ? agent::Workspace::project_root() : window.project_root;
-        return agent::Workspace::state_dir_for(project) + "/research";
+        return {agent::Workspace::state_dir_for(project) + "/research", project};
     }
     void sync() { state_.sync(collect_work_items(windows_, tasks_), research_.studies()); }
     WorkBoardAction step(int ch) {

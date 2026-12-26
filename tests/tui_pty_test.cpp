@@ -1745,12 +1745,13 @@ TEST(keybinding_actions_edit_and_toggle_the_shell) {
 }
 
 namespace {
-agent::json study_action(const std::vector<std::string>& action) {
+agent::json study_action(const std::vector<std::string>& action,
+                         const std::string& id = "board-study") {
     auto cli = fs::path(fixture().binary).parent_path() / "amber-cli";
-    auto file = fixture().workspace + "/board-" + action.front() + ".json";
+    auto file = fixture().workspace + "/board-" + id + action.front() + ".json";
     std::vector<std::string> args = {"--research"};
     args.insert(args.end(), action.begin(), action.end());
-    args.insert(args.end(), {"--research-id", "board-study", "--json-out", file});
+    args.insert(args.end(), {"--research-id", id, "--json-out", file});
     Tui child;
     child.name = "board-" + action.front();
     if (!child.start(cli.string(), fixture().workspace, "", 0, 0, args) ||
@@ -1809,6 +1810,65 @@ TEST(work_board_reopens_research) {
     tui.pump(300);
     const auto status = study_action({"status"});
     ASSERT_EQ(status.value("state", ""), std::string("active"));
+}
+
+namespace {
+bool board_confirm(Tui& tui, const std::string& expected, const std::string& result) {
+    tui.raw.clear();
+    tui.send("v");
+    if (!require(tui.wait_for(expected, 6000), "missing review: " + expected, tui))
+        return false;
+    tui.send("Ga");
+    if (!require(tui.wait_for("y confirm", 5000), "missing confirmation", tui))
+        return false;
+    tui.send("y");
+    return require(tui.wait_for(result, 10000), "missing result: " + result, tui);
+}
+} // namespace
+
+TEST(work_board_approves_and_concludes) {
+    const auto spec = fixture().workspace + "/consent.json";
+    ASSERT(write_file(
+        spec,
+        R"({"strategy":"observational","question":"Open?","support":"Open","contradict":"Closed","sources":[{"path":"notice","publisher":"city"},{"path":"report","publisher":"county"}]})"));
+    ASSERT(write_file(fixture().workspace + "/notice", "Open\n"));
+    ASSERT(write_file(fixture().workspace + "/report", "Update\nOpen\n"));
+    ASSERT(study_action({"start", "--study", spec}, "consent").contains("ok"));
+    Tui tui;
+    tui.name = "work_board_approves_and_concludes";
+    ASSERT(tui.start(fixture().binary, fixture().workspace));
+    if (!require(wait_ready(tui), "the UI never came up", tui))
+        return;
+    tui.send("/work");
+    tui.pump(300);
+    tui.send("\x07");
+    if (!require(tui.wait_for("Research", 8000), "research section missing", tui))
+        return;
+    tui.send("/consent\r\r");
+    if (!require(tui.wait_for("Budget limits", 8000), "study did not open", tui))
+        return;
+    if (!board_confirm(tui, "Approve charter", "Charter approved"))
+        return;
+    ASSERT(study_action({"plan", "--study", spec}, "consent").contains("ok"));
+    ASSERT(study_action({"run"}, "consent").contains("ok"));
+    tui.send("v");
+    if (!require(tui.wait_for("notice", 6000), "source destination missing", tui))
+        return;
+    tui.send("Gan");
+    tui.pump(300);
+    auto status = study_action({"status"}, "consent");
+    ASSERT(status.at("legs").at(0).at("attempts") == 0);
+    if (!board_confirm(tui, "notice", "Read attempted"))
+        return;
+    if (!board_confirm(tui, "report", "Read attempted"))
+        return;
+    if (!board_confirm(tui, "Conclude this study", "Study concluded"))
+        return;
+    tui.send("\x1b");
+    tui.pump(300);
+    tui.send("\x1b");
+    tui.pump(300);
+    ASSERT(study_action({"inspect"}, "consent").at("terminal") == true);
 }
 
 // The resource viewer is a real window, not a modal: it attaches to a live
@@ -5459,6 +5519,7 @@ int main(int argc, char** argv) {
     worktree_off_survives_a_restart_and_parks_instead_of_reattaching();
     work_board_resource_viewer_round_trip();
     work_board_reopens_research();
+    work_board_approves_and_concludes();
     checkpoint_turn_history_diff_and_undo_round_trip();
     project_open_creates_a_scoped_session();
     learn_show_inspect_and_forget_the_project_store();

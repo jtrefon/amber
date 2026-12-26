@@ -32,7 +32,8 @@ active window.
 |---|---|---|---|
 | Sessions | date headers + session rows | Up/Down, Enter load, Del remove, `/` search, Esc | `SessionBrowserCore` stays the pure state machine; the screen only renders it |
 | Work board | sessions, tasks and studies | Tab section, Up/Down, Enter open, `/` filter, R refresh studies, Esc | sessions and tasks refresh on the 250 ms tick |
-| Study details in Work | budget, legs and evidence | Up/Down, PgUp/PgDn, Home/End, r refresh, Esc back | [Read-only snapshot](work-surfaces.md#research-in-the-development-build) |
+| Study details in Work | budget, legs and evidence | Up/Down, PgUp/PgDn, Home/End, r refresh, v review, Esc back | [Study snapshot](work-surfaces.md#research-in-the-development-build) |
+| Research review | charter, source, proposal or outcome | G end, a proceed, d decline, y confirm, n cancel, Esc back | [Interactive decisions](work-surfaces.md#review-a-research-decision) |
 | Plugin panels | panel lines | Tab cycle, Up/Down/PgUp/PgDn scroll, Esc/q close, panel `on_key` first | title/footer from `PanelSpec` and `panel_view_state` |
 | Skills explorer | facets + list + detail | tabs `1`-`7`, `/` search, Enter detail, install/update/remove, `f` facets, `?` help | `skills-surfaces.md`; the host painter overload carries its three-pane `Surface` |
 

@@ -1,3 +1,4 @@
+#include "research_lock.h"
 #include "research_access.h"
 #include "plugins/web/web_client.h"
 #include "plugins/research/research_cli.h"
@@ -407,18 +408,6 @@ int exit_code(const DomainResult& result) {
     return 6;
 }
 
-struct Lock {
-    explicit Lock(const fs::path& root)
-        : fd(::open(root.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)) {}
-    ~Lock() {
-        if (fd >= 0)
-            ::close(fd);
-    }
-    Lock(const Lock&) = delete;
-    Lock& operator=(const Lock&) = delete;
-    int fd;
-};
-
 DomainResult evidence(const fs::path& root, const Options& o, Json& doc) {
     EvidenceRecord r;
     auto loaded = EvidenceLedger(root).get(o.id, o.require("--evidence-id"), r);
@@ -456,8 +445,8 @@ DomainResult evidence(const fs::path& root, const Options& o, Json& doc) {
 DomainResult execute(Options& o, const fs::path& root, Json& doc) {
     if (!ensure_private_dir(root.string()))
         return DomainResult::unavailable("cannot open research root");
-    Lock lock(root);
-    if (lock.fd < 0 || ::flock(lock.fd, LOCK_EX | LOCK_NB) != 0)
+    research_host::StudyLock lock(root);
+    if (!lock.acquire(LOCK_EX))
         return DomainResult::unavailable("research store busy or unavailable");
     ResearchService service(root);
     DomainResult result;

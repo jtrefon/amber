@@ -5,6 +5,7 @@ from local files, HTTPS pages and MCP resources without an inference endpoint. I
 workspace's Amber state directory. Use the same project and state location on
 each invocation. No background process runs between commands. Inspect saved studies in the
 [TUI Work board](../tui/work-surfaces.md#research-in-the-development-build).
+Press `v` in the study to [review and confirm decisions](../tui/work-surfaces.md#review-a-research-decision).
 These development features are absent from the published 0.9.0 binary.
 
 ## Run a study

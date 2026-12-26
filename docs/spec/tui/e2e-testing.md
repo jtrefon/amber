@@ -124,7 +124,7 @@ The 28 journeys are:
 | `coding-library` | `library_lookup` returns an entry and the body reaches the model's next request |
 | `workspace-files` | `/files ls/tree/open/find`; `/system mkdir/cp/mv/info/delete/rmdir`, async `exec/ps/df/uname/uptime`, and a PID killed by `/system kill` |
 | `worktree-lifecycle` | a real repo: create/list/show, claimed and dirty removal refusals, detach/attach, main, prune, and the user's HEAD/branch/index unchanged |
-| `tasks-control` | `todowrite`, `process_start` approval and the `tasks` tool; `/tasks start/list/show/wait/output/cancel`, the task viewer attach/detach, and reopening a CLI-created study in `/work` to inspect budget and evidence |
+| `tasks-control` | `todowrite`, `process_start` approval and the `tasks` tool; `/tasks start/list/show/wait/output/cancel`, the task viewer attach/detach, and reopening a CLI-created study in `/work` to inspect budget and evidence, approve a charter, decline and grant source reads and conclude a study |
 | `project-index` | `/project show/open/list/close` with a second root; `index_init` writes and `index_show`/`/plugin project_index index show` read it |
 | `workspace-tools` | `search` in grep and semantic mode, and `web_fetch` against a loopback page |
 | `watch-surface` | the `watch` tool starts a process watch; `/tasks list/wait/output` and `/panel watch` carry it to its report |

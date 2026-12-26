@@ -681,8 +681,48 @@ TEST(research_workspace_requires_explicit_confirmation_for_each_exact_read) {
     tui::ResearchWorkspace board(t.root);
     board.open("roads");
     ASSERT_TRUE(board.key('v'));
-    ASSERT_TRUE(board.paint({100, 40}).surface.row_text(0).find("Authorize source") != std::string::npos);
+    ASSERT_TRUE(board.paint({100, 40}).surface.row_text(0).find("Authorize source") !=
+                std::string::npos);
     ASSERT_TRUE(board.key('a'));
     ASSERT_TRUE(board.key(27));
     ASSERT_EQ(obs::AttemptLedger(t.root).scan("roads").records.size(), 0u);
+}
+
+TEST(research_workspace_revalidates_source_grants_and_proposal_revisions) {
+    Sources t;
+    t.study.sources = {{Kind::Local, "one", "city"}};
+    std::ofstream(t.root / "one") << "Route open\n";
+    ASSERT_TRUE(t.start());
+    Pages web;
+    auto inspect = [&] { return tui::inspect_review(t.root, "roads"); };
+    auto confirm = [&](const auto& shown, bool yes, const std::string& reason) {
+        return tui::confirm_review(t.root, "roads", shown, yes, reason, web);
+    };
+    auto read = inspect();
+    ASSERT_EQ(confirm(read, false, ""), "No change");
+    ASSERT_TRUE(t.service.pause("roads").ok());
+    ASSERT_TRUE(confirm(read, true, "").find("changed") != std::string::npos);
+    ASSERT_EQ(obs::AttemptLedger(t.root).scan("roads").records.size(), 0u);
+    ASSERT_TRUE(t.service.resume("roads").ok());
+    ASSERT_TRUE(confirm(inspect(), true, "").find("Read attempted") != std::string::npos);
+    ASSERT_TRUE(inspect().action == tui::StudyAction::None);
+    t.study.sources.push_back({Kind::Local, "two", "county"});
+    auto propose = [&] {
+        return t.service.propose_followup("roads", t.service.review("roads").value().token, t.study)
+            .ok();
+    };
+    ASSERT_TRUE(propose());
+    const auto first = inspect();
+    ASSERT_TRUE(first.action == tui::StudyAction::Proposal);
+    ASSERT_TRUE(confirm(first, false, " ").find("Refused") != std::string::npos);
+    ASSERT_EQ(confirm(first, false, "Need more sources"), "Proposal rejected");
+    ASSERT_TRUE(propose());
+    ASSERT_TRUE(confirm(first, true, "Stale").find("changed") != std::string::npos);
+    ASSERT_TRUE(confirm(inspect(), true, "Widen scope").find("accepted") != std::string::npos);
+    auto stored = t.service.load("roads").session.value();
+    ASSERT_FALSE(stored.approval().has_value());
+    ASSERT_EQ(stored.decisions().back().rationale, "Widen scope");
+    ASSERT_TRUE(inspect().action == tui::StudyAction::Charter);
+    ASSERT_EQ(confirm(inspect(), true, ""), "Charter approved");
+    ASSERT_FALSE(t.service.start_execution("roads").ok());
 }
