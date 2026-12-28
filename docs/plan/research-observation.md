@@ -2,8 +2,9 @@
 
 The observational strategy is available to [the CLI](../spec/cli/research.md) through ResearchService.
 It compares two predeclared statements against named text sources. It makes no
-model calls. It does not interpret prose, rank publishers, search the internet
-or activate the research plugin in the CLI or TUI.
+model calls. It does not interpret prose, rank publishers or search the
+internet. Activation is the host's: the CLI runs the service directly and the
+bundled `research` plugin serves the TUI Work board.
 
 ## Run a study
 

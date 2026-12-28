@@ -1,6 +1,6 @@
 # Task recovery for research (#766)
 
-Both the headless host and the TUI restore their TaskService inventory before plugins bind. The host owns the store, admission port, restricted tool registries and executor. The executor enters the Background request class on its worker thread. The research coordinator polls snapshots and has no worker thread or completion callback. Research remains outside the bundled runtime until the separate activation review.
+Both the headless host and the TUI restore their TaskService inventory before plugins bind. The host owns the store, admission port, restricted tool registries and executor. The executor enters the Background request class on its worker thread. The research coordinator polls snapshots and has no worker thread or completion callback. Research ships in the bundled runtime: the `research` plugin registers with the host and the contract below governs its recovery.
 
 ## Recovery contract
 

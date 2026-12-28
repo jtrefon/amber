@@ -53,10 +53,11 @@ unmapped capability are red in both modes. A pty test that renders one screen is
 not a journey and cannot substitute for one in the matrix.
 
 The three surfaces are explicit. **CLI** means `amber-cli` through
-`bench/scenarios/e2e/`; **TUI** means the real `amber` binary on a pty through
-`tests/tui_agent_e2e_test.cpp`; **bench/headless** means the hermetic harness and
-long-horizon scenarios. A capability that a surface cannot reach gets `na:` with
-the reason, never a silent blank.
+`bench/scenarios/e2e/` or the standalone research journey
+`tests/research_cli_journey.py`; **TUI** means the real `amber` binary on a pty
+through `tests/tui_agent_e2e_test.cpp`; **bench/headless** means the hermetic
+harness and long-horizon scenarios. A capability that a surface cannot reach
+gets `na:` with the reason, never a silent blank.
 
 ## The pty harness
 
@@ -96,7 +97,7 @@ scripted deque or a responder (so a journey can inspect the request and answer
 per path), an `extra_settings` string, a `prepare` hook that runs before startup
 (skills/MCP/plugins) and `root_api_base` for a versioned dialect.
 
-The 28 journeys are:
+The 31 journeys are:
 
 | Journey | What it proves |
 |---|---|
@@ -124,7 +125,9 @@ The 28 journeys are:
 | `coding-library` | `library_lookup` returns an entry and the body reaches the model's next request |
 | `workspace-files` | `/files ls/tree/open/find`; `/system mkdir/cp/mv/info/delete/rmdir`, async `exec/ps/df/uname/uptime`, and a PID killed by `/system kill` |
 | `worktree-lifecycle` | a real repo: create/list/show, claimed and dirty removal refusals, detach/attach, main, prune, and the user's HEAD/branch/index unchanged |
-| `tasks-control` | `todowrite`, `process_start` approval and the `tasks` tool; `/tasks start/list/show/wait/output/cancel`, the task viewer attach/detach, and reopening a CLI-created study in `/work` to inspect budget and evidence, approve a charter, decline and grant source reads and conclude a study |
+| `tasks-control` | `todowrite`, `process_start` approval and the `tasks` tool; `/tasks start/list/show/wait/output/cancel`, the task viewer attach/detach |
+| `work-board-research` | `/work`'s Research section: a CLI-created study reopens in a fresh TUI, filters by ID, and shows budget, evidence and results; inspection leaves the study unchanged |
+| `work-board-consent` | the same board confirms a charter, declines a source read, grants exact reads, concludes the study, and fresh-process CLI state matches at every step |
 | `project-index` | `/project show/open/list/close` with a second root; `index_init` writes and `index_show`/`/plugin project_index index show` read it |
 | `workspace-tools` | `search` in grep and semantic mode, and `web_fetch` against a loopback page |
 | `watch-surface` | the `watch` tool starts a process watch; `/tasks list/wait/output` and `/panel watch` carry it to its report |
@@ -190,6 +193,14 @@ fails, when prompt+completion tokens or tool calls grow beyond 10%, or when
 wall time exceeds `max(2x + 500 ms, +2000 ms)`. A new journey is additive and
 red if it fails. The baseline is regenerated only after review with
 `make agent-e2e-baseline`.
+
+The matrix's CLI family also names `research-cli`
+(`tests/research_cli_journey.py`, run by `make test`): fresh
+`amber-cli --research` processes share one durable project and exercise the
+bounded study flow — charter approval, source grants, review tokens, restart,
+rejection and conclusion — without an inference endpoint. It is not a bench
+scenario, so it has no token or wall baseline; its oracle is the durable state
+the next fresh process reads.
 
 ## Long-horizon journeys
 

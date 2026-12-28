@@ -15,4 +15,4 @@ The other candidate, 105, is outside 0–99 and remains in tuning evidence as in
 
 The evaluator chooses the improving candidate with the largest total gain, breaking ties by input order. On restart it recomputes tuning and checks the stored evidence before reserving holdout. Without an eligible winner, it leaves the tuning evidence available and refuses holdout. The seeds are public and the two splits may share feature values. The one-shot rule applies within a trusted study store.
 
-Read the diff and pairs in the excerpt of the tuning and holdout EvidenceLedger records. Human review remains manual. This fixture has no promotion action, host task integration, observational acquisition or CLI/TUI entry point.
+Read the diff and pairs in the excerpt of the tuning and holdout EvidenceLedger records. Human review remains manual. The fixture itself has no promotion action, host task integration or observational acquisition and is test-only; the CLI and TUI entry points run the real service strategies, not this fixture.

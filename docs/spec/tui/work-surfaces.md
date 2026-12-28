@@ -62,7 +62,7 @@ Rules:
 - No destructive action without confirmation. The viewer's close/detach is not
   a cancel.
 
-### Research in the development build
+### Research in the Work board
 
 Start a [study in the CLI](../cli/research.md) and open Amber in the same
 project with the same state directory. From `/work`, press Shift+Tab to reach
@@ -184,3 +184,7 @@ No action silently kills work by closing its view.
   Leaving the tab starts a fresh ten seconds. An explicit `/window attach`
   keeps the viewer open. Closing a viewer preserves task output and history.
   Watch viewers retain their existing focus policy.
+- **WS-10** the Research section of the board reopens a CLI-created study,
+  filters and inspects budget, legs and evidence read-only, and confirms
+  charter, source and outcome reviews (journeys `work-board-research` and
+  `work-board-consent`; CLI journey `research-cli`).
