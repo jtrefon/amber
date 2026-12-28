@@ -231,7 +231,23 @@ PLUGIN_OBJS = $(BUILD_DIR)/plugins/bundled.o \
               $(BUILD_DIR)/plugins/project_index/index_tools.o \
               $(BUILD_DIR)/plugins/coding/coding_plugin.o \
               $(BUILD_DIR)/plugins/coding/coding_library.o \
-              $(BUILD_DIR)/plugins/coding/library_lookup_tool.o
+              $(BUILD_DIR)/plugins/coding/library_lookup_tool.o \
+              $(BUILD_DIR)/plugins/research/research_domain.o \
+              $(BUILD_DIR)/plugins/research/research_store.o \
+              $(BUILD_DIR)/plugins/research/research_evidence.o \
+              $(BUILD_DIR)/plugins/research/research_ledger.o \
+              $(BUILD_DIR)/plugins/research/research_files.o \
+              $(BUILD_DIR)/plugins/research/research_coordinator.o \
+              $(BUILD_DIR)/plugins/research/research_view.o \
+              $(BUILD_DIR)/plugins/research/research_empirical.o \
+              $(BUILD_DIR)/plugins/research/research_observation.o \
+              $(BUILD_DIR)/plugins/research/research_sources.o \
+              $(BUILD_DIR)/plugins/research/research_consultation.o \
+              $(BUILD_DIR)/plugins/research/research_service.o \
+              $(BUILD_DIR)/plugins/research/research_review.o \
+              $(BUILD_DIR)/plugins/research/research_host.o \
+              $(BUILD_DIR)/plugins/research/research_commands.o \
+              $(BUILD_DIR)/plugins/research/research_plugin.o
 
 TOOLS_OBJS = $(BUILD_DIR)/tools/read_tool.o \
              $(BUILD_DIR)/tools/read_result_tool.o \
@@ -352,29 +368,13 @@ TUI_OBJS  = $(BUILD_DIR)/tui/tui_ui_services.o \
             $(BUILD_DIR)/tui/text_canvas.o \
             $(BUILD_DIR)/third_party/md4c/md4c.o
 TEST_OBJ  = $(BUILD_DIR)/src/smoketest.o
-# CLI and Work share decisions, exact source grants and durable storage.
-RESEARCH_READ_OBJ = \
-              $(BUILD_DIR)/plugins/research/research_domain.o \
-              $(BUILD_DIR)/plugins/research/research_store.o \
-              $(BUILD_DIR)/plugins/research/research_evidence.o \
-              $(BUILD_DIR)/plugins/research/research_ledger.o \
-              $(BUILD_DIR)/plugins/research/research_files.o \
-              $(BUILD_DIR)/plugins/research/research_coordinator.o \
-              $(BUILD_DIR)/plugins/research/research_view.o
-RESEARCH_HOST_OBJ = $(BUILD_DIR)/src/research_access.o $(RESEARCH_READ_OBJ) \
-              $(BUILD_DIR)/plugins/research/research_empirical.o \
-              $(BUILD_DIR)/plugins/research/research_observation.o \
-              $(BUILD_DIR)/plugins/research/research_sources.o \
-              $(BUILD_DIR)/plugins/research/research_consultation.o \
-              $(BUILD_DIR)/plugins/research/research_service.o \
-              $(BUILD_DIR)/plugins/research/research_review.o
-TUI_OBJS += $(RESEARCH_HOST_OBJ)
-RESEARCH_OBJ = $(BUILD_DIR)/src/research_cli.o $(RESEARCH_HOST_OBJ) \
-              $(BUILD_DIR)/plugins/research/research_host.o \
-              $(BUILD_DIR)/plugins/research/research_commands.o \
-              $(BUILD_DIR)/plugins/research/research_plugin.o
-CLI_OBJ += $(RESEARCH_OBJ)
-UNITTEST_OBJ = $(BUILD_DIR)/tests/run_tests.o $(RESEARCH_OBJ) \
+# CLI and Work share decisions, exact source grants and durable storage. The
+# domain, store and service objects live in libagent_plugins.a; the host
+# adapter binds policy, plugin switches and the web/MCP read tools.
+TUI_OBJS += $(BUILD_DIR)/src/research_access.o
+CLI_OBJ += $(BUILD_DIR)/src/research_cli.o $(BUILD_DIR)/src/research_access.o
+UNITTEST_OBJ = $(BUILD_DIR)/tests/run_tests.o $(BUILD_DIR)/src/research_cli.o \
+               $(BUILD_DIR)/src/research_access.o \
                $(BUILD_DIR)/tests/anthropic_cache_test.o \
                $(BUILD_DIR)/tests/mock_anthropic.o \
                $(BUILD_DIR)/tests/worktree_test.o \
