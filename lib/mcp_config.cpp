@@ -194,9 +194,14 @@ void load_dir(const std::string& dir, bool overlay, std::map<std::string, McpSer
 
 } // namespace
 
-std::map<std::string, McpServerConfig> load_mcp_servers() {
+std::map<std::string, McpServerConfig> global_mcp_servers() {
     std::map<std::string, McpServerConfig> out;
     load_dir(mcp_dir(false), false, out);
+    return out;
+}
+
+std::map<std::string, McpServerConfig> load_mcp_servers() {
+    auto out = global_mcp_servers();
     load_dir(mcp_dir(true), true, out);
 
     const char* env = std::getenv("AMBER_MCP_SERVERS");

@@ -1911,6 +1911,172 @@ void journey_tasks_control(const std::string& binary) {
     journey.finish("tasks-control");
 }
 
+// The research Work board journeys: fresh `amber-cli --research` processes
+// seed and verify durable studies in the journey's isolated root, and the
+// board reads and decides them. CLI and TUI share the project state, never
+// the process.
+agent::json research_action(const std::string& binary, const std::string& root,
+                            const std::vector<std::string>& action, const std::string& id) {
+    auto cli = fs::path(binary).parent_path() / "amber-cli";
+    auto file = root + "/board-" + id + action.front() + ".json";
+    std::vector<std::string> args = {"--research"};
+    args.insert(args.end(), action.begin(), action.end());
+    args.insert(args.end(), {"--research-id", id, "--json-out", file});
+    Tui child;
+    child.name = "board-" + action.front();
+    if (!child.start(cli.string(), root, "", 0, 0, args) || !child.wait_exit(15000) ||
+        child.exit_code != 0)
+        return {};
+    std::ifstream input(file);
+    return agent::json::parse(input, nullptr, false);
+}
+
+bool seed_board_study(const std::string& binary, const std::string& root, const std::string& id) {
+    const auto spec = root + "/" + id + ".json";
+    if (!write_text_file(spec, R"({"strategy":"empirical","thresholds":[50,105]})"))
+        return false;
+    auto start = research_action(binary, root, {"start", "--study", spec}, id);
+    if (!start.contains("charter_digest"))
+        return false;
+    const auto digest = start.at("charter_digest").get<std::string>();
+    if (!research_action(binary, root, {"approve", "--revision", "1", "--digest", digest}, id)
+             .contains("ok"))
+        return false;
+    if (!research_action(binary, root, {"plan", "--study", spec}, id).contains("ok") ||
+        !research_action(binary, root, {"run"}, id).contains("ok"))
+        return false;
+    auto review = research_action(binary, root, {"review"}, id);
+    if (!review.contains("review"))
+        return false;
+    const auto token = review.at("review").at("token").get<std::string>();
+    return research_action(binary, root, {"step", "--token", token}, id).contains("ok");
+}
+
+// The review dialog: `v` opens it, `Ga` picks the first choice, `y` confirms.
+bool board_confirm(Tui& tui, const std::string& expected, const std::string& result) {
+    tui.raw.clear();
+    tui.send("v");
+    if (!require(tui.wait_for(expected, 6000), "missing review: " + expected, tui))
+        return false;
+    tui.send("Ga");
+    if (!require(tui.wait_for("y confirm", 5000), "missing confirmation", tui))
+        return false;
+    tui.send("y");
+    return require(tui.wait_for(result, 10000), "missing result: " + result, tui);
+}
+
+// The Work board's Research section reopens a CLI-created study: the board
+// shows the saved progress, and inspection changes nothing.
+void journey_work_board_research(const std::string& binary) {
+    Journey journey;
+    bool seeded = false;
+    auto prepare = [&](const std::string& root) {
+        seeded = seed_board_study(binary, root, "board-study");
+    };
+    if (!require(journey.start(binary, "work-board-research", std::deque<bench::EndpointReply>{},
+                               "", prepare),
+                 "the TUI did not start", journey.tui))
+        return;
+    if (!require(seeded, "the CLI could not seed the study", journey.tui))
+        return;
+    if (!require(wait_ready(journey.tui, fs::path(journey.root).filename().string()),
+                 "the UI never came up", journey.tui))
+        return;
+    journey.tui.send("/work");
+    journey.tui.pump(300);
+    journey.tui.send("\x07");
+    if (!require(journey.tui.wait_for("Research", 8000), "research section missing", journey.tui))
+        return;
+    journey.tui.send("\t\t\t");
+    journey.tui.pump(250);
+    journey.tui.send("/board-study\r\r");
+    if (!require(journey.tui.wait_for("Budget limits", 8000), "study did not open", journey.tui))
+        return;
+    require(journey.tui.wait_for("Evidence (1)", 5000), "saved evidence missing", journey.tui);
+    require(journey.tui.wait_for("tuning", 5000), "tuning result missing", journey.tui);
+    journey.tui.send("xr");
+    journey.tui.pump(250);
+    journey.tui.send("\x1b");
+    journey.tui.pump(300);
+    journey.tui.send("\x1b");
+    journey.tui.pump(300);
+    const auto status = research_action(binary, journey.root, {"status"}, "board-study");
+    require(status.value("state", "") == "active", "inspection changed the study", journey.tui);
+    journey.finish("work-board-research");
+}
+
+// The same board is the decision surface: confirm a charter, decline and then
+// grant exact source reads, conclude, and the fresh-process CLI state matches
+// at every step.
+void journey_work_board_consent(const std::string& binary) {
+    Journey journey;
+    bool seeded = false;
+    auto prepare = [&](const std::string& root) {
+        const auto spec = root + "/consent.json";
+        seeded =
+            write_text_file(
+                spec, R"({"strategy":"observational","question":"Open?","support":"Open",)"
+                      R"("contradict":"Closed","sources":[{"path":"notice","publisher":"city"},)"
+                      R"({"path":"report","publisher":"county"}]})") &&
+            write_text_file(root + "/notice", "Open\n") &&
+            write_text_file(root + "/report", "Update\nOpen\n") &&
+            research_action(binary, root, {"start", "--study", spec}, "consent").contains("ok");
+    };
+    if (!require(journey.start(binary, "work-board-consent", std::deque<bench::EndpointReply>{}, "",
+                               prepare),
+                 "the TUI did not start", journey.tui))
+        return;
+    if (!require(seeded, "the CLI could not seed the study", journey.tui))
+        return;
+    if (!require(wait_ready(journey.tui, fs::path(journey.root).filename().string()),
+                 "the UI never came up", journey.tui))
+        return;
+    journey.tui.send("/work");
+    journey.tui.pump(300);
+    journey.tui.send("\x07");
+    if (!require(journey.tui.wait_for("Research", 8000), "research section missing", journey.tui))
+        return;
+    journey.tui.send("/consent\r\r");
+    if (!require(journey.tui.wait_for("Budget limits", 8000), "study did not open", journey.tui))
+        return;
+    if (!require(board_confirm(journey.tui, "Approve charter", "Charter approved"),
+                 "the charter review did not confirm", journey.tui))
+        return;
+    const auto spec = journey.root + "/consent.json";
+    if (!require(research_action(binary, journey.root, {"plan", "--study", spec}, "consent")
+                     .contains("ok"),
+                 "the CLI could not plan the study", journey.tui))
+        return;
+    if (!require(research_action(binary, journey.root, {"run"}, "consent").contains("ok"),
+                 "the CLI could not run the study", journey.tui))
+        return;
+    journey.tui.send("v");
+    if (!require(journey.tui.wait_for("notice", 6000), "source destination missing", journey.tui))
+        return;
+    journey.tui.send("Gan");
+    journey.tui.pump(300);
+    const auto declined = research_action(binary, journey.root, {"status"}, "consent");
+    if (!require(declined.contains("legs") && declined.at("legs").at(0).at("attempts") == 0,
+                 "the declined read was attempted", journey.tui))
+        return;
+    if (!require(board_confirm(journey.tui, "notice", "Read attempted"),
+                 "the first read did not run", journey.tui))
+        return;
+    if (!require(board_confirm(journey.tui, "report", "Read attempted"),
+                 "the second read did not run", journey.tui))
+        return;
+    if (!require(board_confirm(journey.tui, "Conclude this study", "Study concluded"),
+                 "the outcome did not conclude", journey.tui))
+        return;
+    journey.tui.send("\x1b");
+    journey.tui.pump(300);
+    journey.tui.send("\x1b");
+    journey.tui.pump(300);
+    require(research_action(binary, journey.root, {"inspect"}, "consent").value("terminal", false),
+            "the study did not conclude", journey.tui);
+    journey.finish("work-board-consent");
+}
+
 bool prepare_project_fixture(const std::string& root) {
     return write_text_file(root + "/second/package.json",
                            R"({"name":"journey-second","dependencies":{"react":"18"}})") &&
@@ -3037,6 +3203,10 @@ int main(int argc, char** argv) {
         run(journey_worktree_lifecycle);
     if (!only || std::string(only) == "tasks-control")
         run(journey_tasks_control);
+    if (!only || std::string(only) == "work-board-research")
+        run(journey_work_board_research);
+    if (!only || std::string(only) == "work-board-consent")
+        run(journey_work_board_consent);
     if (!only || std::string(only) == "project-index")
         run(journey_project_index);
     if (!only || std::string(only) == "workspace-tools")

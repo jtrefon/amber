@@ -1,6 +1,6 @@
 # Task recovery for research (#766)
 
-Both the headless host and the TUI restore their TaskService inventory before plugins bind. The host owns the store, admission port, restricted tool registries and executor. The executor enters the Background request class on its worker thread. The research coordinator polls snapshots and has no worker thread or completion callback. Research remains outside the bundled runtime until the separate activation review.
+Both the headless host and the TUI restore their TaskService inventory before plugins bind. The host owns the store, admission port, restricted tool registries and executor. The executor enters the Background request class on its worker thread. The research coordinator polls snapshots and has no worker thread or completion callback. Research ships in the bundled runtime: the `research` plugin registers with the host and the contract below governs its recovery.
 
 ## Recovery contract
 
@@ -22,4 +22,4 @@ Reservation checks run under a nonblocking advisory directory lock. Open or unkn
 
 Admission counts the study directory, including evidence and snapshots. The ledger checks space again before binding, publishing empirical evidence and settling. A write that cannot fit leaves the last durable state available for inspection. This is a single-writer check on study files, not a filesystem quota on external artifacts, temporary files or concurrent writers.
 
-The empirical service uses the same durable coordinator and a fixed in-memory evaluator. A worker's generated summary cannot certify its scores. Observational acquisition and user-facing activation remain separate work.
+The empirical service uses the same durable coordinator and a fixed in-memory evaluator. A worker's generated summary cannot certify its scores. The CLI also routes observational reads through the coordinator. A fresh grant is required for acquisition. Recovery uses settled evidence without reconnecting.

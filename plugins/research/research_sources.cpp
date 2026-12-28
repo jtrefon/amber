@@ -65,8 +65,11 @@ std::optional<std::string> read_source(const ObservationSource& s, const Observa
         if (response && response->status == 200)
             return response->body;
     }
-    if (s.kind == SourceKind::Mcp && access.mcp) {
-        auto tool = agent::make_read_resource_tool(*access.mcp);
+    if (s.kind == SourceKind::Mcp) {
+        auto* manager = access.connect_mcp ? access.connect_mcp() : access.mcp;
+        if (!manager)
+            return std::nullopt;
+        auto tool = agent::make_read_resource_tool(*manager);
         const Json args = {{"server", s.server}, {"uri", s.locator}};
         if (!permits_observation(*tool, args))
             return std::nullopt;

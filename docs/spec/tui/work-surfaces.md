@@ -10,12 +10,13 @@
 
 ## 1. Resource model
 
-Two things can appear in the Work board:
+The Work board combines window-owned work and project studies.
 
 | Kind | Lifetime | Owner | Can attach? | Lifecycle verb |
 |---|---|---|---|---|
 | `session` | conversation/window | host | already a window | `close`, `save`, `fork` |
 | `task` | command/watch/worker backend | originating window | yes, read-only viewer | `cancel` |
+| `research` | durable study | active project | inspect in place | review and confirm |
 
 A task is one `TaskRecord`: `id`, `kind`, `state`, `label`, `owner`, times,
 progress and a bounded result. `backend_id` maps it to the command, watch or
@@ -48,7 +49,7 @@ Rules:
 
 ## 3. Work board
 
-- Open with `/work`; sections are **Sessions** and **Tasks** (Tab cycles).
+- Open with `/work`. Tab cycles through **All**, **Sessions**, **Tasks** and **Research**. Shift+Tab cycles backwards.
 - A task row is `format_task_row`: id, kind, state, elapsed, label, progress.
   `/tasks list` and the board use the same function for the active window.
 - Actions:
@@ -60,6 +61,62 @@ Rules:
   tick; it never freezes while a task changes.
 - No destructive action without confirmation. The viewer's close/detach is not
   a cancel.
+
+### Research in the Work board
+
+Start a [study in the CLI](../cli/research.md) and open Amber in the same
+project with the same state directory. From `/work`, press Shift+Tab to reach
+Research. Search with `/`, type an ID or part of the question, and press Enter
+to finish filtering. Press Enter again to inspect the selected study. Esc
+returns to the filtered board. A second Esc closes it.
+
+The study list loads on board entry, on return from a study and on `R`.
+The detail screen is a read-only snapshot. Press `r` to reload it. Scroll
+with the arrows, Page Up, Page Down, Home or End. Inspection creates no window
+or background task. The task inventory stays with TaskService.
+
+- The header identifies the state, phase, charter revision and evaluator.
+  Progress lists each leg, its state and its attempt count.
+- Token charges include open reservations and the retained estimates for
+  unknown usage. The open amount is part of the charge. Storage counts the
+  study files. Wall time includes pauses and downtime while executing.
+- The latest 64 readable evidence records show source locators, publishers,
+  bounded excerpts and flags for unavailable or contradictory findings.
+  Empirical records also show the baseline and candidate revisions.
+- A busy store can be refreshed after the CLI finishes. Unreadable records
+  and unsettled attempts need investigation. An open reservation alone does
+  not prove a worker is alive. If results settled before a crash, use CLI
+  `review` to check the recovery action. Opening or refreshing never advances
+  a study, retries a read, grants access or repairs the saved state.
+
+### Review a research decision
+
+From the study detail screen, press `v` for the current review. Use the
+arrow keys or Page Up and Page Down to read the full text. End or `G` moves
+to the bottom. Once the final row is visible, the footer shows the available
+choices. Esc returns to the study without committing a choice.
+
+| Review | What to check | Effect of confirmation |
+|---|---|---|
+| Charter | Project, revision, objective, method, scope, limits, deliverables and digest | Approves that revision for planning. No study starts and no source is authorized. |
+| Source | Publisher and exact local path, HTTPS URL or MCP server and resource URI | Attempts one read immediately under the [CLI source rules](../cli/research.md#authorize-a-remote-read). Only confirm free reads. A failed acquisition can use an attempt. |
+| Proposal | Current and proposed charters, impact, objections and alternatives | Acceptance clears the old plan and approval. Review the revised charter separately. Rejection returns to the previous phase. |
+| Outcome | Recommendation, uncertainty, evidence IDs, gaps and counterevidence | Confirms the recommended conclusion or, for a stop recommendation, cancels the study. |
+
+Press `a` to proceed or `d` to decline. For a proposal, `d` selects rejection.
+Both proposal choices require a nonblank rationale. Type it using printable
+ASCII, edit with Backspace, then press Enter. Press `y` on the confirmation
+screen to commit or `n` to return without changes. Declining a source or
+charter leaves it pending. No grant carries over to another source.
+
+Amber reloads the review under the same workspace lock used by the CLI.
+If the decision has changed, reopen the review. While a confirmed operation
+is running, the board shows its status and ignores further input until the
+result arrives. Inspect the refreshed evidence for the outcome of a read.
+
+Use the CLI to create studies, plan and run them, advance empirical trials,
+propose a follow-up when a pivot or replan is recommended, and manage pause,
+resume and cancellation outside a stop recommendation.
 
 ## 4. Resource viewer windows
 
@@ -127,3 +184,7 @@ No action silently kills work by closing its view.
   Leaving the tab starts a fresh ten seconds. An explicit `/window attach`
   keeps the viewer open. Closing a viewer preserves task output and history.
   Watch viewers retain their existing focus policy.
+- **WS-10** the Research section of the board reopens a CLI-created study,
+  filters and inspects budget, legs and evidence read-only, and confirms
+  charter, source and outcome reviews (journeys `work-board-research` and
+  `work-board-consent`; CLI journey `research-cli`).

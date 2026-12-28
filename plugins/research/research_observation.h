@@ -2,6 +2,7 @@
 #define AMBER_RESEARCH_OBSERVATION_H
 
 #include "plugins/research/research_domain.h"
+#include <functional>
 #include <optional>
 #include <string>
 #include <vector>
@@ -40,6 +41,9 @@ struct ObservationAccess {
     std::vector<ObservationSource> approved;
     web::WebTransport* web = nullptr;
     agent::ServerManager* mcp = nullptr;
+    // A one-shot host may have to establish its session. Defer that effect
+    // until the exact grant has matched and the ledger reservation is durable.
+    std::function<agent::ServerManager*()> connect_mcp = {};
 };
 
 enum class ObservationAssessment { Insufficient, Supported, Contradicted, Conflicting };

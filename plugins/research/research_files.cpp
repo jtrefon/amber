@@ -70,26 +70,31 @@ std::string read_ledger_file(const fs::path& path) {
 }
 
 bool fits_storage(const std::filesystem::path& dir, std::uint64_t budget, std::uint64_t extra) {
-    namespace fs = std::filesystem;
     if (extra > budget)
         return false;
-    auto remaining = budget - extra;
+    return storage_used(dir, budget - extra).has_value();
+}
+
+std::optional<std::uint64_t> storage_used(const std::filesystem::path& dir, std::uint64_t budget) {
+    auto remaining = budget;
     std::error_code ec;
     fs::recursive_directory_iterator it(dir, ec);
     const fs::recursive_directory_iterator end;
     while (!ec && it != end) {
         const auto status = it->symlink_status(ec);
         if (!fs::is_directory(status) && !fs::is_regular_file(status))
-            return false;
+            return std::nullopt;
         if (fs::is_regular_file(status)) {
             const auto bytes = it->file_size(ec);
             if (ec || bytes > remaining)
-                return false;
+                return std::nullopt;
             remaining -= bytes;
         }
         it.increment(ec);
     }
-    return !ec;
+    if (ec)
+        return std::nullopt;
+    return budget - remaining;
 }
 
 bool commit_exclusive(const std::filesystem::path& path, const std::string& bytes) {

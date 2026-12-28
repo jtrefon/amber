@@ -773,7 +773,7 @@ surface. Its spec is `watch-observer.md`),
 rendered from the same table `/get config paths` prints) and
 `plugins/git_timeline/` (the `git-timeline` plugin: the snapshot/history
 playbook as a skill, so its depth is activation-tier rather than resident
-prose). That is 35 bundled plugins in total.
+prose). That is 36 bundled plugins in total.
 
 Steps:
 

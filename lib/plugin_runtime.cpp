@@ -135,6 +135,10 @@ void migrate_plugin_state(const std::string& from, const std::string& to) {
 
 } // namespace
 
+bool bundled_plugin_enabled(const std::string& id) {
+    return read_enabled(id, true);
+}
+
 PluginRuntime::PluginRuntime(ToolRegistry& tools, Config config, const Workspace& workspace)
     : config_(std::move(config)), workspace_(&workspace) {
     migrate_plugin_state("tool_task", "tool_delegate");

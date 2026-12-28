@@ -23,8 +23,8 @@ constexpr int kSchema = 1;
 
 class WriterLock {
 public:
-    explicit WriterLock(const std::string& path) {
-        fd_ = ::open(path.c_str(), O_RDWR | O_CREAT, 0600);
+    WriterLock(const std::string& path, bool observing) {
+        fd_ = ::open(path.c_str(), O_NOFOLLOW | (observing ? O_RDONLY : O_RDWR | O_CREAT), 0600);
         if (fd_ < 0)
             return;
         if (::flock(fd_, LOCK_EX | LOCK_NB) != 0) {
@@ -317,7 +317,7 @@ bool read_regular(const fs::path& path, std::string& bytes, std::string& error) 
         error = "research snapshot is a symlink";
         return false;
     }
-    const int fd = ::open(path.c_str(), O_RDONLY | O_NOFOLLOW);
+    const int fd = ::open(path.c_str(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
     if (fd < 0) {
         error = "research snapshot cannot be read";
         return false;
@@ -534,7 +534,7 @@ DomainResult ResearchStore::save(const ResearchSession& session) const {
     const bool directory = agent::ensure_private_dir(file.parent_path().string());
     if (!directory)
         return DomainResult::refused("research directory cannot be created");
-    WriterLock lock((file.parent_path() / kWriterLockName).string());
+    WriterLock lock((file.parent_path() / kWriterLockName).string(), false);
     const bool held = lock.held();
     if (!held) {
         const char* reason =
@@ -555,6 +555,14 @@ DomainResult ResearchStore::save(const ResearchSession& session) const {
 }
 
 StoredResearch ResearchStore::load(std::string_view id) const {
+    return load_snapshot(id, false);
+}
+
+StoredResearch ResearchStore::inspect(std::string_view id) const {
+    return load_snapshot(id, true);
+}
+
+StoredResearch ResearchStore::load_snapshot(std::string_view id, bool observing) const {
     StoredResearch stored;
     fs::path file;
     stored.result = snapshot_file(root_, id, file);
@@ -567,7 +575,7 @@ StoredResearch ResearchStore::load(std::string_view id) const {
         stored.result = DomainResult::invalid("research snapshot is missing");
         return stored;
     }
-    WriterLock lock((file.parent_path() / kWriterLockName).string());
+    WriterLock lock((file.parent_path() / kWriterLockName).string(), observing);
     const bool held = lock.held();
     if (!held) {
         const char* reason =

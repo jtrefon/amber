@@ -1,7 +1,7 @@
 # Reviewing a study (#766)
 
 This service runs under the existing single-writer contract. The research
-plugin is still outside the bundled runtime. No model or live provider is
+plugin is bundled; the CLI and the TUI Work board drive the review flow. No model or live provider is
 needed for the review itself.
 
 1. Call `ResearchService::review(id)` on an approved study in execution or

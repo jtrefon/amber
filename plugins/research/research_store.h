@@ -40,7 +40,11 @@ public:
     DomainResult save(const ResearchSession& session) const;
     StoredResearch load(std::string_view id) const;
 
+    // Observe an existing store without creating even the writer lock.
+    StoredResearch inspect(std::string_view id) const;
+
 private:
+    StoredResearch load_snapshot(std::string_view id, bool observing) const;
     static const char* resume_name(ResearchSession::ResumeKind kind) noexcept;
     static bool named_resume(const std::string& name, ResearchSession::ResumeKind& kind);
     static std::string encode(const ResearchSession& session);

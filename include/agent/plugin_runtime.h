@@ -31,6 +31,9 @@
 
 namespace agent {
 
+// Consult the same persisted switch in standalone hosts without activating plugins.
+bool bundled_plugin_enabled(const std::string& id);
+
 namespace detail {
 
 struct WalletState {

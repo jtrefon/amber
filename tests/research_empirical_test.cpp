@@ -1,3 +1,5 @@
+#include "tui/research_workspace.h"
+#include <algorithm>
 #include "tests/research_receipt_fixture.h"
 #include "plugins/research/research_empirical.h"
 #include "plugins/research/research_service.h"
@@ -432,4 +434,109 @@ TEST(research_empirical_rejects_unknown_stages_and_non_measurements) {
     record.retrieved_at = "2026-01-01";
     ASSERT_TRUE(research_fixture::replace_report(t.root, record, json::parse(record.excerpt)));
     ASSERT_FALSE(t.experiment.step(t.root, t.id, 0).ok());
+}
+
+TEST(research_workspace_reads_a_restarted_experiment_without_retrying_an_open_attempt) {
+    Trial t;
+    ASSERT_TRUE(t.begin(t.experiment.charter(t.id)));
+    ASSERT_TRUE(t.service.advance_empirical(t.id).ok());
+    auto studies = tui::research_studies(t.root);
+    ASSERT_EQ(studies.size(), 1u);
+    ASSERT_EQ(studies.front().first, t.id);
+    auto screen = tui::research_detail(t.root, t.id);
+    auto contains = [&](const std::string& text) {
+        return std::any_of(screen.rows.begin(), screen.rows.end(), [&](const auto& row) {
+            return row.text.find(text) != std::string::npos;
+        });
+    };
+    ASSERT_TRUE(contains("Tokens"));
+    ASSERT_TRUE(contains("Wall"));
+    ASSERT_TRUE(contains("Storage"));
+    ASSERT_TRUE(contains("tuning"));
+    ASSERT_TRUE(contains("Evidence (1)"));
+    ASSERT_TRUE(contains("succeeded"));
+    const auto attempts = t.root / t.id / "attempts";
+    ASSERT_TRUE(std::filesystem::remove(attempts / "tuning.result.json"));
+    screen = tui::research_detail(t.root, t.id);
+    ASSERT_TRUE(contains("Unsettled attempt"));
+    ASSERT_FALSE(std::filesystem::exists(attempts / "tuning.result.json"));
+    ASSERT_FALSE(std::filesystem::exists(t.root / t.id / "holdout.json"));
+}
+
+TEST(research_workspace_reports_pending_review_recovery_without_rewriting_snapshot) {
+    Trial t;
+    ASSERT_TRUE(t.begin(t.experiment.charter(t.id)));
+    ASSERT_TRUE(t.service.advance_empirical(t.id).ok());
+    auto file = t.root / t.id / "snapshot.json";
+    const auto saved = t.root / "executing";
+    std::filesystem::copy_file(file, saved);
+    ASSERT_TRUE(t.service.advance_empirical(t.id).ok());
+    std::filesystem::copy_file(saved, file, std::filesystem::copy_options::overwrite_existing);
+    const auto view = tui::research_detail(t.root, t.id);
+    ASSERT_TRUE(std::any_of(view.rows.begin(), view.rows.end(), [](const auto& row) {
+        return row.text.find("pending recovery") != std::string::npos;
+    }));
+    ASSERT_TRUE(t.service.load(t.id).session->phase() == res::ResearchPhase::Execute);
+    ASSERT_TRUE(t.service.advance_empirical(t.id).ok());
+    ASSERT_TRUE(t.service.load(t.id).session->phase() == res::ResearchPhase::Review);
+}
+
+TEST(research_workspace_empirical_pivot_demands_reason_and_separate_approval) {
+    Trial t;
+    t.experiment = res::ThresholdExperiment(30, 30);
+    ASSERT_TRUE(t.begin(t.experiment.charter(t.id)));
+    ASSERT_TRUE(t.service.advance_empirical(t.id).ok());
+    res::ObservationStudy study{
+        "Is it open?", "Open", "Closed", {{res::SourceKind::Local, "one", "city"}}};
+    auto propose = [&] {
+        return t.service.propose_followup(t.id, t.service.review(t.id).value().token, study).ok();
+    };
+    tui::ResearchWorkspace board(t.root);
+    board.open(t.id);
+    for (const char choice : std::string("da")) {
+        ASSERT_TRUE(propose());
+        board.key('v');
+        board.key('G');
+        auto view = board.paint({100, 18});
+        ASSERT_TRUE(view.surface.row_text(0).find("Review proposal") != std::string::npos);
+        board.key(choice);
+        board.key('\r');
+        ASSERT_TRUE(board.paint({100, 18}).surface.row_text(17).find("Reason") !=
+                    std::string::npos);
+        for (char key : std::string("scopex\b\r"))
+            board.key(key);
+        ASSERT_TRUE(board.paint({100, 18}).surface.row_text(17).find("y confirm") !=
+                    std::string::npos);
+        board.key('y');
+        ASSERT_TRUE(agent::test::wait_until([&] {
+            return board.paint({100, 18}).surface.row_text(2).find("Proposal") != std::string::npos;
+        }));
+        auto session = t.service.load(t.id).session.value();
+        ASSERT_EQ(session.decisions().back().rationale, "scope");
+        ASSERT_EQ(session.decisions().back().accepted, choice == 'a');
+    }
+    ASSERT_TRUE(tui::inspect_review(t.root, t.id).action == tui::StudyAction::Charter);
+}
+
+TEST(research_workspace_offers_stop_only_after_empirical_clock_loss) {
+    Trial t;
+    ASSERT_TRUE(t.begin(t.experiment.charter(t.id)));
+    auto initial = tui::inspect_review(t.root, t.id);
+    ASSERT_TRUE(initial.action == tui::StudyAction::None);
+    std::filesystem::remove(t.root / t.id / ".wall");
+    auto stop = tui::inspect_review(t.root, t.id);
+    ASSERT_TRUE(stop.action == tui::StudyAction::Stop);
+    tui::ResearchWorkspace board(t.root);
+    board.open(t.id);
+    board.key('v');
+    board.paint({100, 40});
+    board.key('a');
+    ASSERT_TRUE(board.paint({100, 40}).surface.row_text(39).find("Cancel study") !=
+                std::string::npos);
+    board.key('y');
+    ASSERT_TRUE(agent::test::wait_until([&] {
+        return board.paint({100, 40}).surface.row_text(2).find("Study stopped") !=
+               std::string::npos;
+    }));
+    ASSERT_TRUE(t.service.load(t.id).session->state() == res::ResearchState::Cancelled);
 }
