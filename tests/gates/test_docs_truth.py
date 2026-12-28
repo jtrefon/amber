@@ -26,6 +26,11 @@ class DocsTruth(unittest.TestCase):
         match = re.search(r"The (\d+) journeys are:", inventory)
         self.assertIsNotNone(match)
         count = match.group(1)
+        section = inventory[match.end():].split("Run them with:", 1)[0]
+        rows = re.findall(r"^\| `", section, re.MULTILINE)
+        self.assertEqual(
+            int(count), len(rows),
+            "the journey count line and the inventory table disagree")
         self.assertIn(f"| {count} journeys |",
                       read("docs/spec/benchmark/hermetic-corpus.md"))
         self.assertIn(f"({count} journeys)", read("docs/platform-support.md"))

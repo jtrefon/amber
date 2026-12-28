@@ -94,6 +94,27 @@ class Floors(unittest.TestCase):
         with self.assertRaises(sources.ScanError):
             sources.cli_journeys(self.f.root)
 
+    def test_missing_research_cli_journey_is_a_scan_error(self):
+        with self.assertRaises(sources.ScanError):
+            sources.research_cli_journeys(self.f.root)
+
+    def test_research_cli_journey_without_declaration_is_a_scan_error(self):
+        self.f.write_text("tests/research_cli_journey.py", "print('no declaration')\n")
+        with self.assertRaises(sources.ScanError):
+            sources.research_cli_journeys(self.f.root)
+
+    def test_research_cli_journey_empty_declaration_is_a_scan_error(self):
+        self.f.write_text("tests/research_cli_journey.py", "JOURNEYS = ()\n")
+        with self.assertRaises(sources.ScanError):
+            sources.research_cli_journeys(self.f.root)
+
+    def test_research_cli_journey_names_come_from_the_runner(self):
+        self.f.write_text(
+            "tests/research_cli_journey.py",
+            "# a runner\nJOURNEYS = (\"research-cli\",)\n",
+        )
+        self.assertEqual(sources.research_cli_journeys(self.f.root), {"research-cli"})
+
     def test_too_few_long_horizon_scenarios_is_a_scan_error(self):
         self.f.write_json("bench/results/long-horizon-baseline.json", {"scenarios": {"one": {}}})
         with self.assertRaises(sources.ScanError):

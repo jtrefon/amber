@@ -221,8 +221,28 @@ def source_map(root=REPO_ROOT):
     return sources
 
 
+RESEARCH_CLI_JOURNEYS_RE = re.compile(r"^JOURNEYS\s*=\s*\(([^)]*)\)", re.MULTILINE)
+
+
+def research_cli_journeys(root=REPO_ROOT):
+    """The named journeys of the standalone research CLI runner.
+
+    `tests/research_cli_journey.py` drives fresh `amber-cli --research`
+    processes over one durable project. It is a CLI journey the matrix can
+    name even though it is not a bench scenario, so its names are read from
+    the runner itself; a missing file or an empty declaration fails the scan
+    closed instead of shrinking the CLI family.
+    """
+    path = os.path.join(root, "tests", "research_cli_journey.py")
+    match = RESEARCH_CLI_JOURNEYS_RE.search(_read_text(path))
+    _require(match is not None, "the research CLI journey has no JOURNEYS declaration")
+    names = set(re.findall(r'"([a-z0-9-]+)"', match.group(1)))
+    _require(names, "the research CLI JOURNEYS declaration is empty")
+    return names
+
+
 def cli_journeys(root=REPO_ROOT):
-    """The CLI journey names the runner can execute."""
+    """The CLI journey names the runners can execute."""
     baseline = _read_json(os.path.join(root, "bench", "results", "agent-e2e-baseline.json"))
     names = {row["name"] for row in baseline.get("rows", []) if row.get("name")}
     scenario_dir = os.path.join(root, "bench", "scenarios", "e2e")
@@ -232,6 +252,7 @@ def cli_journeys(root=REPO_ROOT):
         scenario = _read_json(os.path.join(scenario_dir, entry))
         if scenario.get("name"):
             names.add(scenario["name"])
+    names |= research_cli_journeys(root)
     _require(len(names) >= MIN_CLI_JOURNEYS, f"CLI journey scan yielded {len(names)}")
     return names
 

@@ -7,7 +7,7 @@
     "default_tools": "tests/capability_snapshot.txt (generated from register_default_tools)",
     "ui_actions": "menus.json + keybindings.json (TUI-only ui.* actions)",
     "journeys": {
-      "cli": "bench/results/agent-e2e-baseline.json + bench/scenarios/e2e/*.json",
+      "cli": "bench/results/agent-e2e-baseline.json + bench/scenarios/e2e/*.json + tests/research_cli_journey.py",
       "tui": "tests/tui_agent_e2e_test.cpp selectors + read-edit-verify",
       "bench": "bench/results/harness-efficiency-baseline.json + bench/results/long-horizon-baseline.json"
     }
@@ -292,6 +292,27 @@
         ]
       },
       "notes": ""
+    },
+    {
+      "id": "research.session",
+      "sources": [
+        "capability:research:command:research",
+        "capability:research:panel:research",
+        "capability:research:segment:research"
+      ],
+      "journeys": {
+        "cli": [
+          "research-cli"
+        ],
+        "tui": [
+          "work-board-research",
+          "work-board-consent"
+        ],
+        "bench": [
+          "na: the hermetic scenarios assert a task outcome, not this contract"
+        ]
+      },
+      "notes": "research-cli (tests/research_cli_journey.py) drives the command namespace across fresh CLI processes: restart, rejection, fresh approval on a pivot and exact local, web and MCP source grants. work-board-research reopens a CLI-created study in the Work board's Research section (the panel) and inspects budget and evidence without changing the state; work-board-consent confirms a charter, declines and grants exact reads and concludes the study. The status segment reads the same durable state."
     },
     {
       "id": "session.browser",
@@ -1503,13 +1524,15 @@
           "na: the headless CLI has no interactive surface for this"
         ],
         "tui": [
-          "tasks-control"
+          "tasks-control",
+          "work-board-research",
+          "work-board-consent"
         ],
         "bench": [
           "na: the hermetic scenarios assert a task outcome, not this contract"
         ]
       },
-      "notes": "work_board_reopens_research opens a CLI study in a fresh TUI, filters and inspects saved progress without changing the state. work_board_approves_and_concludes confirms a charter, declines and grants exact reads, then confirms the outcome."
+      "notes": "tasks-control drives the task list and viewer. The Research section is reached from the same board: work-board-research reopens a CLI study, filters and inspects saved progress without changing the state; work-board-consent confirms a charter, declines and grants exact reads, then confirms the outcome (the research.session row owns that coverage)."
     },
     {
       "id": "workspace.files-system",

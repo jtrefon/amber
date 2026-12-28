@@ -95,6 +95,11 @@ class Fixture:
             "void journey_read_edit_verify(const std::string&) {}\n" + selectors + "\n",
         )
 
+        self.write_text(
+            "tests/research_cli_journey.py",
+            'JOURNEYS = ("research-cli",)\n',
+        )
+
     def sources(self):
         return journey_sources.source_map(self.root)
 
@@ -289,6 +294,12 @@ class MatrixGate(unittest.TestCase):
 
     def test_missing_snapshot_fails_closed(self):
         (self.f.root / "tests/capability_snapshot.txt").unlink()
+        code, text = self.check()
+        self.assertEqual(code, 2, text)
+        self.assertIn("source scan failed", text)
+
+    def test_missing_research_cli_journey_fails_closed(self):
+        (self.f.root / "tests/research_cli_journey.py").unlink()
         code, text = self.check()
         self.assertEqual(code, 2, text)
         self.assertIn("source scan failed", text)

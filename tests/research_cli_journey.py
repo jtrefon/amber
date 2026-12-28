@@ -7,6 +7,10 @@ import subprocess
 import sys
 import tempfile
 
+# The journey names tools/journey_sources.py reads for the coverage matrix:
+# one runner driving one durable project across fresh CLI processes.
+JOURNEYS = ("research-cli",)
+
 
 def call(verb, *args, code=0):
     command = [binary, "--research", verb, "--research-id", study_id, *args, "--json-out", "-"]
