@@ -263,7 +263,14 @@ CommandLine::Result CommandLine::on_char(char c) {
         // @ reference: insert @ and show file popup.
         input_.insert(cursor_, 1, c);
         ++cursor_;
-        r.action = Result::ShowPopup;
+        // Only open the file picker when '@' begins a reference token (start of
+        // input or after whitespace). A '@' embedded in a word (as in an email
+        // address like user@host) is literal text; do not hijack it with the
+        // picker (issue #886).
+        const bool mid_word =
+            cursor_ >= 2 && std::isalnum(static_cast<unsigned char>(input_[cursor_ - 2]));
+        if (!mid_word)
+            r.action = Result::ShowPopup;
         // The caller will populate popup_items with workspace files.
         return r;
     }

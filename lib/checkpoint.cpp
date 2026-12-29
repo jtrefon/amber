@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <chrono>
 #include <cstdlib>
 #include <filesystem>
 #include <mutex>
@@ -257,6 +258,54 @@ std::recursive_mutex& checkpoint_operations() {
     return mutex;
 }
 
+// git writes temporary files while repacking (objects/pack/tmp_pack_*,
+// tmp_idx_*) and while writing loose objects (objects/??/tmp_obj_*), renaming
+// them on success. A process killed mid-write orphans them and nothing reclaims
+// them — one interrupted repack left a 1.4 GB tmp_pack behind (issue #885).
+// Only these exact prefixes are removed, so live objects and packs are safe.
+void remove_stale_tmp_files(const std::string& git_dir) {
+    const fs::path objects = fs::path(git_dir) / "objects";
+    std::error_code ec;
+    if (!fs::is_directory(objects, ec))
+        return;
+    const auto is_tmp = [](const std::string& name) {
+        return name.rfind("tmp_pack_", 0) == 0 || name.rfind("tmp_idx_", 0) == 0 ||
+               name.rfind("tmp_obj_", 0) == 0;
+    };
+    for (const auto& sub : fs::directory_iterator(objects, ec)) {
+        std::error_code sec;
+        if (!sub.is_directory(sec))
+            continue;
+        for (const auto& entry : fs::directory_iterator(sub.path(), ec))
+            if (is_tmp(entry.path().filename().string())) {
+                std::error_code rec;
+                fs::remove(entry.path(), rec);
+            }
+    }
+}
+
+// Checkpoint stores are constructed per operation, so the prune cadence cannot
+// live on an instance. Prune at most once per interval, process-wide; create()
+// already holds checkpoint_operations(), so no extra lock is needed here.
+std::chrono::steady_clock::time_point& last_checkpoint_prune() {
+    static std::chrono::steady_clock::time_point when{};
+    return when;
+}
+constexpr auto k_checkpoint_prune_interval = std::chrono::hours(6);
+
+// Reclaim the shadow repo's disk at most once per interval, process-wide.
+// Best-effort: any gc error is dropped so checkpointing is never broken.
+void prune_shadow_when_due(CheckpointStore& store) {
+    if (!store.shadow())
+        return;
+    const auto now = std::chrono::steady_clock::now();
+    if (now - last_checkpoint_prune() >= k_checkpoint_prune_interval) {
+        last_checkpoint_prune() = now;
+        std::string prune_error;
+        store.prune(prune_error);
+    }
+}
+
 } // namespace
 
 CheckpointStore::CheckpointStore(std::string project_root, std::string session_id)
@@ -397,6 +446,7 @@ std::optional<Checkpoint> CheckpointStore::create(std::size_t turn, const std::s
     error.clear();
     try {
         ensure_shadow();
+        prune_shadow_when_due(*this);
         const IndexCleanup cleanup{index_path_};
         const std::string tree = stage_tree();
         const auto parent = read_ref();
@@ -557,6 +607,25 @@ bool CheckpointStore::restore(const Checkpoint& checkpoint, std::string& error) 
     } catch (const GitFailure& failure) {
         error = failure.what();
         return false;
+    }
+}
+
+void CheckpointStore::prune(std::string& error) {
+    error.clear();
+    if (!shadow_)
+        return; // a git project's own repository is never gc'd
+    std::scoped_lock lock(checkpoint_operations());
+    try {
+        // Stale temporary files from interrupted writes are pure garbage.
+        remove_stale_tmp_files(shadow_git_dir_);
+        // Then drop unreachable objects and repack. A minimal environment
+        // (GIT_DIR only) keeps gc away from the private index and work tree.
+        const std::vector<std::pair<std::string, std::string>> gc_env{{"GIT_DIR", shadow_git_dir_}};
+        const GitResult gc = run_git(root_, {"gc", "--prune=now", "--quiet"}, gc_env);
+        if (gc.status != 0)
+            error = "checkpoint gc failed: " + failure(gc);
+    } catch (const GitFailure& ex) {
+        error = ex.what();
     }
 }
 

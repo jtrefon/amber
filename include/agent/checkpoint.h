@@ -68,6 +68,14 @@ public:
     // Returns false, with `error`, when git refuses.
     bool restore(const Checkpoint& checkpoint, std::string& error) const;
 
+    // Reclaim disk in the shadow checkpoint repository: delete stale temporary
+    // files left by interrupted repack/object writes, then `git gc --prune=now`
+    // to drop objects no ref can reach. Only shadow repos are touched — a git
+    // project's own repository is never gc'd. Best-effort: a failure is reported
+    // through `error` and never thrown. create() calls this automatically,
+    // throttled; it is also safe to call directly.
+    void prune(std::string& error);
+
     const std::string& ref() const noexcept { return ref_; }
     bool shadow() const noexcept { return shadow_; }
 

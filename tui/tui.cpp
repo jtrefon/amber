@@ -79,13 +79,15 @@ bool is_ref_terminator(char c) {
 // token unchanged when it does not name a readable in-workspace file.
 std::string reference_expansion(const std::string& ref) {
     std::string resolved, err;
+    // Non-file tokens are returned unchanged, '@' included (issue #886): the
+    // bare word here silently stripped '@' from emails and handles on send.
     if (!tui::confine_path(ref, resolved, err))
-        return ref;
+        return "@" + ref;
     namespace fs = std::filesystem;
     const fs::path ref_path(resolved);
     std::error_code ec;
     if (!fs::is_regular_file(ref_path, ec))
-        return ref;
+        return "@" + ref;
     std::ifstream f(ref_path);
     std::string content((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
     if (content.size() > 4096)
