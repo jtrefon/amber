@@ -102,6 +102,62 @@ private:
 
 } // namespace
 
+// Issue #885: a shadow checkpoint repo reclaims its disk. prune() removes the
+// stale temporary files an interrupted write leaves behind and gc's unreachable
+// objects, while the live checkpoint survives.
+TEST(checkpoint_prune_reclaims_the_shadow_repo) {
+    agent::test::XdgGuard xdg("checkpoint_prune");
+    TempProject project("prune", /*git=*/false); // not a checkout -> shadow repo
+    project.write("a.txt", "one\n");
+
+    agent::CheckpointStore store(project.str(), "sess-prune");
+    ASSERT_TRUE(store.shadow());
+    std::string error;
+    const auto first = store.create(1, "add a file", error);
+    ASSERT(first.has_value());
+    ASSERT(error.empty());
+
+    // The shadow repo lives under the state dir; plant the garbage an
+    // interrupted repack would orphan there.
+    const fs::path shadow =
+        fs::path(agent::Workspace::state_dir_for(project.str())) / "checkpoints" / "sess-prune.git";
+    ASSERT(fs::is_directory(shadow));
+    const fs::path stale = shadow / "objects" / "pack" / "tmp_pack_STALE885";
+    fs::create_directories(stale.parent_path());
+    {
+        std::ofstream out(stale);
+        out << "orphaned pack garbage";
+    }
+    ASSERT(fs::exists(stale));
+
+    store.prune(error);
+
+    ASSERT_FALSE(fs::exists(stale));          // stale temp file reclaimed
+    const auto remaining = store.list(error); // live checkpoint survives the gc
+    ASSERT_EQ(remaining.size(), 1u);
+    ASSERT_EQ(remaining[0].id, first->id);
+}
+
+// Issue #885: prune never touches a git project's own repository.
+TEST(checkpoint_prune_skips_real_git_repos) {
+    agent::test::XdgGuard xdg("checkpoint_prune_git");
+    TempProject project("prune_git", /*git=*/true);
+    project.write("a.txt", "one\n");
+    project.commit_all("init");
+
+    agent::CheckpointStore store(project.str(), "sess-git");
+    ASSERT_FALSE(store.shadow());
+    std::string error;
+    const auto first = store.create(1, "add a file", error);
+    ASSERT(first.has_value());
+
+    store.prune(error); // no-op: a real repo is never gc'd by amber
+    ASSERT_TRUE(error.empty());
+    const auto remaining = store.list(error);
+    ASSERT_EQ(remaining.size(), 1u); // checkpoint intact
+    ASSERT_EQ(remaining[0].id, first->id);
+}
+
 // The first checkpoint snapshots the whole worktree (there is no parent
 // checkpoint); the next one is a child of it. Both write a commit on the
 // session ref and a message the agent can parse.
