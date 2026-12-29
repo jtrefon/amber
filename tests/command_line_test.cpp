@@ -366,6 +366,21 @@ static int test_at_reference() {
     return 0;
 }
 
+// ── Test: @ inside a word (an email address) does NOT open the picker (#886) ──
+static int test_at_in_word_no_popup() {
+    tui::CommandLine cl;
+    cl.set_text("mail user");
+    auto r = cl.on_char('@');
+    // The '@' is preceded by a letter, so it is literal text, not a reference:
+    // no popup, and the rest of the address types through normally.
+    ASSERT_EQ(r.action, tui::CommandLine::Result::None);
+    ASSERT_EQ(cl.text(), "mail user@");
+    cl.on_char('e');
+    cl.on_char('x');
+    ASSERT_EQ(cl.text(), "mail user@ex");
+    return 0;
+}
+
 // ── Test: Enter dispatches text ──
 static int test_enter_dispatch() {
     tui::CommandLine cl;
@@ -783,6 +798,7 @@ int main() {
     failed += run_test("? with space → help page", test_question_with_space);
     failed += run_test("? nested path", test_question_nested);
     failed += run_test("@ reference", test_at_reference);
+    failed += run_test("@ in word (email) no popup", test_at_in_word_no_popup);
     failed += run_test("enter dispatches", test_enter_dispatch);
     failed += run_test("history navigation", test_history_nav);
     failed += run_test("tab updates state", test_tab_updates_state);
